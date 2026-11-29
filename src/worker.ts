@@ -81,6 +81,12 @@ export async function doWork(message: TToWorkerMessage): Promise<TFromWorkerMess
                     result: WorkerClient.Get.voxelPost(message.params),
                     messages: StatusHandler.getAll(),
                 });
+            case 'ApplyVoxelDeltas':
+                return Promise.resolve({
+                    action: 'ApplyVoxelDeltas',
+                    result: WorkerClient.Get.applyVoxelDeltas(message.params),
+                    messages: StatusHandler.getAll(),
+                });
             /*
             case 'RenderVoxelMesh':
                 return {

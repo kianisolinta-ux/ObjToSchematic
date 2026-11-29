@@ -19,6 +19,7 @@ import { parseVoxelModelJson, serializeVoxelModel } from './voxel_model_io';
 import { IVoxeliser } from './voxelisers/base-voxeliser';
 import { VoxeliserFactory } from './voxelisers/voxelisers';
 import {
+    ApplyVoxelDeltasParams,
     AssignParams,
     ExportGlbParams,
     ExportParams,
@@ -329,6 +330,34 @@ export class WorkerClient {
         };
     }
 
+    public applyVoxelDeltas(params: ApplyVoxelDeltasParams.Input): ApplyVoxelDeltasParams.Output {
+        ASSERT(this._loadedVoxelMesh !== undefined, 'No voxel mesh available for delta sync');
+
+        const { voxelCount, modifiedCount } = this._loadedVoxelMesh.applyVoxelDeltas(params.deltas);
+        if (modifiedCount > 0) {
+            this._loadedBlockMesh = undefined;
+            this._voxelMeshChunkIndex = 0;
+            if (params.commitToBase !== false) {
+                this._baseVoxelMesh = this._loadedVoxelMesh.clone();
+            }
+        }
+
+        const boundsDimensions = this._loadedVoxelMesh.getBounds().getDimensions();
+        const blockDimensions = voxelCount > 0 ?
+            new Vector3(
+                Math.max(1, Math.round(boundsDimensions.x) + 1),
+                Math.max(1, Math.round(boundsDimensions.y) + 1),
+                Math.max(1, Math.round(boundsDimensions.z) + 1),
+            ) :
+            new Vector3(0, 0, 0);
+
+        return {
+            voxelCount,
+            modifiedCount,
+            dimensions: blockDimensions,
+        };
+    }
+
     private _voxelMeshChunkIndex = 0;
     private _voxelMeshProgressHandle?: TTaskHandle;
     public renderChunkedVoxelMesh(params: RenderNextVoxelMeshChunkParams.Input): RenderNextVoxelMeshChunkParams.Output {
@@ -356,6 +385,7 @@ export class WorkerClient {
             buffer: buffer,
             dimensions: this._loadedVoxelMesh.getBounds().getDimensions(),
             voxelSize: 1.0 / params.desiredHeight,
+            enableAmbientOcclusion: params.enableAmbientOcclusion,
             moreVoxelsToBuffer: buffer.moreVoxelsToBuffer,
             isFirstChunk: isFirstChunk,
         };

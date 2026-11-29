@@ -2,7 +2,7 @@ import { FallableBehaviour } from './block_mesh';
 import { TMaterialFilter } from './block_styles';
 import { Bounds } from './bounds';
 import { TBlockMeshBufferDescription, TMeshBufferDescription, TVoxelMeshBufferDescription } from './buffer';
-import { RGBAUtil } from './colour';
+import { RGBA, RGBAUtil } from './colour';
 import { TColourStyle } from './colour_styles';
 import { TStructureExport } from './exporters/base_exporter';
 import { TExporters } from './exporters/exporters';
@@ -124,6 +124,7 @@ export namespace RenderNextVoxelMeshChunkParams {
         buffer: TVoxelMeshBufferDescription,
         dimensions: Vector3,
         voxelSize: number,
+        enableAmbientOcclusion?: boolean,
         moreVoxelsToBuffer: boolean,
         isFirstChunk: boolean,
     }
@@ -168,6 +169,26 @@ export namespace VoxelPostParams {
 
     export type Output = {
         voxelCount: number,
+        dimensions: Vector3,
+    }
+}
+
+export type TVoxelDeltaRecord = {
+    x: number,
+    y: number,
+    z: number,
+    colour: RGBA | null,
+};
+
+export namespace ApplyVoxelDeltasParams {
+    export type Input = {
+        deltas: TVoxelDeltaRecord[],
+        commitToBase?: boolean,
+    }
+
+    export type Output = {
+        voxelCount: number,
+        modifiedCount: number,
         dimensions: Vector3,
     }
 }
@@ -330,6 +351,7 @@ export type TToWorkerMessage =
     | { action: 'SaveVoxelModel', params: SaveVoxelModelParams.Input }
     | { action: 'LoadVoxelModel', params: LoadVoxelModelParams.Input }
     | { action: 'VoxelPost', params: VoxelPostParams.Input }
+    | { action: 'ApplyVoxelDeltas', params: ApplyVoxelDeltasParams.Input }
     //| { action: 'RenderVoxelMesh', params: RenderVoxelMeshParams.Input }
     | { action: 'RenderNextVoxelMeshChunk', params: RenderNextVoxelMeshChunkParams.Input }
     | { action: 'Assign', params: AssignParams.Input }
@@ -354,6 +376,7 @@ export type TFromWorkerMessage =
         | { action: 'SaveVoxelModel', result: SaveVoxelModelParams.Output }
         | { action: 'LoadVoxelModel', result: LoadVoxelModelParams.Output }
         | { action: 'VoxelPost', result: VoxelPostParams.Output }
+        | { action: 'ApplyVoxelDeltas', result: ApplyVoxelDeltasParams.Output }
         //| { action: 'RenderVoxelMesh', result: RenderVoxelMeshParams.Output }
         | { action: 'RenderNextVoxelMeshChunk', result: RenderNextVoxelMeshChunkParams.Output }
         | { action: 'Assign', result: AssignParams.Output }

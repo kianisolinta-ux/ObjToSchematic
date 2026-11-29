@@ -444,6 +444,129 @@ export class VoxelMesh {
         return (this.getNeighbours(pos) & (1 << OcclusionManager.getNeighbourIndex(offset))) > 0;
     }
 
+    public isAmbientOcclusionEnabled(): boolean {
+        return this._voxelMeshParams.enableAmbientOcclusion;
+    }
+
+    private _recomputeBounds(): void {
+        const nextBounds = Bounds.getInfiniteBounds();
+        this._voxels.forEach((voxel) => {
+            nextBounds.extendByPoint(voxel.position);
+        });
+        this._bounds = nextBounds;
+    }
+
+    private _calculateNeighboursForPositions(positions: readonly Vector3[]): void {
+        if (!this._voxelMeshParams.enableAmbientOcclusion || positions.length === 0) {
+            return;
+        }
+
+        const touched = new Map<number, Vector3>();
+        for (let i = 0; i < positions.length; ++i) {
+            const p = positions[i];
+            for (let ox = -1; ox <= 1; ++ox) {
+                for (let oy = -1; oy <= 1; ++oy) {
+                    for (let oz = -1; oz <= 1; ++oz) {
+                        const np = new Vector3(p.x + ox, p.y + oy, p.z + oz);
+                        const nHash = np.hash();
+                        if (!touched.has(nHash) && this._voxels.has(nHash)) {
+                            touched.set(nHash, np);
+                        }
+                    }
+                }
+            }
+        }
+
+        const probe = new Vector3(0, 0, 0);
+        touched.forEach((pos, hash) => {
+            const voxel = this._voxels.get(hash);
+            if (!voxel) return;
+            voxel.neighbours = 0;
+            VoxelMesh._Neighbours.forEach((neighbour) => {
+                probe.setFrom(voxel.position);
+                probe.add(neighbour.offset);
+                if (this.isVoxelAt(probe)) {
+                    voxel.neighbours |= (1 << neighbour.index);
+                }
+            });
+        });
+    }
+
+    public applyVoxelDeltas(
+        deltas: ReadonlyArray<{ x: number; y: number; z: number; colour: RGBA | null }>,
+    ): { voxelCount: number; modifiedCount: number } {
+        if (deltas.length === 0) {
+            return { voxelCount: this._voxels.size, modifiedCount: 0 };
+        }
+
+        let modifiedCount = 0;
+        let needBoundsRecompute = false;
+        const touchedPositions: Vector3[] = [];
+
+        for (let i = 0; i < deltas.length; ++i) {
+            const d = deltas[i];
+            const pos = new Vector3(d.x, d.y, d.z).round();
+            const hash = pos.hash();
+            const existing = this._voxels.get(hash);
+            this._linearAccumulators.delete(hash);
+            this._dominantClusters.delete(hash);
+
+            if (d.colour === null || d.colour.a === 0) {
+                if (existing) {
+                    this._voxels.delete(hash);
+                    touchedPositions.push(pos);
+                    ++modifiedCount;
+                    if (
+                        pos.x === this._bounds.min.x || pos.x === this._bounds.max.x ||
+                        pos.y === this._bounds.min.y || pos.y === this._bounds.max.y ||
+                        pos.z === this._bounds.min.z || pos.z === this._bounds.max.z
+                    ) {
+                        needBoundsRecompute = true;
+                    }
+                }
+            } else {
+                const colour: RGBA = {
+                    r: d.colour.r,
+                    g: d.colour.g,
+                    b: d.colour.b,
+                    a: d.colour.a,
+                };
+                if (existing) {
+                    existing.colour = colour;
+                    existing.collisions = 1;
+                    existing.dichromeValue = VoxelMesh._getDichromeValue(colour);
+                } else {
+                    this._voxels.set(hash, {
+                        position: pos,
+                        colour,
+                        collisions: 1,
+                        neighbours: 0,
+                        dichromeValue: VoxelMesh._getDichromeValue(colour),
+                    });
+                    if (!needBoundsRecompute) {
+                        this._bounds.extendByPoint(pos);
+                    }
+                }
+                touchedPositions.push(pos);
+                ++modifiedCount;
+            }
+        }
+
+        if (modifiedCount > 0) {
+            if (needBoundsRecompute) {
+                this._recomputeBounds();
+            }
+            this._calculateNeighboursForPositions(touchedPositions);
+            this._recreateBuffer = true;
+            this._bufferChunks = [];
+        }
+
+        return {
+            voxelCount: this._voxels.size,
+            modifiedCount,
+        };
+    }
+
     private _renderParams?: RenderNextVoxelMeshChunkParams.Input;
     private _recreateBuffer: boolean;
     public setRenderParams(params: RenderNextVoxelMeshChunkParams.Input) {

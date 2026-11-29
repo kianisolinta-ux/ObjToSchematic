@@ -18,9 +18,10 @@ import { ASSERT } from './util/error_util';
 import { download, downloadAsZip } from './util/file_util';
 import { LOG_ERROR, Logger } from './util/log_util';
 import { Vector3 } from './vector';
+import { encodeVoxelKey } from './voxel_edit_engine';
 import { deriveModelNameFromVoxelFilename } from './voxel_model_io';
 import { WorkerController } from './worker_controller';
-import { TFromWorkerMessage, TReplaceMode, TReplaceScope } from './worker_types';
+import { TFromWorkerMessage, TReplaceMode, TReplaceScope, TVoxelDeltaRecord } from './worker_types';
 
 export class AppContext {
     /* Singleton */
@@ -44,6 +45,8 @@ export class AppContext {
     private _hasVoxelMesh: boolean;
     private _hasBlockMesh: boolean;
     private _currentVoxelDesiredHeight: number;
+    private _pendingVoxelDeltas: Map<number, TVoxelDeltaRecord>;
+    private _isDeltaSyncRunning: boolean;
 
     private constructor() {
         this._workerController = new WorkerController();
@@ -56,6 +59,8 @@ export class AppContext {
         this._hasVoxelMesh = false;
         this._hasBlockMesh = false;
         this._currentVoxelDesiredHeight = 80;
+        this._pendingVoxelDeltas = new Map();
+        this._isDeltaSyncRunning = false;
     }
 
     public isActionBusy(): boolean {
@@ -106,6 +111,10 @@ export class AppContext {
                 }
             },
             canInteract: () => this.Get._hasVoxelMesh && !this.Get.isActionBusy() && UI.Get.layout.voxelPost.components.rotation.getEnabled(),
+        });
+
+        Renderer.Get.setOnVoxelEditsCommitted(({ deltas }) => {
+            this.Get._onRendererVoxelEditsCommitted(deltas);
         });
 
         ArcballCamera.Get.init();
@@ -567,6 +576,67 @@ export class AppContext {
         }
         UI.Get.resetVoxelPostControls();
         await this.do(EAction.VoxelPost);
+    }
+
+    private _onRendererVoxelEditsCommitted(deltas: readonly TVoxelDeltaRecord[]): void {
+        if (!this._hasVoxelMesh || deltas.length === 0) {
+            return;
+        }
+        if (this._hasBlockMesh) {
+            this._hasBlockMesh = false;
+            UI.Get.clearPreview();
+            if (!this.isActionBusy()) {
+                UI.Get.enableTo(EAction.Assign);
+            }
+        }
+        const bounds = Renderer.Get.getVoxelEditGrid().getBounds();
+        if (bounds) {
+            this.updateEstimatedVoxelDimensions(true, {
+                x: Math.max(1, bounds.maxX - bounds.minX + 1),
+                y: Math.max(1, bounds.maxY - bounds.minY + 1),
+                z: Math.max(1, bounds.maxZ - bounds.minZ + 1),
+            });
+        }
+        const rot = UI.Get.layout.voxelPost.components.rotation.getValue();
+        if (Math.abs(rot.x) > 1e-4 || Math.abs(rot.y) > 1e-4 || Math.abs(rot.z) > 1e-4) {
+            UI.Get.resetVoxelPostControls();
+            Renderer.Get.resetVoxelRotationPreview();
+        }
+        this._queueVoxelDeltaSync(deltas);
+    }
+
+    private _queueVoxelDeltaSync(deltas: readonly TVoxelDeltaRecord[]): void {
+        for (let i = 0; i < deltas.length; ++i) {
+            const d = deltas[i];
+            const key = encodeVoxelKey(d.x, d.y, d.z);
+            this._pendingVoxelDeltas.set(key, d);
+        }
+        if (!this._isDeltaSyncRunning) {
+            void this._flushVoxelDeltaSync();
+        }
+    }
+
+    private async _flushVoxelDeltaSync(): Promise<void> {
+        if (this._isDeltaSyncRunning) return;
+        this._isDeltaSyncRunning = true;
+        try {
+            while (this._pendingVoxelDeltas.size > 0 && this._hasVoxelMesh) {
+                const batch = Array.from(this._pendingVoxelDeltas.values());
+                this._pendingVoxelDeltas.clear();
+                const res = await this._workerController.execute({
+                    action: 'ApplyVoxelDeltas',
+                    params: {
+                        deltas: batch,
+                        commitToBase: true,
+                    },
+                });
+                if (this._handleErrors(res)) {
+                    break;
+                }
+            }
+        } finally {
+            this._isDeltaSyncRunning = false;
+        }
     }
 
     private _restoreUIState() {

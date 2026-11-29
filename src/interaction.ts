@@ -1,6 +1,7 @@
 import { ArcballCamera } from './camera';
 import { MeshType, Renderer } from './renderer';
 import { Vector3 } from './vector';
+import { raycastVoxelGrid } from './voxel_edit_engine';
 
 export type TMeshPaintEvent = {
     phase: 'start' | 'move' | 'end';
@@ -12,8 +13,8 @@ export type TMeshPaintHandler = (event: TMeshPaintEvent) => void;
 
 export type TInteractionTarget =
     | { type: 'mesh', position: Vector3, normal: Vector3, materialName?: string, uv?: { u: number, v: number } }
-    | { type: 'voxel', gridPos: [number, number, number], center: Vector3 }
-    | { type: 'block', gridPos: [number, number, number], center: Vector3 };
+    | { type: 'voxel', gridPos: [number, number, number], faceNormal?: [number, number, number], adjacentPos?: [number, number, number], center: Vector3 }
+    | { type: 'block', gridPos: [number, number, number], faceNormal?: [number, number, number], adjacentPos?: [number, number, number], center: Vector3 };
 
 export class InteractionManager {
     private static _instance: InteractionManager;
@@ -119,10 +120,24 @@ export class InteractionManager {
         if (a.type === 'mesh' && b.type === 'mesh') {
             return Vector3.sub(a.position, b.position).magnitude() < 0.001;
         }
-        if (a.type === 'voxel' && b.type === 'voxel') {
-            return a.gridPos[0] === b.gridPos[0] && a.gridPos[1] === b.gridPos[1] && a.gridPos[2] === b.gridPos[2];
+        if ((a.type === 'voxel' && b.type === 'voxel') || (a.type === 'block' && b.type === 'block')) {
+            const samePos = a.gridPos[0] === b.gridPos[0] && a.gridPos[1] === b.gridPos[1] && a.gridPos[2] === b.gridPos[2];
+            if (!samePos) return false;
+            const fa = a.faceNormal;
+            const fb = b.faceNormal;
+            if (!fa && !fb) return true;
+            if (!fa || !fb) return false;
+            return fa[0] === fb[0] && fa[1] === fb[1] && fa[2] === fb[2];
         }
-        if (a.type === 'block' && b.type === 'block') {
+        return false;
+    }
+
+    private _sameGridCell(a: TInteractionTarget | null, b: TInteractionTarget | null): boolean {
+        if (!a || !b || a.type !== b.type) return false;
+        if (a.type === 'mesh' && b.type === 'mesh') {
+            return Vector3.sub(a.position, b.position).magnitude() < 0.001;
+        }
+        if ((a.type === 'voxel' && b.type === 'voxel') || (a.type === 'block' && b.type === 'block')) {
             return a.gridPos[0] === b.gridPos[0] && a.gridPos[1] === b.gridPos[1] && a.gridPos[2] === b.gridPos[2];
         }
         return false;
@@ -273,132 +288,52 @@ export class InteractionManager {
         return null;
     }
 
-    private _intersectAABB(
-        rayOrigin: Vector3,
-        invDir: { x: number, y: number, z: number },
-        min: Vector3,
-        max: Vector3,
-    ): number {
-        let tmin = (min.x - rayOrigin.x) * invDir.x;
-        let tmax = (max.x - rayOrigin.x) * invDir.x;
-        if (tmin > tmax) { const tmp = tmin; tmin = tmax; tmax = tmp; }
-
-        let tymin = (min.y - rayOrigin.y) * invDir.y;
-        let tymax = (max.y - rayOrigin.y) * invDir.y;
-        if (tymin > tymax) { const tmp = tymin; tymin = tymax; tymax = tmp; }
-
-        if (tmin > tymax || tymin > tmax) return Infinity;
-        if (tymin > tmin) tmin = tymin;
-        if (tymax < tmax) tmax = tymax;
-
-        let tzmin = (min.z - rayOrigin.z) * invDir.z;
-        let tzmax = (max.z - rayOrigin.z) * invDir.z;
-        if (tzmin > tzmax) { const tmp = tzmin; tzmin = tzmax; tzmax = tmp; }
-
-        if (tmin > tzmax || tzmin > tmax) return Infinity;
-        if (tzmin > tmin) tmin = tzmin;
-        if (tzmax < tmax) tmax = tzmax;
-
-        if (tmax < 0) return Infinity;
-        return tmin > 0 ? tmin : tmax;
-    }
-
     private _raycastVoxel(rayOrigin: Vector3, rayDir: Vector3): TInteractionTarget | null {
-        const voxelData = Renderer.Get.getVoxelData();
-        if (!voxelData || voxelData.length === 0) return null;
+        const grid = Renderer.Get.getVoxelEditGrid();
+        if (grid.size === 0) return null;
 
-        const voxelSize = Renderer.Get.getVoxelSize();
-        const gridOffset = Renderer.Get.getGridOffset();
-        const halfSize = voxelSize / 2;
+        const hit = raycastVoxelGrid({
+            grid,
+            rayOrigin,
+            rayDir,
+            voxelSize: Renderer.Get.getVoxelSize(),
+            gridOffset: Renderer.Get.getGridOffset(),
+        });
+        if (!hit) return null;
 
-        const invDir = {
-            x: Math.abs(rayDir.x) > 1e-8 ? 1.0 / rayDir.x : (rayDir.x >= 0 ? 1e8 : -1e8),
-            y: Math.abs(rayDir.y) > 1e-8 ? 1.0 / rayDir.y : (rayDir.y >= 0 ? 1e8 : -1e8),
-            z: Math.abs(rayDir.z) > 1e-8 ? 1.0 / rayDir.z : (rayDir.z >= 0 ? 1e8 : -1e8),
+        return {
+            type: 'voxel',
+            gridPos: hit.gridPos,
+            faceNormal: hit.faceNormal,
+            adjacentPos: hit.adjacentPos,
+            center: new Vector3(hit.center.x, hit.center.y, hit.center.z),
         };
-
-        let closestDist = Infinity;
-        let closestVoxel: { gridPos: [number, number, number], center: Vector3 } | null = null;
-
-        for (let i = 0; i < voxelData.length; ++i) {
-            const v = voxelData[i];
-            const cx = (v.position[0] + gridOffset.x) * voxelSize;
-            const cy = (v.position[1] + gridOffset.y) * voxelSize;
-            const cz = (v.position[2] + gridOffset.z) * voxelSize;
-
-            const min = new Vector3(cx - halfSize, cy - halfSize, cz - halfSize);
-            const max = new Vector3(cx + halfSize, cy + halfSize, cz + halfSize);
-
-            const dist = this._intersectAABB(rayOrigin, invDir, min, max);
-            if (dist < closestDist) {
-                closestDist = dist;
-                closestVoxel = {
-                    gridPos: v.position,
-                    center: new Vector3(cx, cy, cz),
-                };
-            }
-        }
-
-        if (closestVoxel) {
-            return {
-                type: 'voxel',
-                gridPos: closestVoxel.gridPos,
-                center: closestVoxel.center,
-            };
-        }
-        return null;
     }
 
     private _raycastBlock(rayOrigin: Vector3, rayDir: Vector3): TInteractionTarget | null {
-        const blockData = Renderer.Get.getBlockSelectionData();
-        if (!blockData || blockData.length === 0) return null;
+        const grid = Renderer.Get.getBlockEditGrid();
+        if (grid.size === 0) return null;
 
-        const voxelSize = Renderer.Get.getVoxelSize();
-        const gridOffset = Renderer.Get.getGridOffset();
-        const halfSize = voxelSize / 2;
         const sliceEnabled = Renderer.Get.isSliceViewerEnabled();
         const sliceHeight = Renderer.Get.getSliceHeight();
 
-        const invDir = {
-            x: Math.abs(rayDir.x) > 1e-8 ? 1.0 / rayDir.x : (rayDir.x >= 0 ? 1e8 : -1e8),
-            y: Math.abs(rayDir.y) > 1e-8 ? 1.0 / rayDir.y : (rayDir.y >= 0 ? 1e8 : -1e8),
-            z: Math.abs(rayDir.z) > 1e-8 ? 1.0 / rayDir.z : (rayDir.z >= 0 ? 1e8 : -1e8),
+        const hit = raycastVoxelGrid({
+            grid,
+            rayOrigin,
+            rayDir,
+            voxelSize: Renderer.Get.getVoxelSize(),
+            gridOffset: Renderer.Get.getGridOffset(),
+            predicate: sliceEnabled ? (cell) => cell.y <= sliceHeight : undefined,
+        });
+        if (!hit) return null;
+
+        return {
+            type: 'block',
+            gridPos: hit.gridPos,
+            faceNormal: hit.faceNormal,
+            adjacentPos: hit.adjacentPos,
+            center: new Vector3(hit.center.x, hit.center.y, hit.center.z),
         };
-
-        let closestDist = Infinity;
-        let closestBlock: { gridPos: [number, number, number], center: Vector3 } | null = null;
-
-        for (let i = 0; i < blockData.length; ++i) {
-            const b = blockData[i];
-            if (sliceEnabled && b.position[1] > sliceHeight) {
-                continue;
-            }
-
-            const cx = (b.position[0] + gridOffset.x) * voxelSize;
-            const cy = (b.position[1] + gridOffset.y) * voxelSize;
-            const cz = (b.position[2] + gridOffset.z) * voxelSize;
-
-            const min = new Vector3(cx - halfSize, cy - halfSize, cz - halfSize);
-            const max = new Vector3(cx + halfSize, cy + halfSize, cz + halfSize);
-
-            const dist = this._intersectAABB(rayOrigin, invDir, min, max);
-            if (dist < closestDist) {
-                closestDist = dist;
-                closestBlock = {
-                    gridPos: b.position,
-                    center: new Vector3(cx, cy, cz),
-                };
-            }
-        }
-
-        if (closestBlock) {
-            return {
-                type: 'block',
-                gridPos: closestBlock.gridPos,
-                center: closestBlock.center,
-            };
-        }
-        return null;
     }
 
     private _onMouseDown(e: MouseEvent) {
@@ -429,7 +364,7 @@ export class InteractionManager {
         const hit = this.raycast(e.clientX, e.clientY);
 
         // If clicking on an already selected element, initiate hold timer for radial menu
-        if (hit && this.selectedTarget && this.targetsEqual(hit, this.selectedTarget)) {
+        if (hit && this.selectedTarget && this._sameGridCell(hit, this.selectedTarget)) {
             ArcballCamera.Get.isRotationLocked = true;
             this._holdTimer = window.setTimeout(() => {
                 this._openRadialMenu(e.clientX, e.clientY);

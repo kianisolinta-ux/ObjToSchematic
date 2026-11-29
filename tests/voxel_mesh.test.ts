@@ -2,6 +2,7 @@ import { RGBAColours, RGBAUtil } from '../src/colour';
 import { ASSERT } from '../src/util/error_util';
 import { Vector3 } from '../src/vector';
 import { VoxelMesh } from '../src/voxel_mesh';
+import { WorkerClient } from '../src/worker_client';
 import { TEST_PREAMBLE } from './preamble';
 
 test('Voxel neighbours', () => {
@@ -102,4 +103,67 @@ test('Voxel overlap dominant preserves majority colour cluster', () => {
     expect(voxel!.colour.b).toBeGreaterThan(0.8);
     expect(voxel!.colour.r).toBeLessThan(0.2);
 });
+
+test('VoxelMesh.applyVoxelDeltas adds, updates, deletes, shrinks bounds, and updates local AO neighbours', () => {
+    const voxelMesh = new VoxelMesh({
+        voxelOverlapRule: 'first',
+        enableAmbientOcclusion: true,
+    });
+    voxelMesh.addVoxel(new Vector3(0, 0, 0), RGBAColours.WHITE);
+    voxelMesh.addVoxel(new Vector3(5, 0, 0), RGBAColours.WHITE);
+    voxelMesh.calculateNeighbours();
+
+    expect(voxelMesh.getVoxelCount()).toBe(2);
+    expect(voxelMesh.getBounds().max.x).toBe(5);
+    expect(voxelMesh.hasNeighbour(new Vector3(0, 0, 0), new Vector3(1, 1, 0))).toBe(false);
+
+    // Add adjacent diagonal voxel at (1, 1, 0), recolour (0, 0, 0), and delete outer (5, 0, 0)
+    const res = voxelMesh.applyVoxelDeltas([
+        { x: 1, y: 1, z: 0, colour: RGBAColours.RED },
+        { x: 0, y: 0, z: 0, colour: RGBAColours.BLUE },
+        { x: 5, y: 0, z: 0, colour: null },
+    ]);
+
+    expect(res.modifiedCount).toBe(3);
+    expect(res.voxelCount).toBe(2);
+    expect(voxelMesh.isVoxelAt(new Vector3(5, 0, 0))).toBe(false);
+    expect(voxelMesh.getVoxelAt(new Vector3(0, 0, 0))?.colour).toEqual(RGBAColours.BLUE);
+    expect(voxelMesh.getVoxelAt(new Vector3(1, 1, 0))?.colour).toEqual(RGBAColours.RED);
+    expect(voxelMesh.getBounds().max.x).toBe(1);
+    expect(voxelMesh.getBounds().max.y).toBe(1);
+    expect(voxelMesh.hasNeighbour(new Vector3(0, 0, 0), new Vector3(1, 1, 0))).toBe(true);
+    expect(voxelMesh.hasNeighbour(new Vector3(1, 1, 0), new Vector3(-1, -1, 0))).toBe(true);
+});
+
+test('WorkerClient.applyVoxelDeltas updates loaded and base voxel mesh dimensions and invalidates block mesh', () => {
+    TEST_PREAMBLE();
+    const voxelMesh = new VoxelMesh({
+        voxelOverlapRule: 'first',
+        enableAmbientOcclusion: true,
+    });
+    voxelMesh.addVoxel(new Vector3(0, 0, 0), RGBAColours.WHITE);
+    voxelMesh.calculateNeighbours();
+
+    const client = WorkerClient.Get as any;
+    client._loadedVoxelMesh = voxelMesh;
+    client._baseVoxelMesh = voxelMesh.clone();
+    client._loadedBlockMesh = { stale: true };
+    client._voxelMeshChunkIndex = 3;
+
+    const out = WorkerClient.Get.applyVoxelDeltas({
+        deltas: [
+            { x: 2, y: 1, z: 3, colour: RGBAColours.GREEN },
+        ],
+        commitToBase: true,
+    });
+
+    expect(out.voxelCount).toBe(2);
+    expect(out.modifiedCount).toBe(1);
+    expect(out.dimensions).toEqual(new Vector3(3, 2, 4));
+    expect(client._loadedBlockMesh).toBeUndefined();
+    expect(client._voxelMeshChunkIndex).toBe(0);
+    expect(client._baseVoxelMesh.getVoxelCount()).toBe(2);
+    expect(client._baseVoxelMesh.isVoxelAt(new Vector3(2, 1, 3))).toBe(true);
+});
+
 

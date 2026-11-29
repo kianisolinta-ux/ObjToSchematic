@@ -34,7 +34,15 @@ import { LOG_ERROR } from './util/log_util';
 import { TAxis } from './util/type_util';
 import { UIUtil } from './util/ui_util';
 import { Vector3 } from './vector';
-import { RenderMeshParams, RenderNextBlockMeshChunkParams, RenderNextVoxelMeshChunkParams } from './worker_types';
+import {
+    applyVoxelOps,
+    buildSpatialChunkMeshData,
+    VoxelEditGrid,
+    VoxelEditHistory,
+    VoxelEditInput,
+    VoxelMaskSet,
+} from './voxel_edit_engine';
+import { RenderMeshParams, RenderNextBlockMeshChunkParams, RenderNextVoxelMeshChunkParams, TVoxelDeltaRecord } from './worker_types';
 
 /* eslint-disable */
 export enum MeshType {
@@ -106,9 +114,24 @@ export class Renderer {
         materialName: string;
     }> = [];
     public _voxelBuffer?: twgl.BufferInfo[];
-    private _voxelData: Array<{ position: [number, number, number] }> = [];
+    private _voxelDataCache: Array<{ position: [number, number, number] }> | null = null;
+    private _voxelEditGrid: VoxelEditGrid = new VoxelEditGrid();
+    private _voxelEditHistory: VoxelEditHistory = new VoxelEditHistory(100);
+    private _voxelMaskSet: VoxelMaskSet = new VoxelMaskSet();
+    private _spatialVoxelChunks: Map<number, { bufferInfo: twgl.BufferInfo; numElements: number; faceCount: number }> = new Map();
+    private _voxelAmbientOcclusion: boolean = true;
+    private _maskOverlayBuffer?: RenderBuffer;
+    private _maskOverlayVersion: number = -1;
+    private _editPreviewVoxels: Array<{ x: number; y: number; z: number; colour: RGBA }> = [];
+    private _editPreviewBuffer?: RenderBuffer;
+    private _onVoxelEditsCommitted?: (info: {
+        deltas: TVoxelDeltaRecord[];
+        voxelCount: number;
+        boundsChanged: boolean;
+    }) => void;
     private _blockBuffer?: twgl.BufferInfo[];
     private _blockSelectionData: Array<{ position: [number, number, number], id: number }> = [];
+    private _blockEditGrid: VoxelEditGrid = new VoxelEditGrid();
     private _blockYs: number[] = [];
     private _selectedBlockNames: Set<string> = new Set<string>();
     private _selectionOutlineBuffer: RenderBuffer;
@@ -421,14 +444,63 @@ export class Renderer {
         this.forceRedraw();
     }
 
+    private _disposeBufferInfo(bufferInfo?: twgl.BufferInfo): void {
+        if (!bufferInfo) return;
+        if (bufferInfo.attribs) {
+            for (const key of Object.keys(bufferInfo.attribs)) {
+                const attrib = bufferInfo.attribs[key];
+                if (attrib && attrib.buffer) {
+                    this._gl.deleteBuffer(attrib.buffer);
+                }
+            }
+        }
+        if (bufferInfo.indices) {
+            this._gl.deleteBuffer(bufferInfo.indices);
+        }
+    }
+
+    private _disposeRawVoxelBuffers(): void {
+        if (this._voxelBuffer) {
+            for (let i = 0; i < this._voxelBuffer.length; ++i) {
+                this._disposeBufferInfo(this._voxelBuffer[i]);
+            }
+            this._voxelBuffer = undefined;
+        }
+    }
+
+    private _disposeSpatialVoxelChunks(): void {
+        this._spatialVoxelChunks.forEach((entry) => {
+            this._disposeBufferInfo(entry.bufferInfo);
+        });
+        this._spatialVoxelChunks.clear();
+    }
+
+    private _disposeBlockBuffers(): void {
+        if (this._blockBuffer) {
+            for (let i = 0; i < this._blockBuffer.length; ++i) {
+                this._disposeBufferInfo(this._blockBuffer[i]);
+            }
+            this._blockBuffer = undefined;
+        }
+    }
+
     public clearMesh() {
         this._materialBuffers = new Map();
         this._meshBuffersData = [];
         this._meshWireframeBuffer = undefined;
-        this._voxelBuffer = undefined;
-        this._voxelData = [];
-        this._blockBuffer = undefined;
+        this._disposeRawVoxelBuffers();
+        this._disposeSpatialVoxelChunks();
+        this._voxelEditGrid.clear();
+        this._voxelEditHistory.clear();
+        this._voxelMaskSet.clear();
+        this._maskOverlayBuffer = undefined;
+        this._maskOverlayVersion = -1;
+        this._editPreviewVoxels = [];
+        this._editPreviewBuffer = undefined;
+        this._voxelDataCache = null;
+        this._disposeBlockBuffers();
         this._blockSelectionData = [];
+        this._blockEditGrid.clear();
         this._appliedVoxelRotation = { x: 0, y: 0, z: 0 };
         this._previewVoxelRotation = { x: 0, y: 0, z: 0 };
         this._hoveredGizmoAxis = null;
@@ -564,14 +636,48 @@ export class Renderer {
         this.setModelToUse(MeshType.TriangleMesh);
     }
 
+    private _rebuildSpatialVoxelChunks(chunkKeys: readonly number[]): void {
+        for (let i = 0; i < chunkKeys.length; ++i) {
+            const chunkKey = chunkKeys[i];
+            const prev = this._spatialVoxelChunks.get(chunkKey);
+            if (prev) {
+                this._disposeBufferInfo(prev.bufferInfo);
+                this._spatialVoxelChunks.delete(chunkKey);
+            }
+            const chunkMesh = buildSpatialChunkMeshData(this._voxelEditGrid, chunkKey, {
+                enableAmbientOcclusion: this._voxelAmbientOcclusion,
+                overrideCorner: AppConfig.Get.AMBIENT_OCCLUSION_OVERRIDE_CORNER,
+            });
+            if (chunkMesh && chunkMesh.numElements > 0) {
+                const bufferInfo = twgl.createBufferInfoFromArrays(this._gl, chunkMesh.buffer);
+                this._spatialVoxelChunks.set(chunkKey, {
+                    bufferInfo,
+                    numElements: chunkMesh.numElements,
+                    faceCount: chunkMesh.faceCount,
+                });
+            }
+        }
+    }
+
     private _allVoxelChunks = false;
     public useVoxelMeshChunk(params: RenderNextVoxelMeshChunkParams.Output) {
         if (params.isFirstChunk) {
+            this._disposeRawVoxelBuffers();
+            this._disposeSpatialVoxelChunks();
+            this._voxelEditGrid.clear();
+            this._voxelEditHistory.clear();
+            this._voxelMaskSet.clear();
+            this._maskOverlayBuffer = undefined;
+            this._maskOverlayVersion = -1;
+            this._editPreviewVoxels = [];
+            this._editPreviewBuffer = undefined;
+            this._voxelDataCache = null;
+            this._voxelAmbientOcclusion = params.enableAmbientOcclusion ?? true;
             this._voxelBuffer = [];
-            this._voxelData = [];
         }
 
         const posData = params.buffer.buffer.position.data as Float32Array;
+        const colData = params.buffer.buffer.colour.data as Float32Array;
         const numVoxels = posData.length / 72;
         for (let i = 0; i < numVoxels; ++i) {
             const base = i * 72;
@@ -589,19 +695,30 @@ export class Renderer {
                 if (vz < minZ) minZ = vz;
                 if (vz > maxZ) maxZ = vz;
             }
-            this._voxelData.push({
-                position: [
-                    Math.round((minX + maxX) / 2),
-                    Math.round((minY + maxY) / 2),
-                    Math.round((minZ + maxZ) / 2),
-                ],
-            });
+            const cBase = i * 96;
+            this._voxelEditGrid.setVoxel(
+                Math.round((minX + maxX) * 0.5),
+                Math.round((minY + maxY) * 0.5),
+                Math.round((minZ + maxZ) * 0.5),
+                {
+                    r: colData[cBase + 0],
+                    g: colData[cBase + 1],
+                    b: colData[cBase + 2],
+                    a: colData[cBase + 3],
+                },
+                false,
+            );
         }
 
         this._allVoxelChunks = !params.moreVoxelsToBuffer;
-
-        this._voxelBuffer?.push(twgl.createBufferInfoFromArrays(this._gl, params.buffer.buffer));
         this._voxelSize = params.voxelSize;
+
+        if (params.moreVoxelsToBuffer) {
+            this._voxelBuffer?.push(twgl.createBufferInfoFromArrays(this._gl, params.buffer.buffer));
+        } else {
+            this._disposeRawVoxelBuffers();
+            this._rebuildSpatialVoxelChunks(this._voxelEditGrid.getChunkKeys());
+        }
 
         if (params.isFirstChunk) {
             const voxelSize = this._voxelSize;
@@ -625,39 +742,16 @@ export class Renderer {
 
         if (!params.moreVoxelsToBuffer) {
             this._recomputeGizmoBounds();
+            this._syncGizmoDebugDataset();
         }
 
         this.forceRedraw();
     }
 
-    /*
-    public useVoxelMesh(params: RenderNextVoxelMeshChunkParams.Output) {
-        this._voxelBuffer?.push(twgl.createBufferInfoFromArrays(this._gl, params.buffer.buffer));
-        this._voxelSize = params.voxelSize;
-
-        const voxelSize = this._voxelSize;
-        const dimensions = new Vector3(0, 0, 0);
-        dimensions.setFrom(params.dimensions);
-
-        this._gridOffset = new Vector3(
-            dimensions.x % 2 === 0 ? 0 : -0.5,
-            dimensions.y % 2 === 0 ? 0 : -0.5,
-            dimensions.z % 2 === 0 ? 0 : -0.5,
-        );
-        dimensions.add(1);
-
-        this._gridBuffers.x[MeshType.VoxelMesh] = DebugGeometryTemplates.gridX(Vector3.mulScalar(dimensions, voxelSize), voxelSize);
-        this._gridBuffers.y[MeshType.VoxelMesh] = DebugGeometryTemplates.gridY(Vector3.mulScalar(dimensions, voxelSize), voxelSize);
-        this._gridBuffers.z[MeshType.VoxelMesh] = DebugGeometryTemplates.gridZ(Vector3.mulScalar(dimensions, voxelSize), voxelSize);
-
-        this._modelsAvailable = 2;
-        this.setModelToUse(MeshType.VoxelMesh);
-    }
-    */
-
     public clearBlockMesh() {
-        this._blockBuffer = undefined;
+        this._disposeBlockBuffers();
         this._blockSelectionData = [];
+        this._blockEditGrid.clear();
         this._blockYs = [];
         this._selectedBlockNames.clear();
         this._selectionOutlineCount = 0;
@@ -673,8 +767,10 @@ export class Renderer {
 
     public useBlockMeshChunk(params: RenderNextBlockMeshChunkParams.Output) {
         if (params.isFirstChunk) {
+            this._disposeBlockBuffers();
             this._blockBuffer = [];
             this._blockSelectionData = [];
+            this._blockEditGrid.clear();
             this._blockYs = [];
 
             // re-create objects, due to serialization.
@@ -691,16 +787,16 @@ export class Renderer {
 
         const blockPositions = params.buffer.buffer.blockPosition.data as Float32Array;
         const blockTypeIds = params.buffer.buffer.blockTypeId.data as Float32Array;
+        const opaqueDummy = { r: 1, g: 1, b: 1, a: 1 };
         for (let i = 0; i < blockTypeIds.length; i += 24) {
+            const bx = blockPositions[(i / 24) * 72];
             const by = blockPositions[(i / 24) * 72 + 1];
+            const bz = blockPositions[(i / 24) * 72 + 2];
             this._blockSelectionData.push({
-                position: [
-                    blockPositions[(i / 24) * 72],
-                    by,
-                    blockPositions[(i / 24) * 72 + 2],
-                ],
+                position: [bx, by, bz],
                 id: blockTypeIds[i],
             });
+            this._blockEditGrid.setVoxel(bx, by, bz, opaqueDummy, false);
             this._blockYs.push(by);
         }
         this._rebuildSelectionOutline();
@@ -731,7 +827,7 @@ export class Renderer {
             this.setModelToUse(MeshType.BlockMesh);
         }
 
-        if (!params.moreBlocksToBuffer && this._voxelData.length === 0) {
+        if (!params.moreBlocksToBuffer && this._voxelEditGrid.size === 0) {
             this._recomputeGizmoBounds();
         }
 
@@ -810,6 +906,7 @@ export class Renderer {
             this._gl.depthFunc(this._gl.LESS);
         }
 
+        this._drawEditOverlays();
         this._drawInteractionHighlights();
 
         // Draw center origin axis and optional 3D rotation circles
@@ -868,19 +965,30 @@ export class Renderer {
     }
 
     private _drawVoxelMesh() {
+        this._gl.enable(this._gl.CULL_FACE);
         const shader = ShaderManager.Get.voxelProgram;
         const uniforms = {
             u_worldViewProjection: this.getPreviewWorldViewProjection(),
             u_voxelSize: this._voxelSize,
             u_gridOffset: this._gridOffset.toArray(),
-            u_ambientOcclusion: this._allVoxelChunks,
+            u_ambientOcclusion: this._voxelAmbientOcclusion && this._allVoxelChunks,
         };
-        this._voxelBuffer?.forEach((buffer) => {
+        if (this._spatialVoxelChunks.size > 0) {
             this._gl.useProgram(shader.program);
-            twgl.setBuffersAndAttributes(this._gl, shader, buffer);
-            twgl.setUniforms(shader, uniforms);
-            this._gl.drawElements(this._gl.TRIANGLES, buffer.numElements, this._gl.UNSIGNED_INT, 0);
-        });
+            this._spatialVoxelChunks.forEach((chunk) => {
+                twgl.setBuffersAndAttributes(this._gl, shader, chunk.bufferInfo);
+                twgl.setUniforms(shader, uniforms);
+                this._gl.drawElements(this._gl.TRIANGLES, chunk.numElements, this._gl.UNSIGNED_INT, 0);
+            });
+        } else {
+            this._voxelBuffer?.forEach((buffer) => {
+                this._gl.useProgram(shader.program);
+                twgl.setBuffersAndAttributes(this._gl, shader, buffer);
+                twgl.setUniforms(shader, uniforms);
+                this._gl.drawElements(this._gl.TRIANGLES, buffer.numElements, this._gl.UNSIGNED_INT, 0);
+            });
+        }
+        this._gl.disable(this._gl.CULL_FACE);
     }
 
     private _drawBlockMesh() {
@@ -1075,8 +1183,206 @@ export class Renderer {
         return this._blockSelectionData;
     }
 
+    public getBlockEditGrid(): VoxelEditGrid {
+        return this._blockEditGrid;
+    }
+
+    public getVoxelEditGrid(): VoxelEditGrid {
+        return this._voxelEditGrid;
+    }
+
+    public getVoxelEditHistory(): VoxelEditHistory {
+        return this._voxelEditHistory;
+    }
+
+    public getVoxelMaskSet(): VoxelMaskSet {
+        return this._voxelMaskSet;
+    }
+
     public getVoxelData(): Array<{ position: [number, number, number] }> {
-        return this._voxelData;
+        if (!this._voxelDataCache) {
+            this._voxelDataCache = this._voxelEditGrid.toPositionArray();
+        }
+        return this._voxelDataCache;
+    }
+
+    public setOnVoxelEditsCommitted(
+        cb?: (info: { deltas: TVoxelDeltaRecord[]; voxelCount: number; boundsChanged: boolean }) => void,
+    ): void {
+        this._onVoxelEditsCommitted = cb;
+    }
+
+    public applyVoxelEdits(
+        edits: readonly VoxelEditInput[],
+        label = 'edit',
+    ): {
+        applied: boolean;
+        addedCount: number;
+        removedCount: number;
+        recoloredCount: number;
+        dirtyChunkCount: number;
+    } {
+        if (this._modelsAvailable < MeshType.VoxelMesh) {
+            return { applied: false, addedCount: 0, removedCount: 0, recoloredCount: 0, dirtyChunkCount: 0 };
+        }
+        const res = applyVoxelOps(this._voxelEditGrid, edits, label);
+        if (!res.transaction) {
+            return { applied: false, addedCount: 0, removedCount: 0, recoloredCount: 0, dirtyChunkCount: 0 };
+        }
+
+        this._voxelEditHistory.push(res.transaction);
+        this._voxelDataCache = null;
+        this._rebuildSpatialVoxelChunks(res.dirtyChunks);
+
+        if (this._voxelMaskSet.pruneMissing(this._voxelEditGrid) > 0) {
+            this._maskOverlayBuffer = undefined;
+        }
+        if (res.boundsChanged) {
+            this._recomputeGizmoBounds();
+        }
+        if (this._modelsAvailable >= MeshType.BlockMesh) {
+            this.clearBlockMesh();
+            if (this._meshToUse !== MeshType.VoxelMesh) {
+                this.setModelToUse(MeshType.VoxelMesh);
+            }
+        }
+
+        this._syncGizmoDebugDataset();
+        this.forceRedraw();
+
+        this._onVoxelEditsCommitted?.({
+            deltas: res.transaction.ops.map((op) => ({
+                x: op.x,
+                y: op.y,
+                z: op.z,
+                colour: op.nextColour,
+            })),
+            voxelCount: this._voxelEditGrid.size,
+            boundsChanged: res.boundsChanged,
+        });
+
+        return {
+            applied: true,
+            addedCount: res.addedCount,
+            removedCount: res.removedCount,
+            recoloredCount: res.recoloredCount,
+            dirtyChunkCount: res.dirtyChunks.length,
+        };
+    }
+
+    public undoVoxelEdit(): boolean {
+        const res = this._voxelEditHistory.undo(this._voxelEditGrid);
+        if (!res) return false;
+        this._voxelDataCache = null;
+        this._rebuildSpatialVoxelChunks(res.dirtyChunks);
+        if (this._voxelMaskSet.pruneMissing(this._voxelEditGrid) > 0) {
+            this._maskOverlayBuffer = undefined;
+        }
+        if (res.boundsChanged) {
+            this._recomputeGizmoBounds();
+        }
+        if (this._modelsAvailable >= MeshType.BlockMesh) {
+            this.clearBlockMesh();
+            if (this._meshToUse !== MeshType.VoxelMesh) {
+                this.setModelToUse(MeshType.VoxelMesh);
+            }
+        }
+        this._syncGizmoDebugDataset();
+        this.forceRedraw();
+        this._onVoxelEditsCommitted?.({
+            deltas: res.deltas,
+            voxelCount: this._voxelEditGrid.size,
+            boundsChanged: res.boundsChanged,
+        });
+        return true;
+    }
+
+    public redoVoxelEdit(): boolean {
+        const res = this._voxelEditHistory.redo(this._voxelEditGrid);
+        if (!res) return false;
+        this._voxelDataCache = null;
+        this._rebuildSpatialVoxelChunks(res.dirtyChunks);
+        if (this._voxelMaskSet.pruneMissing(this._voxelEditGrid) > 0) {
+            this._maskOverlayBuffer = undefined;
+        }
+        if (res.boundsChanged) {
+            this._recomputeGizmoBounds();
+        }
+        if (this._modelsAvailable >= MeshType.BlockMesh) {
+            this.clearBlockMesh();
+            if (this._meshToUse !== MeshType.VoxelMesh) {
+                this.setModelToUse(MeshType.VoxelMesh);
+            }
+        }
+        this._syncGizmoDebugDataset();
+        this.forceRedraw();
+        this._onVoxelEditsCommitted?.({
+            deltas: res.deltas,
+            voxelCount: this._voxelEditGrid.size,
+            boundsChanged: res.boundsChanged,
+        });
+        return true;
+    }
+
+    public setVoxelMaskPositions(
+        positions: ReadonlyArray<{ x: number; y: number; z: number }>,
+        mode: 'replace' | 'add' | 'remove' | 'toggle' = 'replace',
+    ): void {
+        let changed = false;
+        if (mode === 'replace') {
+            changed = this._voxelMaskSet.clear();
+            if (this._voxelMaskSet.addPositions(positions) > 0) {
+                changed = true;
+            }
+        } else if (mode === 'add') {
+            changed = this._voxelMaskSet.addPositions(positions) > 0;
+        } else if (mode === 'remove') {
+            changed = this._voxelMaskSet.removePositions(positions) > 0;
+        } else if (mode === 'toggle') {
+            for (let i = 0; i < positions.length; ++i) {
+                this._voxelMaskSet.toggle(positions[i].x, positions[i].y, positions[i].z);
+                changed = true;
+            }
+        }
+        if (changed) {
+            this._maskOverlayBuffer = undefined;
+            this.forceRedraw();
+        }
+    }
+
+    public clearVoxelMask(): void {
+        if (this._voxelMaskSet.clear()) {
+            this._maskOverlayBuffer = undefined;
+            this.forceRedraw();
+        }
+    }
+
+    public setVoxelEditPreview(cells: ReadonlyArray<{ x: number; y: number; z: number; colour: RGBA }>): void {
+        this._editPreviewVoxels = cells.map((c) => ({
+            x: Math.round(c.x),
+            y: Math.round(c.y),
+            z: Math.round(c.z),
+            colour: { ...c.colour },
+        }));
+        if (this._editPreviewVoxels.length === 0) {
+            this._editPreviewBuffer = undefined;
+        } else {
+            const rb = new RenderBuffer([
+                { name: 'position', numComponents: 3 },
+                { name: 'colour', numComponents: 4 },
+            ]);
+            for (let i = 0; i < this._editPreviewVoxels.length; ++i) {
+                const c = this._editPreviewVoxels[i];
+                const centre = new Vector3(
+                    (c.x + this._gridOffset.x) * this._voxelSize,
+                    (c.y + this._gridOffset.y) * this._voxelSize,
+                    (c.z + this._gridOffset.z) * this._voxelSize,
+                );
+                rb.add(DebugGeometryTemplates.cube(centre, this._voxelSize * 1.004, c.colour));
+            }
+            this._editPreviewBuffer = rb;
+        }
+        this.forceRedraw();
     }
 
     public getMeshBuffersData(): Array<{
@@ -1127,6 +1433,91 @@ export class Renderer {
         this.forceRedraw();
     }
 
+    private _addFaceQuadHighlight(
+        buffer: RenderBuffer,
+        center: Vector3,
+        faceNormal: readonly [number, number, number],
+        half: number,
+        colour: RGBA,
+    ): void {
+        const [nx, ny, nz] = faceNormal;
+        const offset = half * 1.012;
+        const fc = new Vector3(
+            center.x + nx * offset,
+            center.y + ny * offset,
+            center.z + nz * offset,
+        );
+        const span = half * 0.96;
+        let c0: Vector3;
+        let c1: Vector3;
+        let c2: Vector3;
+        let c3: Vector3;
+        if (Math.abs(nx) > 0.5) {
+            c0 = new Vector3(fc.x, fc.y - span, fc.z - span);
+            c1 = new Vector3(fc.x, fc.y + span, fc.z - span);
+            c2 = new Vector3(fc.x, fc.y + span, fc.z + span);
+            c3 = new Vector3(fc.x, fc.y - span, fc.z + span);
+        } else if (Math.abs(ny) > 0.5) {
+            c0 = new Vector3(fc.x - span, fc.y, fc.z - span);
+            c1 = new Vector3(fc.x + span, fc.y, fc.z - span);
+            c2 = new Vector3(fc.x + span, fc.y, fc.z + span);
+            c3 = new Vector3(fc.x - span, fc.y, fc.z + span);
+        } else {
+            c0 = new Vector3(fc.x - span, fc.y - span, fc.z);
+            c1 = new Vector3(fc.x + span, fc.y - span, fc.z);
+            c2 = new Vector3(fc.x + span, fc.y + span, fc.z);
+            c3 = new Vector3(fc.x - span, fc.y + span, fc.z);
+        }
+        buffer.add(DebugGeometryTemplates.line(c0, c1, colour));
+        buffer.add(DebugGeometryTemplates.line(c1, c2, colour));
+        buffer.add(DebugGeometryTemplates.line(c2, c3, colour));
+        buffer.add(DebugGeometryTemplates.line(c3, c0, colour));
+    }
+
+    private _drawEditOverlays(): void {
+        if (!this._hasActiveVoxelOrBlockModel()) return;
+
+        if (this._voxelMaskSet.size > 0 && (this._maskOverlayBuffer === undefined || this._maskOverlayVersion !== this._voxelMaskSet.version)) {
+            const rb = new RenderBuffer([
+                { name: 'position', numComponents: 3 },
+                { name: 'colour', numComponents: 4 },
+            ]);
+            const maskColour: RGBA = { r: 0.25, g: 0.80, b: 1.0, a: 0.92 };
+            const positions = this._voxelMaskSet.getPositions();
+            for (let i = 0; i < positions.length; ++i) {
+                const [vx, vy, vz] = positions[i];
+                const centre = new Vector3(
+                    (vx + this._gridOffset.x) * this._voxelSize,
+                    (vy + this._gridOffset.y) * this._voxelSize,
+                    (vz + this._gridOffset.z) * this._voxelSize,
+                );
+                rb.add(DebugGeometryTemplates.cube(centre, this._voxelSize * 1.003, maskColour));
+            }
+            this._maskOverlayBuffer = rb;
+            this._maskOverlayVersion = this._voxelMaskSet.version;
+        }
+
+        const drawOverlayBuffer = (rb?: RenderBuffer) => {
+            if (!rb || rb.getCount() === 0) return;
+            this._gl.enable(this._gl.DEPTH_TEST);
+            this._gl.depthFunc(this._gl.LEQUAL);
+            this._gl.depthMask(false);
+            this._drawBuffer(this._gl.LINES, rb.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
+                u_worldViewProjection: this.getPreviewWorldViewProjection(),
+                u_worldOffset: [0, 0, 0],
+            });
+            this._gl.depthMask(true);
+            this._gl.depthFunc(this._gl.LESS);
+        };
+
+        if (this._voxelMaskSet.size > 0) {
+            drawOverlayBuffer(this._maskOverlayBuffer);
+        }
+        if (this._editPreviewBuffer) {
+            drawOverlayBuffer(this._editPreviewBuffer);
+        }
+    }
+
     private _drawInteractionHighlights() {
         const interaction = InteractionManager.Get;
         if (!interaction.isEnabled()) return;
@@ -1139,6 +1530,7 @@ export class Renderer {
         if (!hovered && !selected) return;
 
         const grey: RGBA = { r: 0.65, g: 0.65, b: 0.65, a: 1.0 };
+        const faceHighlight: RGBA = { r: 0.38, g: 0.86, b: 1.0, a: 1.0 };
         const white: RGBA = { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
 
         const buffer = new RenderBuffer([
@@ -1155,8 +1547,14 @@ export class Renderer {
                 buffer.add(DebugGeometryTemplates.dot(hovered.position, dotRadius, grey, hovered.normal));
             } else if (activeType === MeshType.VoxelMesh && hovered.type === 'voxel') {
                 buffer.add(DebugGeometryTemplates.cube(hovered.center, this._voxelSize * 1.002, grey));
+                if (hovered.faceNormal) {
+                    this._addFaceQuadHighlight(buffer, hovered.center, hovered.faceNormal, this._voxelSize * 0.5, faceHighlight);
+                }
             } else if (activeType === MeshType.BlockMesh && hovered.type === 'block') {
                 buffer.add(DebugGeometryTemplates.cube(hovered.center, this._voxelSize * 1.002, grey));
+                if (hovered.faceNormal) {
+                    this._addFaceQuadHighlight(buffer, hovered.center, hovered.faceNormal, this._voxelSize * 0.5, faceHighlight);
+                }
             }
         }
 
@@ -1167,9 +1565,15 @@ export class Renderer {
             } else if (activeType === MeshType.VoxelMesh && selected.type === 'voxel') {
                 buffer.add(DebugGeometryTemplates.cube(selected.center, this._voxelSize * 1.002, white));
                 buffer.add(DebugGeometryTemplates.cube(selected.center, this._voxelSize * 1.004, white));
+                if (selected.faceNormal) {
+                    this._addFaceQuadHighlight(buffer, selected.center, selected.faceNormal, this._voxelSize * 0.5, faceHighlight);
+                }
             } else if (activeType === MeshType.BlockMesh && selected.type === 'block') {
                 buffer.add(DebugGeometryTemplates.cube(selected.center, this._voxelSize * 1.002, white));
                 buffer.add(DebugGeometryTemplates.cube(selected.center, this._voxelSize * 1.004, white));
+                if (selected.faceNormal) {
+                    this._addFaceQuadHighlight(buffer, selected.center, selected.faceNormal, this._voxelSize * 0.5, faceHighlight);
+                }
             }
         }
 
@@ -1267,35 +1671,46 @@ export class Renderer {
     }
 
     private _recomputeGizmoBounds(): void {
-        let minX = Infinity; let minY = Infinity; let minZ = Infinity;
-        let maxX = -Infinity; let maxY = -Infinity; let maxZ = -Infinity;
+        const voxelBounds = this._voxelEditGrid.getBounds();
+        if (voxelBounds) {
+            const minWx = (voxelBounds.minX + this._gridOffset.x) * this._voxelSize;
+            const maxWx = (voxelBounds.maxX + this._gridOffset.x) * this._voxelSize;
+            const minWy = (voxelBounds.minY + this._gridOffset.y) * this._voxelSize;
+            const maxWy = (voxelBounds.maxY + this._gridOffset.y) * this._voxelSize;
+            const minWz = (voxelBounds.minZ + this._gridOffset.z) * this._voxelSize;
+            const maxWz = (voxelBounds.maxZ + this._gridOffset.z) * this._voxelSize;
 
-        const source = this._voxelData.length > 0 ? this._voxelData : this._blockSelectionData;
-        for (let i = 0; i < source.length; ++i) {
-            const p = source[i].position;
-            const wx = (p[0] + this._gridOffset.x) * this._voxelSize;
-            const wy = (p[1] + this._gridOffset.y) * this._voxelSize;
-            const wz = (p[2] + this._gridOffset.z) * this._voxelSize;
-            if (wx < minX) minX = wx;
-            if (wx > maxX) maxX = wx;
-            if (wy < minY) minY = wy;
-            if (wy > maxY) maxY = wy;
-            if (wz < minZ) minZ = wz;
-            if (wz > maxZ) maxZ = wz;
-        }
-
-        if (Number.isFinite(minX)) {
             this._gizmoPivot = new Vector3(
-                (minX + maxX) * 0.5,
-                (minY + maxY) * 0.5,
-                (minZ + maxZ) * 0.5,
+                (minWx + maxWx) * 0.5,
+                (minWy + maxWy) * 0.5,
+                (minWz + maxWz) * 0.5,
             );
-            const hx = (maxX - minX) * 0.5 + this._voxelSize * 0.5;
-            const hy = (maxY - minY) * 0.5 + this._voxelSize * 0.5;
-            const hz = (maxZ - minZ) * 0.5 + this._voxelSize * 0.5;
+            const hx = (maxWx - minWx) * 0.5 + this._voxelSize * 0.5;
+            const hy = (maxWy - minWy) * 0.5 + this._voxelSize * 0.5;
+            const hz = (maxWz - minWz) * 0.5 + this._voxelSize * 0.5;
             const maxHalfAxis = Math.max(hx, hy, hz);
             const halfDiag = Math.hypot(hx, hy, hz);
             this._gizmoRadius = computeCompactGizmoRadius(maxHalfAxis, halfDiag);
+        } else if (this._blockSelectionData.length > 0) {
+            let minX = Infinity; let minY = Infinity; let minZ = Infinity;
+            let maxX = -Infinity; let maxY = -Infinity; let maxZ = -Infinity;
+            for (let i = 0; i < this._blockSelectionData.length; ++i) {
+                const p = this._blockSelectionData[i].position;
+                const wx = (p[0] + this._gridOffset.x) * this._voxelSize;
+                const wy = (p[1] + this._gridOffset.y) * this._voxelSize;
+                const wz = (p[2] + this._gridOffset.z) * this._voxelSize;
+                if (wx < minX) minX = wx;
+                if (wx > maxX) maxX = wx;
+                if (wy < minY) minY = wy;
+                if (wy > maxY) maxY = wy;
+                if (wz < minZ) minZ = wz;
+                if (wz > maxZ) maxZ = wz;
+            }
+            this._gizmoPivot = new Vector3((minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5);
+            const hx = (maxX - minX) * 0.5 + this._voxelSize * 0.5;
+            const hy = (maxY - minY) * 0.5 + this._voxelSize * 0.5;
+            const hz = (maxZ - minZ) * 0.5 + this._voxelSize * 0.5;
+            this._gizmoRadius = computeCompactGizmoRadius(Math.max(hx, hy, hz), Math.hypot(hx, hy, hz));
         } else {
             this._gizmoPivot = new Vector3(0, 0, 0);
             this._gizmoRadius = 0.16;
@@ -1384,6 +1799,13 @@ export class Renderer {
             colCanvas.dataset.hoveredGizmoAxis = activeHoverOrDrag ?? '';
             colCanvas.dataset.previewRotation = `${this._previewVoxelRotation.x},${this._previewVoxelRotation.y},${this._previewVoxelRotation.z}`;
             colCanvas.dataset.gizmoRadius = this._gizmoRadius.toFixed(4);
+            colCanvas.dataset.voxelCount = String(this._voxelEditGrid.size);
+            colCanvas.dataset.spatialChunkCount = String(this._spatialVoxelChunks.size);
+            let totalExposedFaces = 0;
+            this._spatialVoxelChunks.forEach((chunk) => {
+                totalExposedFaces += chunk.faceCount;
+            });
+            colCanvas.dataset.exposedFaceCount = String(totalExposedFaces);
         }
     }
 
