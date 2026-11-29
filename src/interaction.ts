@@ -402,6 +402,9 @@ export class InteractionManager {
     }
 
     private _onMouseDown(e: MouseEvent) {
+        if (Renderer.Get.isGizmoDragging() || Renderer.Get.getHoveredGizmoAxis() !== null) {
+            return;
+        }
         if (this.isMeshPaintActive() && e.button === 0 && this._meshPaintHandler) {
             const hit = this._raycastMeshFromScreen(e.clientX, e.clientY);
             if (hit && hit.type === 'mesh') {
@@ -441,6 +444,13 @@ export class InteractionManager {
     }
 
     private _onMouseMove(e: MouseEvent) {
+        if (Renderer.Get.isGizmoDragging() || Renderer.Get.getHoveredGizmoAxis() !== null) {
+            if (this.hoveredTarget !== null) {
+                this.hoveredTarget = null;
+                Renderer.Get.forceRedraw();
+            }
+            return;
+        }
         if (this._isPainting3D && this._meshPaintHandler) {
             const hit = this._raycastMeshFromScreen(e.clientX, e.clientY);
             if (hit && hit.type === 'mesh') {

@@ -174,6 +174,72 @@ export class DebugGeometryTemplates {
         };
     }
 
+    public static torusRing(
+        centre: Vector3,
+        normal: Vector3,
+        majorRadius: number,
+        minorRadius: number,
+        colour: RGBA,
+        majorSteps: number = 72,
+        minorSteps: number = 6,
+    ): AttributeData {
+        const n = normal.copy().normalise();
+        const ref = Math.abs(n.x) < 0.9 ? new Vector3(1, 0, 0) : new Vector3(0, 1, 0);
+        const u = Vector3.cross(ref, n).normalise();
+        const v = Vector3.cross(n, u).normalise();
+
+        const positions: number[] = [];
+        const colours: number[] = [];
+        const indices: number[] = [];
+
+        for (let i = 0; i < majorSteps; ++i) {
+            const theta = (i / majorSteps) * Math.PI * 2;
+            const cosT = Math.cos(theta);
+            const sinT = Math.sin(theta);
+
+            const rx = u.x * cosT + v.x * sinT;
+            const ry = u.y * cosT + v.y * sinT;
+            const rz = u.z * cosT + v.z * sinT;
+
+            const ringCx = centre.x + rx * majorRadius;
+            const ringCy = centre.y + ry * majorRadius;
+            const ringCz = centre.z + rz * majorRadius;
+
+            for (let j = 0; j < minorSteps; ++j) {
+                const phi = (j / minorSteps) * Math.PI * 2;
+                const cosP = Math.cos(phi) * minorRadius;
+                const sinP = Math.sin(phi) * minorRadius;
+
+                positions.push(
+                    ringCx + rx * cosP + n.x * sinP,
+                    ringCy + ry * cosP + n.y * sinP,
+                    ringCz + rz * cosP + n.z * sinP,
+                );
+                colours.push(colour.r, colour.g, colour.b, colour.a);
+            }
+        }
+
+        for (let i = 0; i < majorSteps; ++i) {
+            const nextI = (i + 1) % majorSteps;
+            for (let j = 0; j < minorSteps; ++j) {
+                const nextJ = (j + 1) % minorSteps;
+                const a = i * minorSteps + j;
+                const b = nextI * minorSteps + j;
+                const c = nextI * minorSteps + nextJ;
+                const d = i * minorSteps + nextJ;
+                indices.push(a, b, c, a, c, d);
+            }
+        }
+
+        return {
+            indices: new Uint32Array(indices),
+            custom: {
+                position: positions,
+                colour: colours,
+            },
+        };
+    }
+
     public static dot(centre: Vector3, radius: number, colour: RGBA, normal?: Vector3): AttributeData {
         const indices: number[] = [];
         const positions: number[] = [];

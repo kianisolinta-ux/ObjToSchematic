@@ -3714,3 +3714,39 @@ body.is-resizing-vertically {
   font-size: 11.5px;
   white-space: nowrap;
 }
+
+/* Vector rotation gizmo flag + scrubbable keys */
+.spinbox-key-scrubbable {
+  cursor: ew-resize;
+  user-select: none;
+}
+
+.spinbox-flag-container {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 4px;
+  user-select: none;
+}
+
+.spinbox-flag-input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  z-index: 2;
+}
+
+.spinbox-flag-input:disabled {
+  cursor: default;
+}
+
+.spinbox-flag-box {
+  pointer-events: none;
+}
+

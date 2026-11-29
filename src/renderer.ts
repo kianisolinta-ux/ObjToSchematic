@@ -10,6 +10,17 @@ import { DebugGeometryTemplates } from './geometry';
 import { InteractionManager } from './interaction';
 import { MaterialType, SolidMaterial, TexturedMaterial } from './mesh';
 import { RenderBuffer } from './render_buffer';
+import {
+    AXIS_NORMALS,
+    buildPreviewDeltaMat4,
+    clampAngleDegrees,
+    computeCompactGizmoRadius,
+    computeGizmoVisibility,
+    computeRingDragStepDegrees,
+    hitTestRotationCircles,
+    IRotationAngles,
+    TRotationAxis,
+} from './rotation_gizmo_helpers';
 import { ShaderManager } from './shaders';
 import {
     computeSliceLayerBlockSummary,
@@ -19,7 +30,6 @@ import {
 } from './slice_stats';
 import { EImageChannel } from './texture';
 import { UI } from './ui/layout';
-import { ASSERT } from './util/error_util';
 import { LOG_ERROR } from './util/log_util';
 import { TAxis } from './util/type_util';
 import { UIUtil } from './util/ui_util';
@@ -125,6 +135,27 @@ export class Renderer {
     };
     private _gridEnabled: boolean;
     private _meshWireframeBuffer?: RenderBuffer;
+
+    private _rotationGizmoEnabled: boolean = false;
+    private _appliedVoxelRotation: IRotationAngles = { x: 0, y: 0, z: 0 };
+    private _previewVoxelRotation: IRotationAngles = { x: 0, y: 0, z: 0 };
+    private _gizmoPivot: Vector3 = new Vector3(0, 0, 0);
+    private _gizmoRadius: number = 0.16;
+    private _hoveredGizmoAxis: TRotationAxis | null = null;
+    private _activeGizmoDragAxis: TRotationAxis | null = null;
+    private _gizmoDragHitPoint: Vector3 | null = null;
+    private _gizmoDragAccumulatedAngle: number = 0;
+    private _gizmoDragDirty: boolean = false;
+    private _gizmoCallbacks?: {
+        getRotation: () => Vector3;
+        onPreviewAngleChange: (rot: IRotationAngles) => void;
+        onCircleDragEnd: (rot: IRotationAngles) => void;
+        canInteract: () => boolean;
+    };
+    private _gizmoRingBuffers?: Record<TRotationAxis, {
+        normal: RenderBuffer;
+        highlight: RenderBuffer;
+    }>;
 
     private static _instance: Renderer;
     public static get Get() {
@@ -246,6 +277,7 @@ export class Renderer {
             };
 
             this._drawDebug();
+            this._syncGizmoDebugDataset();
             this._redraw = false;
         }
     }
@@ -315,6 +347,11 @@ export class Renderer {
 
     public toggleIsAxesEnabled() {
         this._axesEnabled = !this._axesEnabled;
+        if (!this._axesEnabled) {
+            this._hoveredGizmoAxis = null;
+            this._activeGizmoDragAxis = null;
+        }
+        this._syncGizmoDebugDataset();
         this.forceRedraw();
     }
 
@@ -388,9 +425,19 @@ export class Renderer {
         this._materialBuffers = new Map();
         this._meshBuffersData = [];
         this._meshWireframeBuffer = undefined;
+        this._voxelBuffer = undefined;
+        this._voxelData = [];
+        this._blockBuffer = undefined;
+        this._blockSelectionData = [];
+        this._appliedVoxelRotation = { x: 0, y: 0, z: 0 };
+        this._previewVoxelRotation = { x: 0, y: 0, z: 0 };
+        this._hoveredGizmoAxis = null;
+        this._activeGizmoDragAxis = null;
+        this._gizmoRingBuffers = undefined;
 
         this._modelsAvailable = 0;
         this.setModelToUse(MeshType.None);
+        this._syncGizmoDebugDataset();
     }
 
     private _createInternalMaterial(material: SolidMaterial | TexturedMaterial): (InternalSolidMaterial | InternalTextureMaterial) {
@@ -576,6 +623,10 @@ export class Renderer {
             this.setModelToUse(MeshType.VoxelMesh);
         }
 
+        if (!params.moreVoxelsToBuffer) {
+            this._recomputeGizmoBounds();
+        }
+
         this.forceRedraw();
     }
 
@@ -680,6 +731,10 @@ export class Renderer {
             this.setModelToUse(MeshType.BlockMesh);
         }
 
+        if (!params.moreBlocksToBuffer && this._voxelData.length === 0) {
+            this._recomputeGizmoBounds();
+        }
+
         this.forceRedraw();
     }
 
@@ -743,15 +798,6 @@ export class Renderer {
             }
         }
 
-        // Draw axis
-        if (this._axesEnabled) {
-            this._gl.disable(this._gl.DEPTH_TEST);
-            this._drawBuffer(this._gl.LINES, this._axisBuffer.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
-                u_worldViewProjection: ArcballCamera.Get.getWorldViewProjection(),
-            });
-            this._gl.enable(this._gl.DEPTH_TEST);
-        }
-
         if (this._meshToUse === MeshType.TriangleMesh && this._isGridComponentEnabled[EDebugBufferComponents.Wireframe] && this._meshWireframeBuffer && this._meshWireframeBuffer.getCount() > 0) {
             this._gl.enable(this._gl.DEPTH_TEST);
             this._gl.depthFunc(this._gl.LEQUAL);
@@ -765,6 +811,29 @@ export class Renderer {
         }
 
         this._drawInteractionHighlights();
+
+        // Draw center origin axis and optional 3D rotation circles
+        const visibility = computeGizmoVisibility({
+            gizmoFlagEnabled: this._rotationGizmoEnabled,
+            axesEnabled: this._axesEnabled,
+            hasModel: this._hasActiveVoxelOrBlockModel(),
+        });
+
+        if (visibility.showRotationCircles) {
+            // Clear depth so the compact central gizmo (circles + center axis) renders
+            // cleanly over the center of the model while rings self-occlude each other.
+            this._gl.clear(this._gl.DEPTH_BUFFER_BIT);
+            this._drawRotationCircles();
+        }
+
+        if (visibility.showOriginArrows) {
+            this._gl.disable(this._gl.DEPTH_TEST);
+            this._drawBuffer(this._gl.LINES, this._axisBuffer.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
+                u_worldViewProjection: ArcballCamera.Get.getWorldViewProjection(),
+                u_worldOffset: visibility.showRotationCircles ? this._gizmoPivot.toArray() : [0, 0, 0],
+            });
+            this._gl.enable(this._gl.DEPTH_TEST);
+        }
     }
 
     private _drawMesh() {
@@ -801,7 +870,7 @@ export class Renderer {
     private _drawVoxelMesh() {
         const shader = ShaderManager.Get.voxelProgram;
         const uniforms = {
-            u_worldViewProjection: ArcballCamera.Get.getWorldViewProjection(),
+            u_worldViewProjection: this.getPreviewWorldViewProjection(),
             u_voxelSize: this._voxelSize,
             u_gridOffset: this._gridOffset.toArray(),
             u_ambientOcclusion: this._allVoxelChunks,
@@ -825,7 +894,7 @@ export class Renderer {
         const focusEnabled = selectedIds.length > 0;
 
         const baseUniforms = {
-            u_worldViewProjection: ArcballCamera.Get.getWorldViewProjection(),
+            u_worldViewProjection: this.getPreviewWorldViewProjection(),
             u_colorChart: this._colorChartEnabled,
             u_texture: this._atlasTexture,
             u_voxelSize: this._voxelSize,
@@ -868,7 +937,7 @@ export class Renderer {
                 this._gl.depthFunc(this._gl.LEQUAL);
                 this._gl.depthMask(false);
                 this._drawBuffer(this._gl.LINES, this._selectionOutlineBuffer.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
-                    u_worldViewProjection: ArcballCamera.Get.getWorldViewProjection(),
+                    u_worldViewProjection: this.getPreviewWorldViewProjection(),
                     u_worldOffset: [0, 0, 0],
                 });
             }
@@ -946,6 +1015,8 @@ export class Renderer {
                 UI.Get.clearPreviewSelection();
             }
         }
+        this._hoveredGizmoAxis = null;
+        this._syncGizmoDebugDataset();
         this.forceRedraw();
     }
 
@@ -1107,11 +1178,374 @@ export class Renderer {
             this._gl.depthFunc(this._gl.LEQUAL);
             this._gl.depthMask(false);
             this._drawBuffer(this._gl.LINES, buffer.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
-                u_worldViewProjection: ArcballCamera.Get.getWorldViewProjection(),
+                u_worldViewProjection: (activeType === MeshType.VoxelMesh || activeType === MeshType.BlockMesh) ?
+                    this.getPreviewWorldViewProjection() :
+                    ArcballCamera.Get.getWorldViewProjection(),
                 u_worldOffset: [0, 0, 0],
             });
             this._gl.depthMask(true);
             this._gl.depthFunc(this._gl.LESS);
         }
+    }
+
+    // /////////////////////////////////////////////////////////////////////////
+    // Rotation Gizmo & Rigid Preview Transform
+
+    private _hasActiveVoxelOrBlockModel(): boolean {
+        return this._meshToUse === MeshType.VoxelMesh || this._meshToUse === MeshType.BlockMesh;
+    }
+
+    public getPreviewWorldViewProjection(): twgl.m4.Mat4 {
+        const baseWvp = ArcballCamera.Get.getWorldViewProjection();
+        if (!this._hasActiveVoxelOrBlockModel()) {
+            return baseWvp;
+        }
+        const eps = 1e-4;
+        if (
+            Math.abs(this._previewVoxelRotation.x - this._appliedVoxelRotation.x) < eps &&
+            Math.abs(this._previewVoxelRotation.y - this._appliedVoxelRotation.y) < eps &&
+            Math.abs(this._previewVoxelRotation.z - this._appliedVoxelRotation.z) < eps
+        ) {
+            return baseWvp;
+        }
+        const deltaMat = buildPreviewDeltaMat4(
+            this._previewVoxelRotation,
+            this._appliedVoxelRotation,
+            this._gizmoPivot,
+        );
+        return twgl.m4.multiply(baseWvp, deltaMat);
+    }
+
+    public setRotationGizmoEnabled(enabled: boolean): void {
+        this._rotationGizmoEnabled = Boolean(enabled);
+        if (!this._rotationGizmoEnabled) {
+            this._hoveredGizmoAxis = null;
+            this._activeGizmoDragAxis = null;
+        }
+        this._syncGizmoDebugDataset();
+        this.forceRedraw();
+    }
+
+    public isRotationGizmoEnabled(): boolean {
+        return this._rotationGizmoEnabled;
+    }
+
+    public setVoxelPreviewRotation(rot: IRotationAngles | Vector3): void {
+        this._previewVoxelRotation = {
+            x: clampAngleDegrees(rot.x),
+            y: clampAngleDegrees(rot.y),
+            z: clampAngleDegrees(rot.z),
+        };
+        this._syncGizmoDebugDataset();
+        this.forceRedraw();
+    }
+
+    public setAppliedVoxelRotation(rot: IRotationAngles | Vector3): void {
+        this._appliedVoxelRotation = {
+            x: clampAngleDegrees(rot.x),
+            y: clampAngleDegrees(rot.y),
+            z: clampAngleDegrees(rot.z),
+        };
+        this._previewVoxelRotation = { ...this._appliedVoxelRotation };
+        this._syncGizmoDebugDataset();
+        this.forceRedraw();
+    }
+
+    public resetVoxelRotationPreview(): void {
+        this._appliedVoxelRotation = { x: 0, y: 0, z: 0 };
+        this._previewVoxelRotation = { x: 0, y: 0, z: 0 };
+        this._syncGizmoDebugDataset();
+        this.forceRedraw();
+    }
+
+    public getHoveredGizmoAxis(): TRotationAxis | null {
+        return this._hoveredGizmoAxis;
+    }
+
+    public isGizmoDragging(): boolean {
+        return this._activeGizmoDragAxis !== null;
+    }
+
+    private _recomputeGizmoBounds(): void {
+        let minX = Infinity; let minY = Infinity; let minZ = Infinity;
+        let maxX = -Infinity; let maxY = -Infinity; let maxZ = -Infinity;
+
+        const source = this._voxelData.length > 0 ? this._voxelData : this._blockSelectionData;
+        for (let i = 0; i < source.length; ++i) {
+            const p = source[i].position;
+            const wx = (p[0] + this._gridOffset.x) * this._voxelSize;
+            const wy = (p[1] + this._gridOffset.y) * this._voxelSize;
+            const wz = (p[2] + this._gridOffset.z) * this._voxelSize;
+            if (wx < minX) minX = wx;
+            if (wx > maxX) maxX = wx;
+            if (wy < minY) minY = wy;
+            if (wy > maxY) maxY = wy;
+            if (wz < minZ) minZ = wz;
+            if (wz > maxZ) maxZ = wz;
+        }
+
+        if (Number.isFinite(minX)) {
+            this._gizmoPivot = new Vector3(
+                (minX + maxX) * 0.5,
+                (minY + maxY) * 0.5,
+                (minZ + maxZ) * 0.5,
+            );
+            const hx = (maxX - minX) * 0.5 + this._voxelSize * 0.5;
+            const hy = (maxY - minY) * 0.5 + this._voxelSize * 0.5;
+            const hz = (maxZ - minZ) * 0.5 + this._voxelSize * 0.5;
+            const maxHalfAxis = Math.max(hx, hy, hz);
+            const halfDiag = Math.hypot(hx, hy, hz);
+            this._gizmoRadius = computeCompactGizmoRadius(maxHalfAxis, halfDiag);
+        } else {
+            this._gizmoPivot = new Vector3(0, 0, 0);
+            this._gizmoRadius = 0.16;
+        }
+
+        this._rebuildGizmoRingBuffers();
+    }
+
+    private _createRingBuffer(axis: TRotationAxis, minorRadius: number, colour: RGBA): RenderBuffer {
+        const rb = new RenderBuffer([
+            { name: 'position', numComponents: 3 },
+            { name: 'colour', numComponents: 4 },
+        ]);
+        rb.add(DebugGeometryTemplates.torusRing(
+            this._gizmoPivot,
+            AXIS_NORMALS[axis],
+            this._gizmoRadius,
+            minorRadius,
+            colour,
+            72,
+            10,
+        ));
+        return rb;
+    }
+
+    private _rebuildGizmoRingBuffers(): void {
+        const normalMinor = Math.max(0.0042, this._gizmoRadius * 0.025);
+        const highlightMinor = Math.max(0.0078, this._gizmoRadius * 0.048);
+
+        const makeAxisSet = (axis: TRotationAxis, base: RGBA, hi: RGBA) => ({
+            normal: this._createRingBuffer(axis, normalMinor, { ...base, a: 0.94 }),
+            highlight: this._createRingBuffer(axis, highlightMinor, { ...hi, a: 1.0 }),
+        });
+
+        this._gizmoRingBuffers = {
+            x: makeAxisSet('x', { r: 0.96, g: 0.21, b: 0.32, a: 1.0 }, { r: 1.0, g: 0.54, b: 0.60, a: 1.0 }),
+            y: makeAxisSet('y', { r: 0.44, g: 0.78, b: 0.16, a: 1.0 }, { r: 0.74, g: 1.0, b: 0.44, a: 1.0 }),
+            z: makeAxisSet('z', { r: 0.18, g: 0.55, b: 0.95, a: 1.0 }, { r: 0.54, g: 0.84, b: 1.0, a: 1.0 }),
+        };
+    }
+
+    private _drawRotationCircles(): void {
+        if (!this._gizmoRingBuffers) {
+            this._rebuildGizmoRingBuffers();
+        }
+        if (!this._gizmoRingBuffers) {
+            return;
+        }
+
+        const wvp = ArcballCamera.Get.getWorldViewProjection();
+        const axes: TRotationAxis[] = ['x', 'y', 'z'];
+
+        this._gl.enable(this._gl.DEPTH_TEST);
+        this._gl.depthMask(true);
+        this._gl.depthFunc(this._gl.LEQUAL);
+        this._gl.enable(this._gl.BLEND);
+        this._gl.blendFuncSeparate(this._gl.SRC_ALPHA, this._gl.ONE_MINUS_SRC_ALPHA, this._gl.ONE, this._gl.ONE_MINUS_SRC_ALPHA);
+
+        for (const axis of axes) {
+            const set = this._gizmoRingBuffers[axis];
+            const isHighlighted = this._activeGizmoDragAxis === axis ||
+                (this._activeGizmoDragAxis === null && this._hoveredGizmoAxis === axis);
+            const buf = isHighlighted ? set.highlight : set.normal;
+
+            this._drawBuffer(this._gl.TRIANGLES, buf.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
+                u_worldViewProjection: wvp,
+                u_worldOffset: [0, 0, 0],
+            });
+        }
+
+        this._gl.depthFunc(this._gl.LESS);
+    }
+
+    private _syncGizmoDebugDataset(): void {
+        if (typeof document === 'undefined') {
+            return;
+        }
+        const staleBottom = document.getElementById('bottom-axes-gizmo');
+        if (staleBottom) {
+            staleBottom.remove();
+        }
+
+        const colCanvas = document.getElementById('col-canvas');
+        if (colCanvas) {
+            const activeHoverOrDrag = this._activeGizmoDragAxis ?? this._hoveredGizmoAxis;
+            colCanvas.dataset.hoveredGizmoAxis = activeHoverOrDrag ?? '';
+            colCanvas.dataset.previewRotation = `${this._previewVoxelRotation.x},${this._previewVoxelRotation.y},${this._previewVoxelRotation.z}`;
+            colCanvas.dataset.gizmoRadius = this._gizmoRadius.toFixed(4);
+        }
+    }
+
+    public initGizmoInteraction(callbacks: {
+        getRotation: () => Vector3;
+        onPreviewAngleChange: (rot: IRotationAngles) => void;
+        onCircleDragEnd: (rot: IRotationAngles) => void;
+        canInteract: () => boolean;
+    }): void {
+        this._gizmoCallbacks = callbacks;
+        if (typeof document === 'undefined') {
+            return;
+        }
+        const canvas = document.getElementById('canvas') as HTMLCanvasElement | null;
+        if (!canvas) {
+            return;
+        }
+
+        let prevRay: { origin: Vector3; dir: Vector3 } | null = null;
+        let prevMousePx: { x: number; y: number } | null = null;
+
+        const pickCircleAt = (clientX: number, clientY: number) => {
+            const visibility = computeGizmoVisibility({
+                gizmoFlagEnabled: this._rotationGizmoEnabled,
+                axesEnabled: this._axesEnabled,
+                hasModel: this._hasActiveVoxelOrBlockModel(),
+            });
+            if (!visibility.showRotationCircles || !this._gizmoCallbacks?.canInteract()) {
+                return null;
+            }
+            const rect = canvas.getBoundingClientRect();
+            if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) {
+                return null;
+            }
+            return hitTestRotationCircles({
+                mouseX: clientX - rect.left,
+                mouseY: clientY - rect.top,
+                canvasWidth: rect.width,
+                canvasHeight: rect.height,
+                worldViewProj: ArcballCamera.Get.getWorldViewProjection(),
+                pivot: this._gizmoPivot,
+                radius: this._gizmoRadius,
+                hitThresholdPx: 10,
+            });
+        };
+
+        canvas.addEventListener('mousedown', (e: MouseEvent) => {
+            if (e.button !== 0) {
+                return;
+            }
+            const hit = pickCircleAt(e.clientX, e.clientY);
+            if (!hit) {
+                return;
+            }
+
+            e.stopPropagation();
+            e.preventDefault();
+
+            const currentRot = this._gizmoCallbacks?.getRotation();
+            const startAngles: IRotationAngles = currentRot ?
+                { x: currentRot.x, y: currentRot.y, z: currentRot.z } :
+                { ...this._previewVoxelRotation };
+
+            this._activeGizmoDragAxis = hit.axis;
+            this._hoveredGizmoAxis = hit.axis;
+            this._gizmoDragHitPoint = hit.hitWorldPoint;
+            this._gizmoDragAccumulatedAngle = startAngles[hit.axis];
+            this._gizmoDragDirty = false;
+
+            prevRay = ArcballCamera.Get.getRayFromScreen(e.clientX, e.clientY, canvas);
+            prevMousePx = { x: e.clientX, y: e.clientY };
+
+            ArcballCamera.Get.isRotationLocked = true;
+            ArcballCamera.Get.isUserRotating = false;
+            this._syncGizmoDebugDataset();
+            this.forceRedraw();
+        }, { capture: true });
+
+        document.addEventListener('mousemove', (e: MouseEvent) => {
+            if (this._activeGizmoDragAxis !== null && this._gizmoDragHitPoint && prevRay && prevMousePx) {
+                const axis = this._activeGizmoDragAxis;
+                const rect = canvas.getBoundingClientRect();
+                const currRay = ArcballCamera.Get.getRayFromScreen(e.clientX, e.clientY, canvas);
+                const currMousePx = { x: e.clientX, y: e.clientY };
+
+                const deltaDeg = computeRingDragStepDegrees({
+                    axis,
+                    pivot: this._gizmoPivot,
+                    hitWorldPoint: this._gizmoDragHitPoint,
+                    prevRay,
+                    currRay,
+                    prevMousePx,
+                    currMousePx,
+                    worldViewProj: ArcballCamera.Get.getWorldViewProjection(),
+                    canvasWidth: rect.width,
+                    canvasHeight: rect.height,
+                });
+
+                this._gizmoDragAccumulatedAngle += deltaDeg;
+                const nextAngle = clampAngleDegrees(this._gizmoDragAccumulatedAngle);
+                const nextRot: IRotationAngles = {
+                    ...this._previewVoxelRotation,
+                    [axis]: nextAngle,
+                };
+
+                if (Math.abs(deltaDeg) > 1e-4) {
+                    this._gizmoDragDirty = true;
+                }
+
+                prevRay = currRay;
+                prevMousePx = currMousePx;
+
+                this._previewVoxelRotation = nextRot;
+                this._gizmoCallbacks?.onPreviewAngleChange(nextRot);
+                this._syncGizmoDebugDataset();
+                this.forceRedraw();
+                return;
+            }
+
+            if (ArcballCamera.Get.isUserRotating || ArcballCamera.Get.isUserTranslating) {
+                if (this._hoveredGizmoAxis !== null) {
+                    this._hoveredGizmoAxis = null;
+                    this._syncGizmoDebugDataset();
+                    this.forceRedraw();
+                }
+                return;
+            }
+
+            const hit = pickCircleAt(e.clientX, e.clientY);
+            const nextHover = hit ? hit.axis : null;
+            if (nextHover !== this._hoveredGizmoAxis) {
+                this._hoveredGizmoAxis = nextHover;
+                this._syncGizmoDebugDataset();
+                this.forceRedraw();
+            }
+        });
+
+        document.addEventListener('mouseup', (e: MouseEvent) => {
+            if (this._activeGizmoDragAxis === null || e.button !== 0) {
+                return;
+            }
+
+            const shouldApply = this._gizmoDragDirty;
+            const finalRot = { ...this._previewVoxelRotation };
+
+            this._activeGizmoDragAxis = null;
+            this._gizmoDragHitPoint = null;
+            this._gizmoDragDirty = false;
+            prevRay = null;
+            prevMousePx = null;
+
+            ArcballCamera.Get.isRotationLocked = false;
+            ArcballCamera.Get.isUserRotating = false;
+
+            const hoverHit = pickCircleAt(e.clientX, e.clientY);
+            this._hoveredGizmoAxis = hoverHit ? hoverHit.axis : null;
+            this._syncGizmoDebugDataset();
+            this.forceRedraw();
+
+            if (shouldApply) {
+                this._gizmoCallbacks?.onCircleDragEnd(finalRot);
+            }
+        });
     }
 }

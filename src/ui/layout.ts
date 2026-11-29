@@ -410,6 +410,17 @@ export class UI {
             components: {
                 'rotation': new VectorComponent()
                     .setLabel('voxel_post.components.rotation')
+                    .setShowFlag(true, {
+                        defaultValue: false,
+                        tooltipKey: 'voxel_post.components.rotation_gizmo_tooltip',
+                        labelKey: 'voxel_post.components.rotation_gizmo_label',
+                    })
+                    .addFlagChangedListener((checked) => {
+                        Renderer.Get.setRotationGizmoEnabled(checked);
+                    })
+                    .addValueChangedListener((newRotation) => {
+                        Renderer.Get.setVoxelPreviewRotation(newRotation);
+                    })
                     .setOnMouseEnterExit((state, component) => {
                         if (state === 'exit') {
                             Renderer.Get.clearAxisToHighlight();
@@ -1235,8 +1246,10 @@ export class UI {
         }
 
         const canvasColumn = UIUtil.getElementById('col-canvas');
-        if (ArcballCamera.Get.isUserRotating || ArcballCamera.Get.isUserTranslating) {
+        if (ArcballCamera.Get.isUserRotating || ArcballCamera.Get.isUserTranslating || Renderer.Get.isGizmoDragging()) {
             canvasColumn.style.cursor = 'grabbing';
+        } else if (Renderer.Get.getHoveredGizmoAxis() !== null) {
+            canvasColumn.style.cursor = 'pointer';
         } else {
             canvasColumn.style.cursor = 'grab';
         }

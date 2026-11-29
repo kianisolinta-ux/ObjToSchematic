@@ -131,6 +131,8 @@ export const ru_RU: TLocaleDefinition = {
                 algo_surface_nets: '7. Surface Nets (меш)',
                 close_holes: 'Закр. дыры',
                 close_holes_tooltip: 'Закрывать дыры, щели и разрывы поверхности после поворота',
+                rotation_gizmo_label: '3D-круги вращения',
+                rotation_gizmo_tooltip: 'Показать 3D-круги вращения вокруг центральных осей (при включённых осях)',
             },
         },
         assign: {

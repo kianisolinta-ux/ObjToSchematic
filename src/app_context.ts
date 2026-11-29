@@ -95,6 +95,19 @@ export class AppContext {
         UI.Get.updateMaterialsAction(this.Get._materialManager);
         UI.Get.disableAll();
 
+        Renderer.Get.initGizmoInteraction({
+            getRotation: () => UI.Get.layout.voxelPost.components.rotation.getValue(),
+            onPreviewAngleChange: (rot) => {
+                UI.Get.layout.voxelPost.components.rotation.setValue(new Vector3(rot.x, rot.y, rot.z));
+            },
+            onCircleDragEnd: () => {
+                if (this.Get._hasVoxelMesh && !this.Get.isActionBusy()) {
+                    void this.Get.do(EAction.VoxelPost);
+                }
+            },
+            canInteract: () => this.Get._hasVoxelMesh && !this.Get.isActionBusy() && UI.Get.layout.voxelPost.components.rotation.getEnabled(),
+        });
+
         ArcballCamera.Get.init();
         MouseManager.Get.init();
         InteractionManager.Get.init();
@@ -304,6 +317,7 @@ export class AppContext {
             this._hasVoxelMesh = false;
             this._hasBlockMesh = false;
             UI.Get.resetVoxelPostControls();
+            Renderer.Get.resetVoxelRotationPreview();
 
             this._applyMeshConstraints(resultImport.result.dimensions, !isSameFileReimport);
 
@@ -455,6 +469,7 @@ export class AppContext {
         this._hasVoxelMesh = true;
         this._hasBlockMesh = false;
         UI.Get.resetVoxelPostControls();
+        Renderer.Get.resetVoxelRotationPreview();
 
         AppAnalytics.Event('voxelise', {
             constraintAxis: components.constraintAxis.getValue(),
@@ -533,6 +548,8 @@ export class AppContext {
                 Renderer.Get.useVoxelMeshChunk(resultRender.result);
             } while (moreVoxelsToBuffer);
         }
+
+        Renderer.Get.setAppliedVoxelRotation(rotation);
 
         const dims = resultPost.result.dimensions;
         AppConsole.success(LOC('voxel_post.applied', {
@@ -665,6 +682,7 @@ export class AppContext {
             const desiredHeight = Math.max(1, resultLoad.result.desiredHeight);
             this._currentVoxelDesiredHeight = desiredHeight;
             UI.Get.resetVoxelPostControls();
+            Renderer.Get.resetVoxelRotationPreview();
 
             AppConsole.info(LOC('voxelise.rendering_voxel_mesh'));
             let moreVoxelsToBuffer = false;

@@ -198,6 +198,8 @@ export const en_GB = {
                 algo_surface_nets: '7. Surface Nets (mesh)',
                 close_holes: 'Close holes',
                 close_holes_tooltip: 'Close pinholes, cracks, and diagonal surface tears after rotation',
+                rotation_gizmo_label: '3D rotation circles',
+                rotation_gizmo_tooltip: 'Show 3D rotation circles around the centre axes (when Toggle axes is on)',
             },
         },
         assign: {
