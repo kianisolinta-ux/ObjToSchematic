@@ -4,6 +4,8 @@ import FRAG_BLOCK from '../res/shaders/block_fragment.fs';
 import VERT_BLOCK from '../res/shaders/block_vertex.vs';
 import FRAG_DEBUG from '../res/shaders/debug_fragment.fs';
 import VERT_DEBUG from '../res/shaders/debug_vertex.vs';
+import FRAG_IMAGE_PLANE from '../res/shaders/image_plane_fragment.fs';
+import VERT_IMAGE_PLANE from '../res/shaders/image_plane_vertex.vs';
 import FRAG_TRI_SOLID from '../res/shaders/solid_tri_fragment.fs';
 import VERT_TRI_SOLID from '../res/shaders/solid_tri_vertex.vs';
 import FRAG_TRI_TEXTURE from '../res/shaders/texture_tri_fragment.fs';
@@ -18,6 +20,7 @@ export class ShaderManager {
     public readonly voxelProgram: twgl.ProgramInfo;
     public readonly blockProgram: twgl.ProgramInfo;
     public readonly debugProgram: twgl.ProgramInfo;
+    public readonly imagePlaneProgram: twgl.ProgramInfo;
 
     private static _instance: ShaderManager;
     public static get Get() {
@@ -36,5 +39,7 @@ export class ShaderManager {
         this.blockProgram = twgl.createProgramInfo(gl, [VERT_BLOCK, FRAG_BLOCK]);
 
         this.debugProgram = twgl.createProgramInfo(gl, [VERT_DEBUG, FRAG_DEBUG]);
+
+        this.imagePlaneProgram = twgl.createProgramInfo(gl, [VERT_IMAGE_PLANE, FRAG_IMAGE_PLANE]);
     }
 }

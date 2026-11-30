@@ -180,6 +180,26 @@ export class Renderer {
         highlight: RenderBuffer;
     }>;
 
+    private _placedImageItems: Array<{
+        id: string;
+        canvasId: string;
+        revision: number;
+        selected: boolean;
+        visible: boolean;
+        opacity: number;
+        centerWorld: Vector3;
+        right: Vector3;
+        up: Vector3;
+        normal: Vector3;
+        widthWorld: number;
+        heightWorld: number;
+        pixels: Uint8ClampedArray;
+        imgWidth: number;
+        imgHeight: number;
+    }> = [];
+    private _placedImageTextureCache: Map<string, { revision: number; width: number; height: number; texture: WebGLTexture }> = new Map();
+    private _placedImageShowHandles: boolean = false;
+
     private static _instance: Renderer;
     public static get Get() {
         return this._instance || (this._instance = new this());
@@ -908,6 +928,7 @@ export class Renderer {
 
         this._drawEditOverlays();
         this._drawInteractionHighlights();
+        this._drawPlacedImages();
 
         // Draw center origin axis and optional 3D rotation circles
         const visibility = computeGizmoVisibility({
@@ -1177,6 +1198,204 @@ export class Renderer {
 
     public getVoxelSize(): number {
         return this._voxelSize;
+    }
+
+    public getGizmoPivot(): Vector3 {
+        return this._gizmoPivot;
+    }
+
+    public setPlacedImageRenderItems(
+        items: Array<{
+            id: string;
+            canvasId: string;
+            revision: number;
+            selected: boolean;
+            visible: boolean;
+            opacity: number;
+            centerWorld: Vector3;
+            right: Vector3;
+            up: Vector3;
+            normal: Vector3;
+            widthWorld: number;
+            heightWorld: number;
+            pixels: Uint8ClampedArray;
+            imgWidth: number;
+            imgHeight: number;
+        }>,
+        showHandles: boolean,
+    ): void {
+        this._placedImageItems = items;
+        this._placedImageShowHandles = showHandles;
+        this.forceRedraw();
+    }
+
+    private _getOrUpdatePlacedImageTexture(
+        canvasId: string,
+        revision: number,
+        width: number,
+        height: number,
+        pixels: Uint8ClampedArray,
+    ): WebGLTexture {
+        const cached = this._placedImageTextureCache.get(canvasId);
+        if (cached && cached.revision === revision && cached.width === width && cached.height === height) {
+            return cached.texture;
+        }
+        const gl = this._gl;
+        const texture = cached?.texture ?? gl.createTexture()!;
+        gl.bindTexture(gl.TEXTURE_2D, texture);
+        gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.bindTexture(gl.TEXTURE_2D, null);
+        this._placedImageTextureCache.set(canvasId, { revision, width, height, texture });
+        return texture;
+    }
+
+    private _drawPlacedImages(): void {
+        if (this._placedImageItems.length === 0) {
+            return;
+        }
+
+        const wvp = ArcballCamera.Get.getWorldViewProjection();
+        const gl = this._gl;
+        const shader = ShaderManager.Get.imagePlaneProgram;
+        const overlayLines = new RenderBuffer([
+            { name: 'position', numComponents: 3 },
+            { name: 'colour', numComponents: 4 },
+        ]);
+
+        gl.disable(gl.CULL_FACE);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LEQUAL);
+        gl.enable(gl.BLEND);
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.depthMask(false);
+
+        for (let i = 0; i < this._placedImageItems.length; ++i) {
+            const item = this._placedImageItems[i];
+            if (!item.visible || item.imgWidth <= 0 || item.imgHeight <= 0) {
+                continue;
+            }
+
+            const hw = item.widthWorld * 0.5;
+            const hh = item.heightWorld * 0.5;
+
+            const c = item.centerWorld;
+            const rx = item.right.x * hw;
+            const ry = item.right.y * hw;
+            const rz = item.right.z * hw;
+            const ux = item.up.x * hh;
+            const uy = item.up.y * hh;
+            const uz = item.up.z * hh;
+
+            // Top-Left, Top-Right, Bottom-Right, Bottom-Left
+            const tl = new Vector3(c.x - rx + ux, c.y - ry + uy, c.z - rz + uz);
+            const tr = new Vector3(c.x + rx + ux, c.y + ry + uy, c.z + rz + uz);
+            const br = new Vector3(c.x + rx - ux, c.y + ry - uy, c.z + rz - uz);
+            const bl = new Vector3(c.x - rx - ux, c.y - ry - uy, c.z - rz - uz);
+
+            const texture = this._getOrUpdatePlacedImageTexture(
+                item.canvasId,
+                item.revision,
+                item.imgWidth,
+                item.imgHeight,
+                item.pixels,
+            );
+
+            const quadBuf = twgl.createBufferInfoFromArrays(gl, {
+                position: {
+                    numComponents: 3,
+                    data: new Float32Array([
+                        tl.x, tl.y, tl.z,
+                        tr.x, tr.y, tr.z,
+                        br.x, br.y, br.z,
+                        bl.x, bl.y, bl.z,
+                    ]),
+                },
+                texcoord: {
+                    numComponents: 2,
+                    data: new Float32Array([
+                        0, 0,
+                        1, 0,
+                        1, 1,
+                        0, 1,
+                    ]),
+                },
+                indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+            });
+
+            gl.useProgram(shader.program);
+            twgl.setBuffersAndAttributes(gl, shader, quadBuf);
+            twgl.setUniforms(shader, {
+                u_worldViewProjection: wvp,
+                u_texture: texture,
+                u_opacity: item.opacity,
+            });
+            gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_INT, 0);
+            this._disposeBufferInfo(quadBuf);
+
+            // Border & Normal arrow
+            const borderCol: RGBA = item.selected ?
+                { r: 0.14, g: 0.85, b: 0.96, a: 1.0 } :
+                { r: 0.8, g: 0.85, b: 0.92, a: 0.75 };
+            overlayLines.add(DebugGeometryTemplates.line(tl, tr, borderCol));
+            overlayLines.add(DebugGeometryTemplates.line(tr, br, borderCol));
+            overlayLines.add(DebugGeometryTemplates.line(br, bl, borderCol));
+            overlayLines.add(DebugGeometryTemplates.line(bl, tl, borderCol));
+
+            const arrowLen = Math.max(0.16, Math.min(0.65, Math.max(item.widthWorld, item.heightWorld) * 0.45));
+            const normalTip = Vector3.add(c, Vector3.mulScalar(item.normal, arrowLen));
+            const arrowCol: RGBA = item.selected ?
+                { r: 1.0, g: 0.78, b: 0.18, a: 1.0 } :
+                { r: 0.96, g: 0.65, b: 0.16, a: 0.85 };
+            overlayLines.add(DebugGeometryTemplates.arrow(c, normalTip, arrowCol));
+
+            // Projection ray guide further along +normal
+            const guideEnd = Vector3.add(normalTip, Vector3.mulScalar(item.normal, arrowLen * 0.85));
+            overlayLines.add(DebugGeometryTemplates.line(normalTip, guideEnd, {
+                r: arrowCol.r,
+                g: arrowCol.g,
+                b: arrowCol.b,
+                a: 0.35,
+            }));
+
+            if (item.selected && this._placedImageShowHandles) {
+                const handleSize = Math.max(0.02, Math.min(0.07, Math.max(item.widthWorld, item.heightWorld) * 0.06));
+                const cornerCol: RGBA = { r: 0.14, g: 0.85, b: 0.96, a: 1.0 };
+                const propCol: RGBA = { r: 0.45, g: 0.95, b: 0.45, a: 1.0 };
+                const tipCol: RGBA = { r: 1.0, g: 0.82, b: 0.2, a: 1.0 };
+
+                overlayLines.add(DebugGeometryTemplates.cube(tl, handleSize, cornerCol));
+                overlayLines.add(DebugGeometryTemplates.cube(tr, handleSize, cornerCol));
+                overlayLines.add(DebugGeometryTemplates.cube(br, handleSize, cornerCol));
+                overlayLines.add(DebugGeometryTemplates.cube(bl, handleSize, cornerCol));
+
+                const midTop = Vector3.add(c, Vector3.mulScalar(item.up, hh));
+                const midBottom = Vector3.sub(c, Vector3.mulScalar(item.up, hh));
+                const midLeft = Vector3.sub(c, Vector3.mulScalar(item.right, hw));
+                const midRight = Vector3.add(c, Vector3.mulScalar(item.right, hw));
+
+                overlayLines.add(DebugGeometryTemplates.cube(midTop, handleSize * 0.9, propCol));
+                overlayLines.add(DebugGeometryTemplates.cube(midBottom, handleSize * 0.9, propCol));
+                overlayLines.add(DebugGeometryTemplates.cube(midLeft, handleSize * 0.9, propCol));
+                overlayLines.add(DebugGeometryTemplates.cube(midRight, handleSize * 0.9, propCol));
+                overlayLines.add(DebugGeometryTemplates.cube(normalTip, handleSize * 1.15, tipCol));
+            }
+        }
+
+        gl.depthMask(true);
+
+        if (overlayLines.getCount() > 0) {
+            this._drawBuffer(gl.LINES, overlayLines.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
+                u_worldViewProjection: wvp,
+                u_worldOffset: [0, 0, 0],
+            });
+            this._disposeBufferInfo(overlayLines.getWebGLBuffer().buffer);
+        }
+        gl.depthFunc(gl.LESS);
     }
 
     public getBlockSelectionData(): Array<{ position: [number, number, number], id: number }> {

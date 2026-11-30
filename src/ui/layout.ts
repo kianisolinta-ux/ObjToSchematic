@@ -63,6 +63,7 @@ import { VectorComponent } from './components/vector';
 import { AppConsole } from './console';
 import { AppIcons } from './icons';
 import { HTMLBuilder, MiscComponents } from './misc';
+import { PaintingPanel } from './painting_panel';
 
 export type Group = {
     id: string,
@@ -1246,8 +1247,12 @@ export class UI {
         }
 
         const canvasColumn = UIUtil.getElementById('col-canvas');
-        if (ArcballCamera.Get.isUserRotating || ArcballCamera.Get.isUserTranslating || Renderer.Get.isGizmoDragging()) {
+        if (PaintingPanel.Get.isCanvasEditorOpen()) {
+            canvasColumn.style.cursor = 'default';
+        } else if (ArcballCamera.Get.isUserRotating || ArcballCamera.Get.isUserTranslating || Renderer.Get.isGizmoDragging()) {
             canvasColumn.style.cursor = 'grabbing';
+        } else if (PaintingPanel.Get.getVoxelTool() !== 'none') {
+            canvasColumn.style.cursor = 'crosshair';
         } else if (Renderer.Get.getHoveredGizmoAxis() !== null) {
             canvasColumn.style.cursor = 'pointer';
         } else {
@@ -1676,6 +1681,19 @@ export class UI {
             voxelPostResetBtn.textContent = LOC('voxel_post.reset_button');
             voxelPostResetBtn.setAttribute('title', LOC('voxel_post.reset_tooltip'));
         }
+        const sculptingTitle = document.querySelector('#voxel-subblock-sculpting-toggle .voxel-subblock-title');
+        if (sculptingTitle) {
+            sculptingTitle.textContent = LOC('voxel_post.sculpting.title');
+        }
+        const sculptingEmpty = document.getElementById('voxel-sculpting-empty');
+        if (sculptingEmpty) {
+            sculptingEmpty.textContent = LOC('voxel_post.sculpting.empty_placeholder');
+        }
+        const paintingTitle = document.querySelector('#voxel-subblock-painting-toggle .voxel-subblock-title');
+        if (paintingTitle) {
+            paintingTitle.textContent = LOC('voxel_post.painting.title');
+        }
+        PaintingPanel.Get.refreshTranslations();
 
         const previewTitle = document.querySelector('#preview-panel-header .camera-settings-title');
         if (previewTitle) {
@@ -1853,12 +1871,50 @@ export class UI {
                 >${LOC('voxel_post.reset_button')}</button>
             </div>`;
         }
+        let voxelSubblocksHTML = '';
+        if (group.id === 'voxelPost') {
+            voxelSubblocksHTML = `
+                <div class="voxel-subblocks-container">
+                    <div class="voxel-subblock" id="voxel-subblock-sculpting">
+                        <button
+                            type="button"
+                            class="voxel-subblock-header"
+                            id="voxel-subblock-sculpting-toggle"
+                            aria-expanded="false"
+                            aria-controls="voxel-subblock-sculpting-body"
+                        >
+                            <span class="voxel-subblock-chevron" aria-hidden="true">▸</span>
+                            <span class="voxel-subblock-title">${LOC('voxel_post.sculpting.title')}</span>
+                        </button>
+                        <div class="voxel-subblock-body hide" id="voxel-subblock-sculpting-body">
+                            <div class="paint-empty-note" id="voxel-sculpting-empty">${LOC('voxel_post.sculpting.empty_placeholder')}</div>
+                        </div>
+                    </div>
+                    <div class="voxel-subblock" id="voxel-subblock-painting">
+                        <button
+                            type="button"
+                            class="voxel-subblock-header"
+                            id="voxel-subblock-painting-toggle"
+                            aria-expanded="false"
+                            aria-controls="voxel-subblock-painting-body"
+                        >
+                            <span class="voxel-subblock-chevron" aria-hidden="true">▸</span>
+                            <span class="voxel-subblock-title">${LOC('voxel_post.painting.title')}</span>
+                        </button>
+                        <div class="voxel-subblock-body hide" id="voxel-subblock-painting-body">
+                            ${PaintingPanel.Get.generateHTML()}
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
         return `
             <div id="component_header_${group.id}">
                 ${MiscComponents.createGroupHeader(group.label)}
             </div>
             <div class="component-group" id="subcomponents_${group.id}">
                 ${this._getComponentsHTML(group)}
+                ${voxelSubblocksHTML}
             </div>
             ${execHTML}
         `;
@@ -1980,6 +2036,22 @@ export class UI {
             document.getElementById('voxel-post-reset-btn')?.addEventListener('click', () => {
                 this._appContext?.resetVoxelPost();
             });
+
+            const bindSubblockToggle = (toggleId: string, bodyId: string, blockId: string) => {
+                const toggleBtn = document.getElementById(toggleId);
+                const bodyEl = document.getElementById(bodyId);
+                const blockEl = document.getElementById(blockId);
+                toggleBtn?.addEventListener('click', () => {
+                    if (!bodyEl || !blockEl) return;
+                    const willOpen = bodyEl.classList.contains('hide');
+                    bodyEl.classList.toggle('hide', !willOpen);
+                    blockEl.classList.toggle('open', willOpen);
+                    toggleBtn.setAttribute('aria-expanded', String(willOpen));
+                });
+            };
+            bindSubblockToggle('voxel-subblock-sculpting-toggle', 'voxel-subblock-sculpting-body', 'voxel-subblock-sculpting');
+            bindSubblockToggle('voxel-subblock-painting-toggle', 'voxel-subblock-painting-body', 'voxel-subblock-painting');
+            PaintingPanel.Get.registerEvents();
 
             this._syncSidebarSectionFilterUI();
             this.syncVoxelIOButtons();
@@ -2109,6 +2181,7 @@ export class UI {
         if (resetBtn) {
             resetBtn.disabled = !state.resetButtonEnabled;
         }
+        PaintingPanel.Get.syncActionStates();
     }
 
     /**

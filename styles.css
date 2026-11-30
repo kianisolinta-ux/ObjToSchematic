@@ -3750,3 +3750,623 @@ body.is-resizing-vertically {
   pointer-events: none;
 }
 
+/* Block 3.5 Collapsible Sub-blocks (Sculpting & Painting) */
+.voxel-subblocks-container {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 2px solid var(--gray-350);
+}
+
+.voxel-subblock {
+  border: 1px solid var(--gray-600);
+  border-radius: var(--border-radius);
+  background: var(--gray-350);
+  overflow: hidden;
+}
+
+.voxel-subblock-header {
+  all: unset;
+  box-sizing: border-box;
+  width: 100%;
+  height: 32px;
+  padding: 0 10px;
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  background: var(--gray-400);
+  color: var(--text-light);
+  font-size: var(--font-size-standard);
+  font-weight: 600;
+  cursor: pointer;
+  user-select: none;
+  transition: background-color 0.15s, color 0.15s;
+}
+
+.voxel-subblock-header:hover {
+  background: var(--gray-500);
+  color: var(--text-bright);
+}
+
+.voxel-subblock-chevron {
+  display: inline-block;
+  font-size: 11px;
+  color: var(--text-standard);
+  transition: transform 0.15s ease;
+}
+
+.voxel-subblock.open .voxel-subblock-chevron {
+  transform: rotate(90deg);
+  color: var(--blue-700);
+}
+
+.voxel-subblock-title {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.voxel-subblock-body {
+  padding: 8px;
+  border-top: 1px solid var(--gray-600);
+}
+
+.voxel-subblock-body.hide {
+  display: none !important;
+}
+
+/* Painting Panel */
+.voxel-painting-root {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.paint-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 7px;
+  background: var(--gray-300);
+  border: 1px solid var(--gray-500);
+  border-radius: var(--border-radius);
+}
+
+.paint-section-title {
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--text-standard);
+}
+
+.paint-empty-note {
+  font-size: 12px;
+  color: var(--text-dim);
+  padding: 6px 4px;
+  text-align: center;
+}
+
+.paint-hint-note {
+  font-size: 11px;
+  color: var(--text-dim);
+  line-height: 1.35;
+}
+
+.paint-color-bar {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.paint-color-input {
+  width: 34px;
+  height: 28px;
+  padding: 2px;
+  border: 1px solid var(--gray-600);
+  border-radius: var(--border-radius);
+  background: var(--gray-400);
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.paint-hex-input {
+  width: 78px !important;
+  height: 28px !important;
+  font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+  font-size: 12px !important;
+  flex: 0 0 auto !important;
+  background: var(--gray-400);
+  color: var(--text-light);
+  border: 1px solid var(--gray-600);
+  border-radius: var(--border-radius);
+}
+
+.paint-tool-undo-row {
+  display: flex;
+  flex: 1 1 auto;
+  gap: 4px;
+  min-width: 0;
+}
+
+.paint-swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(9, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.paint-swatch-btn {
+  width: 100%;
+  aspect-ratio: 1 / 1;
+  min-height: 20px;
+  border-radius: 4px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  padding: 0;
+  cursor: pointer;
+  transition: transform 0.1s, border-color 0.1s, box-shadow 0.1s;
+}
+
+.paint-swatch-btn:hover {
+  transform: scale(1.06);
+  border-color: var(--text-bright);
+}
+
+.paint-swatch-btn.active {
+  border: 2px solid #ffffff;
+  box-shadow: 0 0 0 1px #0ea5e9;
+}
+
+.paint-tool-toggle-row {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 5px;
+}
+
+.paint-tool-btn,
+.paint-action-btn,
+.paint-primary-btn {
+  height: 28px;
+  padding: 0 7px;
+  border-radius: var(--border-radius);
+  border: 1px solid var(--gray-600);
+  background: var(--gray-500);
+  color: var(--text-light);
+  font-family: inherit;
+  font-size: 11.5px;
+  font-weight: 500;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color 0.15s, border-color 0.15s, color 0.15s;
+}
+
+.paint-tool-btn:hover:not(:disabled),
+.paint-action-btn:hover:not(:disabled),
+.paint-primary-btn:hover:not(:disabled) {
+  border-color: var(--blue-600);
+  background: var(--gray-600);
+  color: var(--text-bright);
+}
+
+.paint-tool-btn.active,
+.paint-action-btn.active,
+.paint-mini-btn.active {
+  border-color: #22d3ee;
+  background: var(--blue-500);
+  color: #ffffff;
+}
+
+.paint-action-btn.danger:hover:not(:disabled),
+.paint-mini-btn.danger:hover:not(:disabled) {
+  border-color: #ef4444;
+  background: rgba(185, 28, 28, 0.45);
+  color: #fee2e2;
+}
+
+.paint-action-btn:disabled,
+.paint-primary-btn:disabled,
+.paint-mini-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.paint-primary-btn {
+  width: 100%;
+  height: 31px;
+  font-size: 12px;
+  font-weight: 600;
+  background: var(--blue-450);
+  border-color: var(--blue-600);
+}
+
+.paint-primary-btn.active {
+  background: var(--blue-500);
+  border-color: #22d3ee;
+  color: #ffffff;
+}
+
+.paint-accent-btn {
+  background: var(--blue-400);
+  border-color: var(--blue-600);
+}
+
+.paint-project-btn {
+  background: var(--blue-500);
+  border-color: var(--blue-700);
+}
+
+.paint-inline-slider-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.paint-inline-slider-row input[type="range"] {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.paint-inline-label {
+  font-size: 11.5px;
+  color: var(--text-standard);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.paint-inline-value {
+  font-size: 11.5px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+  color: var(--text-light);
+  min-width: 28px;
+  text-align: right;
+  flex-shrink: 0;
+}
+
+.paint-canvas-select-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.paint-active-thumb {
+  width: 32px;
+  height: 32px;
+  border-radius: 4px;
+  border: 1px solid var(--gray-600);
+  background: var(--gray-400);
+  image-rendering: pixelated;
+  flex-shrink: 0;
+}
+
+.paint-select {
+  flex: 1 1 auto !important;
+  min-width: 0;
+  height: 28px !important;
+  padding: 0 8px !important;
+  background: var(--gray-400);
+  border: 1px solid var(--gray-600);
+  border-radius: var(--border-radius);
+  color: var(--text-light);
+  font-size: 12px !important;
+  text-align: left !important;
+  cursor: pointer;
+}
+
+.paint-canvas-crud-row {
+  display: flex;
+  flex-direction: row;
+  gap: 5px;
+}
+
+.paint-canvas-crud-row > button {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.paint-field-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.paint-text-input {
+  flex: 1 1 auto !important;
+  min-width: 0;
+  height: 28px !important;
+  padding: 0 8px !important;
+  background: var(--gray-400);
+  border: 1px solid var(--gray-600);
+  border-radius: var(--border-radius);
+  color: var(--text-light);
+  font-size: 12px !important;
+  text-align: left !important;
+}
+
+.paint-dims-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  gap: 5px;
+  align-items: end;
+}
+
+.paint-num-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.paint-num-field > span {
+  font-size: 10.5px;
+  color: var(--text-dim);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.paint-num-input {
+  width: 100% !important;
+  min-width: 0;
+  height: 26px !important;
+  padding: 0 4px !important;
+  background: var(--gray-400);
+  border: 1px solid var(--gray-600);
+  border-radius: 4px;
+  color: var(--text-light);
+  font-size: 12px !important;
+  font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+}
+
+.paint-bounds-box,
+.paint-upload-block,
+.paint-layer-inspector {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px;
+  background: var(--gray-350);
+  border: 1px solid var(--gray-500);
+  border-radius: 4px;
+}
+
+.paint-crop-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.paint-custom-image-controls.hide,
+.paint-canvas-crud-row.hide {
+  display: none !important;
+}
+
+.paint-placed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 156px;
+  overflow-y: auto;
+}
+
+.paint-placed-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 5px;
+  border-radius: 4px;
+  border: 1px solid var(--gray-500);
+  background: var(--gray-350);
+}
+
+.paint-placed-row.selected {
+  border-color: #22d3ee;
+  background: rgba(14, 116, 144, 0.22);
+}
+
+.paint-layer-order {
+  font-size: 11px;
+  font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+  color: var(--text-standard);
+  min-width: 20px;
+}
+
+.paint-layer-thumb {
+  width: 24px;
+  height: 24px;
+  border-radius: 3px;
+  border: 1px solid var(--gray-600);
+  image-rendering: pixelated;
+  flex-shrink: 0;
+}
+
+.paint-layer-select-btn {
+  all: unset;
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--text-light);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+}
+
+.paint-layer-actions {
+  display: flex;
+  flex-direction: row;
+  gap: 3px;
+  flex-shrink: 0;
+}
+
+.paint-mini-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border-radius: 3px;
+  border: 1px solid var(--gray-600);
+  background: var(--gray-500);
+  color: var(--text-light);
+  font-size: 11px;
+  line-height: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.paint-inspector-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.paint-preset-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+/* Centered 2D Canvas Editor Overlay inside #col-canvas */
+.paint-canvas-editor-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 40;
+  display: flex;
+  flex-direction: column;
+  background: #141820;
+}
+
+.paint-canvas-editor-overlay.hide {
+  display: none !important;
+}
+
+.paint-editor-toolbar {
+  padding: 8px 10px;
+  background: var(--gray-350);
+  border-bottom: 1px solid var(--gray-600);
+  flex-shrink: 0;
+}
+
+.paint-editor-bar-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.paint-editor-doc-info {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-bright);
+  font-family: ui-monospace, SFMono-Regular, Consolas, 'Liberation Mono', Menlo, monospace;
+  margin-right: 4px;
+}
+
+.paint-editor-color-input {
+  width: 30px;
+  height: 26px;
+  padding: 2px;
+  border: 1px solid var(--gray-600);
+  border-radius: 4px;
+  background: var(--gray-400);
+  cursor: pointer;
+}
+
+.paint-editor-tool-group {
+  display: inline-flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 4px;
+}
+
+.paint-editor-btn,
+.paint-editor-close-btn {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 4px;
+  border: 1px solid var(--gray-600);
+  background: var(--gray-500);
+  color: var(--text-light);
+  font-family: inherit;
+  font-size: 11.5px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.paint-editor-btn:hover:not(:disabled) {
+  border-color: var(--blue-600);
+  background: var(--gray-600);
+}
+
+.paint-editor-btn.active {
+  border-color: #22d3ee;
+  background: var(--blue-500);
+  color: #ffffff;
+}
+
+.paint-editor-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.paint-editor-btn.hide {
+  display: none !important;
+}
+
+.paint-editor-close-btn {
+  margin-left: auto;
+  background: var(--blue-450);
+  border-color: var(--blue-600);
+  font-weight: 600;
+}
+
+.paint-editor-close-btn:hover {
+  background: var(--blue-500);
+  color: #ffffff;
+}
+
+.paint-editor-size-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-standard);
+}
+
+.paint-editor-size-label input[type="range"] {
+  width: 72px;
+}
+
+.paint-editor-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: auto;
+  padding: 20px;
+}
+
+.paint-editor-canvas {
+  border: 1px solid var(--gray-700);
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.55);
+  image-rendering: pixelated;
+  cursor: crosshair;
+  flex-shrink: 0;
+}
+
+
