@@ -2,6 +2,11 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import {
+    computeBlockColorChartRawScore,
+    computeColorChartError,
+    rankColorChartCandidates,
+} from './color_chart_helpers';
+import {
     ciede2000Distance,
     computeLuminanceStretchParams,
     remapVoxelLuminance,
@@ -59,4 +64,63 @@ test('selectSpatialCoherentCandidate favors cohesive neighbor without overriding
     ];
     const safeWinner = selectSpatialCoherentCandidate(candidates, extremeNeighbors, 0.2, 0.065);
     assert.equal(safeWinner.name, 'minecraft:white_concrete');
+});
+
+test('CIEDE2000 block scoring and Inspector ranking agree at smoothness=0 without glass or multi-face red-dot traps', () => {
+    const target = { r: 16 / 255, g: 100 / 255, b: 128 / 255, a: 1 };
+    const darkPrismarineColour = { r: 51 / 255, g: 91 / 255, b: 75 / 255, a: 1 };
+    const cyanConcreteColour = { r: 21 / 255, g: 119 / 255, b: 136 / 255, a: 1 };
+    const warpedStemFaces = {
+        up: { colour: { r: 43 / 255, g: 114 / 255, b: 101 / 255, a: 1 } },
+        down: { colour: { r: 43 / 255, g: 114 / 255, b: 101 / 255, a: 1 } },
+        north: { colour: { r: 58 / 255, g: 59 / 255, b: 78 / 255, a: 1 } },
+        east: { colour: { r: 58 / 255, g: 59 / 255, b: 78 / 255, a: 1 } },
+        south: { colour: { r: 58 / 255, g: 59 / 255, b: 78 / 255, a: 1 } },
+        west: { colour: { r: 58 / 255, g: 59 / 255, b: 78 / 255, a: 1 } },
+    };
+    const cyanFaces = {
+        up: { colour: cyanConcreteColour },
+        down: { colour: cyanConcreteColour },
+        north: { colour: cyanConcreteColour },
+        east: { colour: cyanConcreteColour },
+        south: { colour: cyanConcreteColour },
+        west: { colour: cyanConcreteColour },
+    };
+    const cyanGlassColour = { r: 76 / 255, g: 127 / 255, b: 153 / 255, a: 0.46 };
+    const cyanGlassFaces = {
+        up: { colour: cyanGlassColour },
+        down: { colour: cyanGlassColour },
+        north: { colour: cyanGlassColour },
+        east: { colour: cyanGlassColour },
+        south: { colour: cyanGlassColour },
+        west: { colour: cyanGlassColour },
+    };
+
+    const cyanScore = computeBlockColorChartRawScore(target, cyanConcreteColour, [cyanConcreteColour, cyanConcreteColour]);
+    const warpedScore = computeBlockColorChartRawScore(
+        target,
+        { r: 50 / 255, g: 86 / 255, b: 89 / 255, a: 1 },
+        [warpedStemFaces.up.colour, warpedStemFaces.north.colour],
+    );
+    const glassScore = computeBlockColorChartRawScore(target, cyanGlassColour, [cyanGlassColour, cyanGlassColour]);
+
+    assert.ok(cyanScore < warpedScore, 'uniform cyan_concrete must beat contrasting warped_stem');
+    assert.ok(cyanScore < glassScore, 'opaque cyan_concrete must beat translucent cyan_stained_glass');
+    assert.ok(computeColorChartError(target, cyanConcreteColour).error01 < 0.48);
+
+    const ranking = rankColorChartCandidates(
+        target,
+        'minecraft:cyan_concrete',
+        cyanConcreteColour,
+        [
+            { name: 'minecraft:cyan_concrete', colour: cyanConcreteColour, faces: cyanFaces },
+            { name: 'minecraft:dark_prismarine', colour: darkPrismarineColour },
+            { name: 'minecraft:warped_stem', colour: { r: 53 / 255, g: 77 / 255, b: 86 / 255, a: 1 }, faces: warpedStemFaces },
+            { name: 'minecraft:cyan_stained_glass', colour: cyanGlassColour, faces: cyanGlassFaces },
+        ],
+        5,
+        1 | 4,
+        cyanFaces,
+    );
+    assert.equal(ranking.better.length, 0);
 });

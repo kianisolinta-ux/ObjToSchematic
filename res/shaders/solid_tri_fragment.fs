@@ -5,10 +5,29 @@ uniform vec4 u_fillColour;
 uniform vec3 u_cameraDir;
 uniform float u_fresnelExponent;
 uniform float u_fresnelMix;
+uniform int u_colourFilterMode;
+uniform sampler2D u_monoPatternTex;
+uniform highp float u_monoTileSize;
+uniform highp vec3 u_monoModelCenter;
+uniform highp float u_monoModelScale;
+uniform highp vec2 u_monoCosSin;
+uniform float u_monoContrast;
+uniform float u_monoBrightness;
+uniform int u_monoProjection;
+uniform bool u_monoUse3DNoise;
+uniform highp float u_monoPatternScale;
 
 varying vec3 v_lighting;
 varying vec3 v_normal;
 varying vec4 v_colour;
+varying highp vec3 v_modelPos;
+varying vec3 v_modelNormal;
+
+highp float monoHash3(highp vec3 p) {
+  highp vec3 q = fract(p * vec3(0.1031, 0.1030, 0.0973));
+  q += dot(q, q.yxz + 33.33);
+  return fract((q.x + q.y) * q.z);
+}
 
 float dither8x8(vec2 position, float alpha) {
   if (alpha >= 0.999) {
@@ -116,5 +135,49 @@ void main() {
 
   vec3 postFresnelColour = mix(preFresnelColour, vec3(1.0, 1.0, 1.0), clamp(fresnelFactor, 0.0, 1.0));
 
-  gl_FragColor = vec4(postFresnelColour, 1.0);
+  vec3 finalColour = postFresnelColour;
+  if (u_colourFilterMode == 1) {
+    float luma = dot(postFresnelColour, vec3(0.2126, 0.7152, 0.0722));
+    finalColour = vec3(luma);
+  } else if (u_colourFilterMode == 2) {
+    highp vec3 monoNorm = length(v_modelNormal) > 0.0001 ? normalize(v_modelNormal) : vec3(0.0, 1.0, 0.0);
+    vec3 monoLightDir = normalize(vec3(0.78, 0.98, 0.59));
+    float monoLighting = (clamp(abs(dot(monoNorm, monoLightDir)), 0.0, 1.0) * 0.66) + 0.33;
+    vec3 monoBaseColour = fillColour.rgb * monoLighting;
+    float baseLuma = clamp(dot(monoBaseColour, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
+    float luma = clamp((baseLuma - 0.5) * u_monoContrast + 0.5 + u_monoBrightness, 0.0, 1.0);
+
+    highp vec3 modelNormPos = (v_modelPos - u_monoModelCenter) / max(u_monoModelScale, 0.0001);
+    float thresh = 0.5;
+    if (u_monoUse3DNoise) {
+      highp vec3 noiseCoord = floor(modelNormPos * (160.0 / max(u_monoPatternScale, 0.25)) + 0.5);
+      thresh = 0.02 + 0.96 * monoHash3(noiseCoord + vec3(17.0, 31.0, 53.0));
+    } else {
+      highp vec2 projUv = modelNormPos.xy;
+      if (u_monoProjection == 0) {
+        highp vec3 an = abs(monoNorm);
+        if (an.x >= an.y && an.x >= an.z) {
+          projUv = vec2(modelNormPos.z, modelNormPos.y);
+        } else if (an.y >= an.x && an.y >= an.z) {
+          projUv = vec2(modelNormPos.x, modelNormPos.z);
+        } else {
+          projUv = vec2(modelNormPos.x, modelNormPos.y);
+        }
+      } else if (u_monoProjection == 2) {
+        projUv = vec2(modelNormPos.x, modelNormPos.z);
+      } else if (u_monoProjection == 3) {
+        projUv = vec2(modelNormPos.z, modelNormPos.y);
+      }
+      highp vec2 rotatedUv = vec2(
+        projUv.x * u_monoCosSin.x - projUv.y * u_monoCosSin.y,
+        projUv.x * u_monoCosSin.y + projUv.y * u_monoCosSin.x
+      );
+      highp vec2 patternUv = fract(rotatedUv / max(u_monoTileSize, 0.002) + 0.5);
+      thresh = texture2D(u_monoPatternTex, patternUv).r;
+    }
+    float bw = luma <= 0.002 ? 0.0 : (luma >= 0.998 ? 1.0 : (luma > thresh ? 1.0 : 0.0));
+    finalColour = vec3(bw);
+  }
+
+  gl_FragColor = vec4(finalColour, 1.0);
 }

@@ -1,6 +1,6 @@
 import { Atlas, TAtlasBlock } from './atlas';
+import { computeBlockColorChartRawScore } from './color_chart_helpers';
 import { RGBA, RGBA_255, RGBAUtil } from './colour';
-import { ciede2000Distance } from './colour_algorithms';
 import { edgeContourDistance, huePreserveDistance } from './colour_styles';
 import { AppMath } from './math';
 import { Palette } from './palette';
@@ -159,36 +159,46 @@ export class AtlasPalette {
         faceVisibility: EFaceVisibility,
         errorWeight: number,
         blockSelectionAlgorithm: TBlockSelectionAlgorithm,
+        floatColourLab?: readonly [number, number, number],
     ): { totalError: number; colourError: number; stdPenalty: number } {
         let contextualBlockColour = blockData.colour;
         let contextualStd = 0.0;
         let faceVariance = 0.0;
+        let visibleColours: RGBA[] | undefined;
         if (faceVisibility !== EFaceVisibility.None && blockData.faces) {
             const context = AtlasPalette.getContextualFaceAverage(blockData, faceVisibility);
             contextualBlockColour = context.colour;
             contextualStd = context.std;
             faceVariance = context.faceVariance;
+            visibleColours = context.visibleColours;
         }
 
         let colourError = 0.0;
         let stdPenalty = contextualStd;
         let survivalCost = 0.0;
+        const alphaDiff = Math.abs(floatColour.a - contextualBlockColour.a);
+        const alphaPenalty = alphaDiff > 0.05 ? alphaDiff * 0.45 : 0.0;
 
         if (blockSelectionAlgorithm === 'character-statue') {
-            colourError = RGBAUtil.characterStatueDistance(floatColour, contextualBlockColour);
+            colourError = RGBAUtil.characterStatueDistance(floatColour, contextualBlockColour) + alphaPenalty;
             // Enhance smoothness weight for statues so character faces/suits avoid noisy block textures
             stdPenalty = (contextualStd + faceVariance * 0.65) * 1.5;
             if (AtlasPalette.EXOTIC_SURVIVAL_BLOCKS.has(blockData.name)) {
                 survivalCost = 0.10;
             }
         } else if (blockSelectionAlgorithm === 'ciede2000') {
-            colourError = ciede2000Distance(floatColour, contextualBlockColour);
+            colourError = computeBlockColorChartRawScore(
+                floatColour,
+                contextualBlockColour,
+                visibleColours,
+                floatColourLab,
+            ) / 100;
             stdPenalty = (contextualStd + faceVariance * 0.65) * 0.9;
         } else if (blockSelectionAlgorithm === 'hue-preserve') {
-            colourError = huePreserveDistance(floatColour, contextualBlockColour);
+            colourError = huePreserveDistance(floatColour, contextualBlockColour) + alphaPenalty;
             stdPenalty = (contextualStd + faceVariance * 0.6) * 1.05;
         } else if (blockSelectionAlgorithm === 'texture-smooth') {
-            colourError = RGBAUtil.oklabWeightedDistance(floatColour, contextualBlockColour);
+            colourError = RGBAUtil.oklabWeightedDistance(floatColour, contextualBlockColour) + alphaPenalty;
             stdPenalty = (contextualStd + faceVariance * 0.85) * 2.4;
         } else if (blockSelectionAlgorithm === 'edge-contour') {
             let visCount = 0;
@@ -197,7 +207,7 @@ export class AtlasPalette {
                     ++visCount;
                 }
             }
-            colourError = edgeContourDistance(floatColour, contextualBlockColour, visCount);
+            colourError = edgeContourDistance(floatColour, contextualBlockColour, visCount) + alphaPenalty;
             stdPenalty = visCount >= 3 ?
                 (contextualStd + faceVariance * 0.5) * 0.85 :
                 (contextualStd + faceVariance * 0.8) * 1.45;
@@ -206,7 +216,25 @@ export class AtlasPalette {
             blockSelectionAlgorithm === 'spatial-coherent' ||
             blockSelectionAlgorithm === 'palette-quantized'
         ) {
-            colourError = RGBAUtil.oklabWeightedDistance(floatColour, contextualBlockColour);
+            colourError = RGBAUtil.oklabWeightedDistance(floatColour, contextualBlockColour) + alphaPenalty;
+            if (
+                blockSelectionAlgorithm === 'color-chart-match' &&
+                visibleColours &&
+                visibleColours.length >= 2 &&
+                faceVariance > 0.01
+            ) {
+                let worstFaceError = colourError;
+                for (let f = 0; f < visibleColours.length; ++f) {
+                    const fc = visibleColours[f];
+                    const fAlphaDiff = Math.abs(floatColour.a - fc.a);
+                    const fErr = RGBAUtil.oklabWeightedDistance(floatColour, fc) +
+                        (fAlphaDiff > 0.05 ? fAlphaDiff * 0.45 : 0.0);
+                    if (fErr > worstFaceError) {
+                        worstFaceError = fErr;
+                    }
+                }
+                colourError = 0.55 * colourError + 0.45 * worstFaceError;
+            }
             stdPenalty = contextualStd + faceVariance * 0.75;
         } else {
             colourError = RGBAUtil.squaredDistance(floatColour, contextualBlockColour);
@@ -239,9 +267,19 @@ export class AtlasPalette {
         let minError = Infinity;
         let blockChoice: TOptional<TAtlasBlock>;
         const floatColour = RGBAUtil.fromRGBA255(colour);
+        const floatColourLab = blockSelectionAlgorithm === 'ciede2000' ?
+            RGBAUtil.toLab(floatColour) :
+            undefined;
         {
             blockCollection.blocks.forEach((blockData) => {
-                const { totalError } = this._scoreBlock(floatColour, blockData, faceVisibility, errorWeight, blockSelectionAlgorithm);
+                const { totalError } = this._scoreBlock(
+                    floatColour,
+                    blockData,
+                    faceVisibility,
+                    errorWeight,
+                    blockSelectionAlgorithm,
+                    floatColourLab,
+                );
                 if (totalError < minError) {
                     minError = totalError;
                     blockChoice = blockData;
@@ -277,6 +315,9 @@ export class AtlasPalette {
         }
 
         const floatColour = RGBAUtil.fromRGBA255(colour);
+        const floatColourLab = blockSelectionAlgorithm === 'ciede2000' ?
+            RGBAUtil.toLab(floatColour) :
+            undefined;
         const scored: Array<TBlockCandidateScore & { totalError: number }> = [];
         blockCollection.blocks.forEach((blockData) => {
             const { totalError, colourError, stdPenalty } = this._scoreBlock(
@@ -285,6 +326,7 @@ export class AtlasPalette {
                 faceVisibility,
                 errorWeight,
                 blockSelectionAlgorithm,
+                floatColourLab,
             );
             scored.push({
                 block: blockData,
@@ -358,6 +400,7 @@ export class AtlasPalette {
             colour: averageColour,
             std: count > 0 ? averageStd / count : 0.0,
             faceVariance,
+            visibleColours,
         };
     }
 

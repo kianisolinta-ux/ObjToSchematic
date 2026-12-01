@@ -398,11 +398,20 @@ export namespace RGBAUtil {
     }
 
     export function bin(col: RGBA, resolution: TColourAccuracy) {
+        const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+        const quantizeChannel = (v: number): number => {
+            const clamped = clamp01(v);
+            if (resolution >= 255) {
+                return Math.round(clamped * 255);
+            }
+            const steps = Math.max(1, resolution - 1);
+            return Math.min(255, Math.max(0, Math.round(Math.round(clamped * steps) * (255 / steps))));
+        };
         const binnedColour: RGBA = {
-            r: Math.floor(Math.floor(col.r * resolution) * (255 / resolution)),
-            g: Math.floor(Math.floor(col.g * resolution) * (255 / resolution)),
-            b: Math.floor(Math.floor(col.b * resolution) * (255 / resolution)),
-            a: Math.floor(Math.ceil(col.a * resolution) * (255 / resolution)),
+            r: quantizeChannel(col.r),
+            g: quantizeChannel(col.g),
+            b: quantizeChannel(col.b),
+            a: Math.min(255, Math.max(0, Math.round(clamp01(col.a) * 255))),
         };
 
         return binnedColour as RGBA_255;

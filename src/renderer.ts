@@ -1,14 +1,32 @@
 import * as twgl from 'twgl.js';
 
 import VANILLA_TEXTURE from '../res/atlases/vanilla.png';
+import { EFaceVisibility } from './block_assigner';
 import { Bounds } from './bounds';
 import { BufferGenerator } from './buffer';
 import { ArcballCamera } from './camera';
 import { RGBA, RGBAUtil } from './colour';
 import { AppConfig } from './config';
+import { AppRuntimeConstants } from './constants';
 import { DebugGeometryTemplates } from './geometry';
 import { InteractionManager } from './interaction';
 import { MaterialType, SolidMaterial, TexturedMaterial } from './mesh';
+import {
+    clampMonoBrightness,
+    clampMonoContrast,
+    clampMonoRotationDeg,
+    clampMonoScale,
+    computeMonoTileSize,
+    DEFAULT_MONOCHROME_SETTINGS,
+    generateMonochromePatternData,
+    getMonochromePatternSpec,
+    isColourToneSupportedForMesh,
+    patternBytesToRGBA,
+    projectionToInt,
+    TColourToneMode,
+    TMonochromePatternId,
+    TMonochromeProjection,
+} from './monochrome_patterns';
 import { RenderBuffer } from './render_buffer';
 import {
     AXIS_NORMALS,
@@ -37,12 +55,21 @@ import { Vector3 } from './vector';
 import {
     applyVoxelOps,
     buildSpatialChunkMeshData,
+    encodeVoxelKey,
     VoxelEditGrid,
     VoxelEditHistory,
     VoxelEditInput,
     VoxelMaskSet,
 } from './voxel_edit_engine';
 import { RenderMeshParams, RenderNextBlockMeshChunkParams, RenderNextVoxelMeshChunkParams, TVoxelDeltaRecord } from './worker_types';
+
+export interface IBlockInspectData {
+    gridPos: [number, number, number];
+    blockName: string;
+    sourceColour: RGBA;
+    colourError: number;
+    faceVisibility?: number;
+}
 
 /* eslint-disable */
 export enum MeshType {
@@ -131,6 +158,7 @@ export class Renderer {
     }) => void;
     private _blockBuffer?: twgl.BufferInfo[];
     private _blockSelectionData: Array<{ position: [number, number, number], id: number }> = [];
+    private _blockInspectData: Map<number, IBlockInspectData> = new Map();
     private _blockEditGrid: VoxelEditGrid = new VoxelEditGrid();
     private _blockYs: number[] = [];
     private _selectedBlockNames: Set<string> = new Set<string>();
@@ -150,6 +178,16 @@ export class Renderer {
     private _nightVisionEnabled: boolean;
     private _sliceViewEnabled: boolean;
     private _colorChartEnabled: boolean = false;
+    private _colourToneMode: TColourToneMode = 'normal';
+    private _monoPatternId: TMonochromePatternId = DEFAULT_MONOCHROME_SETTINGS.patternId;
+    private _monoPatternScale: number = DEFAULT_MONOCHROME_SETTINGS.scale;
+    private _monoRotationDeg: number = DEFAULT_MONOCHROME_SETTINGS.rotationDeg;
+    private _monoContrast: number = DEFAULT_MONOCHROME_SETTINGS.contrast;
+    private _monoBrightness: number = DEFAULT_MONOCHROME_SETTINGS.brightness;
+    private _monoProjection: TMonochromeProjection = DEFAULT_MONOCHROME_SETTINGS.projection;
+    private _meshMonoCenter: [number, number, number] = [0, 0, 0];
+    private _meshMonoScale: number = 1.0;
+    private _monoPatternTextures: Map<TMonochromePatternId, WebGLTexture> = new Map();
 
     private _gridBuffers: {
         x: { [meshType: string]: RenderBuffer };
@@ -502,6 +540,7 @@ export class Renderer {
             }
             this._blockBuffer = undefined;
         }
+        this._blockInspectData.clear();
     }
 
     public clearMesh() {
@@ -632,6 +671,34 @@ export class Renderer {
             texcoords: b.buffer.texcoord.data,
             materialName: b.materialName,
         }));
+
+        let minX = Infinity;
+        let minY = Infinity;
+        let minZ = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        let maxZ = -Infinity;
+        for (const b of params.buffers) {
+            const pos = b.buffer.position.data;
+            for (let i = 0; i < pos.length; i += 3) {
+                const x = pos[i + 0];
+                const y = pos[i + 1];
+                const z = pos[i + 2];
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (z < minZ) minZ = z;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+                if (z > maxZ) maxZ = z;
+            }
+        }
+        if (Number.isFinite(minX)) {
+            this._meshMonoCenter = [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5];
+            this._meshMonoScale = Math.max(0.001, maxX - minX, maxY - minY, maxZ - minZ);
+        } else {
+            this._meshMonoCenter = [0, 0, 0];
+            this._meshMonoScale = 1.0;
+        }
 
         for (const { material, buffer, numElements, materialName } of params.buffers) {
             const internalMaterial = this._createInternalMaterial(material);
@@ -807,14 +874,37 @@ export class Renderer {
 
         const blockPositions = params.buffer.buffer.blockPosition.data as Float32Array;
         const blockTypeIds = params.buffer.buffer.blockTypeId.data as Float32Array;
+        const blockColours = params.buffer.buffer.colour.data as Float32Array;
+        const blockErrors = params.buffer.buffer.colourError.data as Float32Array;
         const opaqueDummy = { r: 1, g: 1, b: 1, a: 1 };
         for (let i = 0; i < blockTypeIds.length; i += 24) {
-            const bx = blockPositions[(i / 24) * 72];
-            const by = blockPositions[(i / 24) * 72 + 1];
-            const bz = blockPositions[(i / 24) * 72 + 2];
+            const blockIdx = i / 24;
+            const bx = blockPositions[blockIdx * 72];
+            const by = blockPositions[blockIdx * 72 + 1];
+            const bz = blockPositions[blockIdx * 72 + 2];
+            const typeId = blockTypeIds[i];
             this._blockSelectionData.push({
                 position: [bx, by, bz],
-                id: blockTypeIds[i],
+                id: typeId,
+            });
+            const ix = Math.round(bx);
+            const iy = Math.round(by);
+            const iz = Math.round(bz);
+            const cOff = blockIdx * 96;
+            const fallbackVoxel = this._voxelEditGrid.get(ix, iy, iz);
+            const sourceColour: RGBA = blockColours.length >= cOff + 4 ?
+                {
+                    r: blockColours[cOff + 0],
+                    g: blockColours[cOff + 1],
+                    b: blockColours[cOff + 2],
+                    a: blockColours[cOff + 3],
+                } :
+                (fallbackVoxel ? { ...fallbackVoxel.colour } : { ...opaqueDummy });
+            this._blockInspectData.set(encodeVoxelKey(ix, iy, iz), {
+                gridPos: [ix, iy, iz],
+                blockName: BufferGenerator.getBlockNameById(typeId) ?? 'minecraft:stone',
+                sourceColour,
+                colourError: blockErrors[i] ?? 0,
             });
             this._blockEditGrid.setVoxel(bx, by, bz, opaqueDummy, false);
             this._blockYs.push(by);
@@ -954,7 +1044,63 @@ export class Renderer {
         }
     }
 
+    private _getColourFilterModeInt(): number {
+        if (!isColourToneSupportedForMesh(this._meshToUse)) {
+            return 0;
+        }
+        if (this._colourToneMode === 'grayscale') {
+            return 1;
+        }
+        if (this._colourToneMode === 'monochrome') {
+            return 2;
+        }
+        return 0;
+    }
+
+    private _getOrCreateMonoPatternTexture(patternId: TMonochromePatternId): WebGLTexture {
+        const cached = this._monoPatternTextures.get(patternId);
+        if (cached) {
+            return cached;
+        }
+        const spec = getMonochromePatternSpec(patternId);
+        const bytes = generateMonochromePatternData(patternId);
+        const rgba = patternBytesToRGBA(bytes);
+        const filter = spec.nearest ? this._gl.NEAREST : this._gl.LINEAR;
+        const texture = twgl.createTexture(this._gl, {
+            src: rgba,
+            width: spec.size,
+            height: spec.size,
+            wrap: this._gl.REPEAT,
+            min: filter,
+            mag: filter,
+            auto: false,
+        });
+        this._monoPatternTextures.set(patternId, texture);
+        return texture;
+    }
+
+    private _getMonoSharedUniforms(modelCenter: [number, number, number], modelScale: number) {
+        const monoTex = this._getOrCreateMonoPatternTexture(this._monoPatternId);
+        const monoTileSize = computeMonoTileSize(this._monoPatternId, this._monoPatternScale);
+        const rad = (this._monoRotationDeg * Math.PI) / 180.0;
+        return {
+            u_colourFilterMode: this._getColourFilterModeInt(),
+            u_monoPatternTex: monoTex,
+            u_monoTileSize: monoTileSize,
+            u_monoModelCenter: modelCenter,
+            u_monoModelScale: modelScale,
+            u_monoCosSin: [Math.cos(rad), Math.sin(rad)],
+            u_monoContrast: this._monoContrast,
+            u_monoBrightness: this._monoBrightness,
+            u_monoProjection: projectionToInt(this._monoProjection),
+            u_monoUse3DNoise: this._monoPatternId === 'noise',
+            u_monoPatternScale: this._monoPatternScale,
+        };
+    }
+
     private _drawMesh() {
+        const monoUniforms = this._getMonoSharedUniforms(this._meshMonoCenter, this._meshMonoScale);
+
         this._materialBuffers.forEach((materialBuffer) => {
             if (materialBuffer.material.type === MaterialType.textured) {
                 this._drawMeshBuffer(materialBuffer.buffer, materialBuffer.numElements, ShaderManager.Get.textureTriProgram, {
@@ -970,6 +1116,7 @@ export class Renderer {
                     u_cameraDir: ArcballCamera.Get.getCameraDirection().toArray(),
                     u_fresnelExponent: AppConfig.Get.FRESNEL_EXPONENT,
                     u_fresnelMix: AppConfig.Get.FRESNEL_MIX,
+                    ...monoUniforms,
                 });
             } else {
                 this._drawMeshBuffer(materialBuffer.buffer, materialBuffer.numElements, ShaderManager.Get.solidTriProgram, {
@@ -980,6 +1127,7 @@ export class Renderer {
                     u_cameraDir: ArcballCamera.Get.getCameraDirection().toArray(),
                     u_fresnelExponent: AppConfig.Get.FRESNEL_EXPONENT,
                     u_fresnelMix: AppConfig.Get.FRESNEL_MIX,
+                    ...monoUniforms,
                 });
             }
         });
@@ -988,11 +1136,28 @@ export class Renderer {
     private _drawVoxelMesh() {
         this._gl.enable(this._gl.CULL_FACE);
         const shader = ShaderManager.Get.voxelProgram;
+        const voxelBounds = this._voxelEditGrid.getBounds();
+        const voxelCenter: [number, number, number] = voxelBounds ?
+            [
+                (voxelBounds.minX + voxelBounds.maxX) * 0.5,
+                (voxelBounds.minY + voxelBounds.maxY) * 0.5,
+                (voxelBounds.minZ + voxelBounds.maxZ) * 0.5,
+            ] :
+            [0, 0, 0];
+        const voxelScale = voxelBounds ?
+            Math.max(
+                1.0,
+                voxelBounds.maxX - voxelBounds.minX,
+                voxelBounds.maxY - voxelBounds.minY,
+                voxelBounds.maxZ - voxelBounds.minZ,
+            ) :
+            1.0;
         const uniforms = {
             u_worldViewProjection: this.getPreviewWorldViewProjection(),
             u_voxelSize: this._voxelSize,
             u_gridOffset: this._gridOffset.toArray(),
             u_ambientOcclusion: this._voxelAmbientOcclusion && this._allVoxelChunks,
+            ...this._getMonoSharedUniforms(voxelCenter, voxelScale),
         };
         if (this._spatialVoxelChunks.size > 0) {
             this._gl.useProgram(shader.program);
@@ -1168,6 +1333,35 @@ export class Renderer {
         this._gl.drawElements(drawMode, buffer.numElements, this._gl.UNSIGNED_INT, 0);
     }
 
+    private _isOpaqueInspectedBlockAt(ix: number, iy: number, iz: number): boolean {
+        const neighbor = this._blockInspectData.get(encodeVoxelKey(ix, iy, iz));
+        if (!neighbor) {
+            return false;
+        }
+        return !AppRuntimeConstants.Get.TRANSPARENT_BLOCKS.has(neighbor.blockName) && neighbor.sourceColour.a >= 0.99;
+    }
+
+    public getBlockInspectData(x: number, y: number, z: number): IBlockInspectData | undefined {
+        const ix = Math.round(x);
+        const iy = Math.round(y);
+        const iz = Math.round(z);
+        const data = this._blockInspectData.get(encodeVoxelKey(ix, iy, iz));
+        if (!data) {
+            return undefined;
+        }
+        let faceVisibility = 0;
+        if (!this._isOpaqueInspectedBlockAt(ix, iy + 1, iz)) faceVisibility |= EFaceVisibility.Up;
+        if (!this._isOpaqueInspectedBlockAt(ix, iy - 1, iz)) faceVisibility |= EFaceVisibility.Down;
+        if (!this._isOpaqueInspectedBlockAt(ix + 1, iy, iz)) faceVisibility |= EFaceVisibility.North;
+        if (!this._isOpaqueInspectedBlockAt(ix - 1, iy, iz)) faceVisibility |= EFaceVisibility.South;
+        if (!this._isOpaqueInspectedBlockAt(ix, iy, iz + 1)) faceVisibility |= EFaceVisibility.East;
+        if (!this._isOpaqueInspectedBlockAt(ix, iy, iz - 1)) faceVisibility |= EFaceVisibility.West;
+        return {
+            ...data,
+            faceVisibility,
+        };
+    }
+
     public toggleColorChart() {
         if (this._modelsAvailable < MeshType.BlockMesh) {
             this._colorChartEnabled = false;
@@ -1177,11 +1371,123 @@ export class Renderer {
             this._meshToUse = MeshType.BlockMesh;
         }
         this._colorChartEnabled = !this._colorChartEnabled;
+        if (this._colorChartEnabled) {
+            this._colourToneMode = 'normal';
+        } else if (!InteractionManager.Get.isEnabled()) {
+            InteractionManager.Get.onModelChanged();
+        }
         this.forceRedraw();
     }
 
     public isColorChartEnabled() {
         return this._colorChartEnabled && this._meshToUse === MeshType.BlockMesh;
+    }
+
+    public toggleGrayscaleMode(): boolean {
+        if (!isColourToneSupportedForMesh(this._meshToUse)) {
+            return false;
+        }
+        const nextMode: TColourToneMode = this._colourToneMode === 'grayscale' ? 'normal' : 'grayscale';
+        this._colourToneMode = nextMode;
+        if (nextMode === 'grayscale') {
+            this._colorChartEnabled = false;
+            if (!InteractionManager.Get.isEnabled()) {
+                InteractionManager.Get.onModelChanged();
+            }
+        }
+        this.forceRedraw();
+        return this._colourToneMode === 'grayscale';
+    }
+
+    public toggleMonochromeMode(): boolean {
+        if (!isColourToneSupportedForMesh(this._meshToUse)) {
+            return false;
+        }
+        const nextMode: TColourToneMode = this._colourToneMode === 'monochrome' ? 'normal' : 'monochrome';
+        this._colourToneMode = nextMode;
+        if (nextMode === 'monochrome') {
+            this._colorChartEnabled = false;
+            if (!InteractionManager.Get.isEnabled()) {
+                InteractionManager.Get.onModelChanged();
+            }
+        }
+        this.forceRedraw();
+        return this._colourToneMode === 'monochrome';
+    }
+
+    public isGrayscaleEnabled(): boolean {
+        return isColourToneSupportedForMesh(this._meshToUse) && this._colourToneMode === 'grayscale';
+    }
+
+    public isMonochromeEnabled(): boolean {
+        return isColourToneSupportedForMesh(this._meshToUse) && this._colourToneMode === 'monochrome';
+    }
+
+    public getColourToneMode(): TColourToneMode {
+        return this._colourToneMode;
+    }
+
+    public getMonochromePattern(): TMonochromePatternId {
+        return this._monoPatternId;
+    }
+
+    public setMonochromePattern(patternId: TMonochromePatternId): void {
+        this._monoPatternId = patternId;
+        this.forceRedraw();
+    }
+
+    public getMonochromeScale(): number {
+        return this._monoPatternScale;
+    }
+
+    public setMonochromeScale(scale: number): void {
+        this._monoPatternScale = clampMonoScale(scale);
+        this.forceRedraw();
+    }
+
+    public getMonochromeRotation(): number {
+        return this._monoRotationDeg;
+    }
+
+    public setMonochromeRotation(deg: number): void {
+        this._monoRotationDeg = clampMonoRotationDeg(deg);
+        this.forceRedraw();
+    }
+
+    public getMonochromeContrast(): number {
+        return this._monoContrast;
+    }
+
+    public setMonochromeContrast(contrast: number): void {
+        this._monoContrast = clampMonoContrast(contrast);
+        this.forceRedraw();
+    }
+
+    public getMonochromeBrightness(): number {
+        return this._monoBrightness;
+    }
+
+    public setMonochromeBrightness(brightness: number): void {
+        this._monoBrightness = clampMonoBrightness(brightness);
+        this.forceRedraw();
+    }
+
+    public getMonochromeProjection(): TMonochromeProjection {
+        return this._monoProjection;
+    }
+
+    public setMonochromeProjection(projection: TMonochromeProjection): void {
+        this._monoProjection = projection;
+        this.forceRedraw();
+    }
+
+    public resetMonochromeSettings(): void {
+        this._monoPatternScale = DEFAULT_MONOCHROME_SETTINGS.scale;
+        this._monoRotationDeg = DEFAULT_MONOCHROME_SETTINGS.rotationDeg;
+        this._monoContrast = DEFAULT_MONOCHROME_SETTINGS.contrast;
+        this._monoBrightness = DEFAULT_MONOCHROME_SETTINGS.brightness;
+        this._monoProjection = DEFAULT_MONOCHROME_SETTINGS.projection;
+        this.forceRedraw();
     }
 
     public getModelsAvailable() {
@@ -1739,9 +2045,11 @@ export class Renderer {
 
     private _drawInteractionHighlights() {
         const interaction = InteractionManager.Get;
-        if (!interaction.isEnabled()) return;
+        const colorChartActive = this.isColorChartEnabled();
+        if (!interaction.isEnabled() && !colorChartActive) return;
         const activeType = this._meshToUse;
         if (activeType === MeshType.None) return;
+        if (!interaction.isEnabled() && activeType !== MeshType.BlockMesh) return;
 
         const hovered = interaction.hoveredTarget;
         const selected = interaction.selectedTarget;

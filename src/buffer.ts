@@ -1,6 +1,6 @@
 import { PALETTE_ALL_RELEASE } from '../res/palettes/all';
 import { BlockMesh } from './block_mesh';
-import { RGBAUtil } from './colour';
+import { computeColorChartError } from './color_chart_helpers';
 import { AppConfig } from './config';
 import { AppConstants } from './constants';
 import { GeometryTemplates } from './geometry';
@@ -31,6 +31,7 @@ export type TMeshBufferDescription = {
 
 export type TVoxelMeshBuffer = {
     position: { numComponents: 3, data: Float32Array, },
+    voxelPosition: { numComponents: 3, data: Float32Array, },
     colour: { numComponents: 4, data: Float32Array },
     occlusion: { numComponents: 4, data: Float32Array },
     texcoord: { numComponents: 2, data: Float32Array },
@@ -82,7 +83,7 @@ export class ChunkedBufferGenerator {
         const cube: AttributeData = GeometryTemplates.getBoxBufferData(new Vector3(0, 0, 0));
         const voxels = voxelMesh.getVoxels();
 
-        // Build position buffer
+        // Build position and voxelPosition buffers
         for (let i = 0; i < numBufferVoxels; ++i) {
             const voxel = voxels[i + voxelsStartIndex];
             const voxelPositionArray = voxel.position.toArray();
@@ -90,6 +91,11 @@ export class ChunkedBufferGenerator {
             for (let j = 0; j < AppConstants.VoxelMeshBufferComponentOffsets.POSITION; ++j) {
                 newBuffer.position.data[i * AppConstants.VoxelMeshBufferComponentOffsets.POSITION + j] = cube.custom.position[j] + voxelPositionArray[j % 3];
             }
+
+            newBuffer.voxelPosition.data[i * 72 + 0] = voxelPositionArray[0];
+            newBuffer.voxelPosition.data[i * 72 + 1] = voxelPositionArray[1];
+            newBuffer.voxelPosition.data[i * 72 + 2] = voxelPositionArray[2];
+            AppUtil.Array.repeatedFill(newBuffer.voxelPosition.data, i * 72, 3, 24);
         }
 
         // Build colour buffer
@@ -295,19 +301,19 @@ export class ChunkedBufferGenerator {
                     newBuffer.lighting.data[lightingInsertIndex++] = faceLighting;
                 }
                 const faceColour = (faceInfo as any)?.colour ?? blockData.colour;
-                const deltaE = RGBAUtil.perceptualDistance(voxelColour, faceColour);
-                // Minecraft palettes have a discrete gamut. A typical close match in Minecraft (like green concrete,
-                // emerald block, lime wool, etc.) has a CIELAB Delta E between 10 and 25.
-                // A normalizer of Delta E 65 ensures close matches map to green/lime-green (0.0 .. 0.35),
-                // fair compromises map to yellow/amber, and only severe mismatches saturate to red (> 0.85).
-                const faceColourError = Math.min(1.0, deltaE / 65.0);
+                const faceColourError = computeColorChartError(voxelColour, faceColour).error01;
                 for (let v = 0; v < AppConstants.VERTICES_PER_FACE; ++v) {
                     newBuffer.colourError.data[colourErrorInsertIndex++] = faceColourError;
                 }
             }
 
-            //const blockPosition = blocks[blockIndex].voxel.position.toArray();
-            //blocks[blockIndex].voxel.position.intoArray(blockPositionArray, 0);
+            if (!canReuseVoxelGeometry) {
+                newBuffer.colour.data[i * 96 + 0] = voxelColour.r;
+                newBuffer.colour.data[i * 96 + 1] = voxelColour.g;
+                newBuffer.colour.data[i * 96 + 2] = voxelColour.b;
+                newBuffer.colour.data[i * 96 + 3] = voxelColour.a;
+                AppUtil.Array.repeatedFill(newBuffer.colour.data, i * 96, 4, 24);
+            }
 
             newBuffer.blockPosition.data[i * 72 + 0] = blocks[blockIndex].voxel.position.x;
             newBuffer.blockPosition.data[i * 72 + 1] = blocks[blockIndex].voxel.position.y;
@@ -561,6 +567,10 @@ export class BufferGenerator {
     public static createVoxelMeshBuffer(numVoxels: number): TVoxelMeshBuffer {
         return {
             position: {
+                numComponents: 3,
+                data: new Float32Array(numVoxels * AppConstants.VoxelMeshBufferComponentOffsets.POSITION),
+            },
+            voxelPosition: {
                 numComponents: 3,
                 data: new Float32Array(numVoxels * AppConstants.VoxelMeshBufferComponentOffsets.POSITION),
             },

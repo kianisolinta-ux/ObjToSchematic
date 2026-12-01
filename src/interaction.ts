@@ -16,6 +16,11 @@ export type TInteractionTarget =
     | { type: 'voxel', gridPos: [number, number, number], faceNormal?: [number, number, number], adjacentPos?: [number, number, number], center: Vector3 }
     | { type: 'block', gridPos: [number, number, number], faceNormal?: [number, number, number], adjacentPos?: [number, number, number], center: Vector3 };
 
+export type TColorChartBlockClickHandler = (
+    target: Extract<TInteractionTarget, { type: 'block' }> | null,
+    clientPos: { x: number; y: number },
+) => void;
+
 export class InteractionManager {
     private static _instance: InteractionManager;
     public static get Get() {
@@ -27,6 +32,7 @@ export class InteractionManager {
 
     private _isEnabled = false;
     private _meshPaintHandler: TMeshPaintHandler | null = null;
+    private _colorChartClickHandler: TColorChartBlockClickHandler | null = null;
     private _isPainting3D = false;
 
     private _isMouseDown = false;
@@ -56,6 +62,14 @@ export class InteractionManager {
                 ArcballCamera.Get.isRotationLocked = false;
             }
         }
+    }
+
+    public setColorChartBlockClickHandler(handler: TColorChartBlockClickHandler | null): void {
+        this._colorChartClickHandler = handler;
+    }
+
+    private _isColorChartActive(): boolean {
+        return Renderer.Get.isColorChartEnabled();
     }
 
     public isMeshPaintActive(): boolean {
@@ -144,7 +158,8 @@ export class InteractionManager {
     }
 
     public raycast(screenX: number, screenY: number): TInteractionTarget | null {
-        if (!this._isEnabled) return null;
+        const colorChartActive = this._isColorChartActive();
+        if (!this._isEnabled && !colorChartActive) return null;
 
         const canvas = document.getElementById('canvas') as HTMLCanvasElement;
         if (!canvas) return null;
@@ -156,6 +171,9 @@ export class InteractionManager {
 
         const meshType = Renderer.Get.getActiveMeshType();
         if (meshType === MeshType.None) return null;
+        if (!this._isEnabled && colorChartActive && meshType !== MeshType.BlockMesh) {
+            return null;
+        }
 
         const ray = ArcballCamera.Get.getRayFromScreen(screenX, screenY, canvas);
 
@@ -355,26 +373,29 @@ export class InteractionManager {
             }
         }
 
-        if (!this._isEnabled || e.button !== 0) return;
+        const colorChartActive = this._isColorChartActive();
+        if ((!this._isEnabled && !colorChartActive) || e.button !== 0) return;
 
         this._isMouseDown = true;
         this._isDragging = false;
         this._mouseDownPos = { x: e.clientX, y: e.clientY };
 
-        const hit = this.raycast(e.clientX, e.clientY);
+        if (this._isEnabled) {
+            const hit = this.raycast(e.clientX, e.clientY);
 
-        // If clicking on an already selected element, initiate hold timer for radial menu
-        if (hit && this.selectedTarget && this._sameGridCell(hit, this.selectedTarget)) {
-            ArcballCamera.Get.isRotationLocked = true;
-            this._holdTimer = window.setTimeout(() => {
-                this._openRadialMenu(e.clientX, e.clientY);
-            }, 220);
-        } else if (hit) {
-            // Also allow pressing and holding on an unselected element to select and open radial menu
-            this._holdTimer = window.setTimeout(() => {
-                this.selectedTarget = hit;
-                this._openRadialMenu(e.clientX, e.clientY);
-            }, 260);
+            // If clicking on an already selected element, initiate hold timer for radial menu
+            if (hit && this.selectedTarget && this._sameGridCell(hit, this.selectedTarget)) {
+                ArcballCamera.Get.isRotationLocked = true;
+                this._holdTimer = window.setTimeout(() => {
+                    this._openRadialMenu(e.clientX, e.clientY);
+                }, 220);
+            } else if (hit) {
+                // Also allow pressing and holding on an unselected element to select and open radial menu
+                this._holdTimer = window.setTimeout(() => {
+                    this.selectedTarget = hit;
+                    this._openRadialMenu(e.clientX, e.clientY);
+                }, 260);
+            }
         }
     }
 
@@ -398,7 +419,8 @@ export class InteractionManager {
             return;
         }
 
-        if (!this._isEnabled) return;
+        const colorChartActive = this._isColorChartActive();
+        if (!this._isEnabled && !colorChartActive) return;
 
         if (this._isMouseDown && !this._isRadialMenuOpen) {
             const dist = Math.hypot(e.clientX - this._mouseDownPos.x, e.clientY - this._mouseDownPos.y);
@@ -442,7 +464,8 @@ export class InteractionManager {
             return;
         }
 
-        if (!this._isEnabled || e.button !== 0) return;
+        const colorChartActive = this._isColorChartActive();
+        if ((!this._isEnabled && !colorChartActive) || e.button !== 0) return;
 
         this._isMouseDown = false;
         if (this._holdTimer) {
@@ -468,6 +491,12 @@ export class InteractionManager {
                 this.selectedTarget = hit;
             } else {
                 this.selectedTarget = null; // Click outside model clears selection
+            }
+            if (colorChartActive && this._colorChartClickHandler) {
+                this._colorChartClickHandler(
+                    hit && hit.type === 'block' ? hit : null,
+                    { x: e.clientX, y: e.clientY },
+                );
             }
             Renderer.Get.forceRedraw();
         }

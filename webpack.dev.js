@@ -5,6 +5,12 @@ const path = require('path');
 module.exports = merge(common, {
     mode: 'development',
     devtool: 'eval-cheap-module-source-map',
+    cache: {
+        type: 'filesystem',
+    },
+    watchOptions: {
+        ignored: /node_modules|dist|webpack|\.playwright-cli/,
+    },
     devServer: {
         host: '0.0.0.0',
         port: 3000,

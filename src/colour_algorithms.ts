@@ -19,11 +19,14 @@ export interface PaletteLuminanceRemap {
 
 /**
  * Full CIEDE2000 (Delta E 2000) perceptual distance in CIELab space,
- * normalized roughly to [0..1] scale (dividing Delta E by 100) to balance cleanly with texture std penalties.
+ * operating directly on precomputed [L*, a*, b*] triples (standard 0..100+ scale).
  */
-export function ciede2000Distance(target: RGBA, candidate: RGBA): number {
-    const [L1, a1, b1] = RGBAUtil.toLab(target);
-    const [L2, a2, b2] = RGBAUtil.toLab(candidate);
+export function ciede2000DeltaEFromLab(
+    lab1: readonly [number, number, number],
+    lab2: readonly [number, number, number],
+): number {
+    const [L1, a1, b1] = lab1;
+    const [L2, a2, b2] = lab2;
 
     const C1 = Math.sqrt(a1 * a1 + b1 * b1);
     const C2 = Math.sqrt(a2 * a2 + b2 * b2);
@@ -107,7 +110,15 @@ export function ciede2000Distance(target: RGBA, candidate: RGBA): number {
         termH * termH +
         RT * termC * termH;
 
-    return Math.sqrt(Math.max(0, deltaE2)) / 100;
+    return Math.sqrt(Math.max(0, deltaE2));
+}
+
+/**
+ * Full CIEDE2000 (Delta E 2000) perceptual distance in CIELab space,
+ * normalized roughly to [0..1] scale (dividing Delta E by 100) to balance cleanly with texture std penalties.
+ */
+export function ciede2000Distance(target: RGBA, candidate: RGBA): number {
+    return ciede2000DeltaEFromLab(RGBAUtil.toLab(target), RGBAUtil.toLab(candidate)) / 100;
 }
 
 export function computeLuminanceStretchParams(

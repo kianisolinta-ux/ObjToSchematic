@@ -52,6 +52,7 @@ export interface VoxelEditTransaction {
 export interface IVoxelMeshBufferArrays {
     [key: string]: { numComponents: number; data: Float32Array | Uint32Array };
     position: { numComponents: 3; data: Float32Array };
+    voxelPosition: { numComponents: 3; data: Float32Array };
     colour: { numComponents: 4; data: Float32Array };
     occlusion: { numComponents: 4; data: Float32Array };
     texcoord: { numComponents: 2; data: Float32Array };
@@ -607,6 +608,7 @@ export function buildSpatialChunkMeshData(
     const numIndices = totalFaces * 6;
 
     const positions = new Float32Array(numVertices * 3);
+    const voxelPositions = new Float32Array(numVertices * 3);
     const normals = new Float32Array(numVertices * 3);
     const colours = new Float32Array(numVertices * 4);
     const occlusions = new Float32Array(numVertices * 4);
@@ -637,6 +639,10 @@ export function buildSpatialChunkMeshData(
                 positions[pOff + 0] = x + tpl.positions[tOff + 0];
                 positions[pOff + 1] = y + tpl.positions[tOff + 1];
                 positions[pOff + 2] = z + tpl.positions[tOff + 2];
+
+                voxelPositions[pOff + 0] = x;
+                voxelPositions[pOff + 1] = y;
+                voxelPositions[pOff + 2] = z;
 
                 normals[pOff + 0] = tpl.normal[0];
                 normals[pOff + 1] = tpl.normal[1];
@@ -682,6 +688,7 @@ export function buildSpatialChunkMeshData(
         numElements: numIndices,
         buffer: {
             position: { numComponents: 3, data: positions },
+            voxelPosition: { numComponents: 3, data: voxelPositions },
             colour: { numComponents: 4, data: colours },
             occlusion: { numComponents: 4, data: occlusions },
             texcoord: { numComponents: 2, data: texcoords },

@@ -138,23 +138,26 @@ void main() {
   }
 
   float outputAlpha = (u_focusEnabled && u_renderPass == 2) ? 0.25 : 1.0;
-  // Perceptual error heatmap ramp:
-  // Low error: rich green to lime/yellow-green (good/close match)
-  // Moderate error: lime/yellow-green to warm yellow (acceptable match)
-  // Notable error: warm yellow to orange (moderate mismatch)
-  // Severe error: orange to vivid red (severe mismatch)
+  // Realistic perceptual error heatmap ramp:
+  // Low error (0..0.24): rich green to lime-green (faithful match)
+  // Moderate error (0.24..0.48): lime-green to warm yellow (noticeable compromise)
+  // Notable error (0.48..0.74): warm yellow to orange (significant hue/tone shift)
+  // Severe error (0.74..1.00): orange to vivid red (poor/washed-out match)
   float colourError = clamp(v_colourError, 0.0, 1.0);
   vec3 chartColour;
-  if (colourError < 0.35) {
-    chartColour = mix(vec3(0.05, 0.88, 0.15), vec3(0.65, 0.92, 0.08), colourError / 0.35);
-  } else if (colourError < 0.60) {
-    chartColour = mix(vec3(0.65, 0.92, 0.08), vec3(1.0, 0.88, 0.02), (colourError - 0.35) / 0.25);
-  } else if (colourError < 0.80) {
-    chartColour = mix(vec3(1.0, 0.88, 0.02), vec3(1.0, 0.45, 0.02), (colourError - 0.60) / 0.20);
+  if (colourError < 0.24) {
+    chartColour = mix(vec3(0.05, 0.88, 0.16), vec3(0.55, 0.92, 0.08), colourError / 0.24);
+  } else if (colourError < 0.48) {
+    chartColour = mix(vec3(0.55, 0.92, 0.08), vec3(1.0, 0.88, 0.02), (colourError - 0.24) / 0.24);
+  } else if (colourError < 0.74) {
+    chartColour = mix(vec3(1.0, 0.88, 0.02), vec3(1.0, 0.42, 0.02), (colourError - 0.48) / 0.26);
   } else {
-    chartColour = mix(vec3(1.0, 0.45, 0.02), vec3(1.0, 0.03, 0.02), clamp((colourError - 0.80) / 0.20, 0.0, 1.0));
+    chartColour = mix(vec3(1.0, 0.42, 0.02), vec3(1.0, 0.04, 0.03), clamp((colourError - 0.74) / 0.26, 0.0, 1.0));
   }
   vec3 normalColour = diffuse.rgb * v_lighting * g * (u_nightVision ? 1.0 : v_blockLighting);
   vec3 litChartColour = chartColour * (0.85 + 0.15 * v_lighting);
-  gl_FragColor = vec4(u_colorChart ? litChartColour : normalColour, outputAlpha);
+
+  vec3 finalColour = u_colorChart ? litChartColour : normalColour;
+
+  gl_FragColor = vec4(finalColour, outputAlpha);
 }

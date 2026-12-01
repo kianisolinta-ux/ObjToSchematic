@@ -3,6 +3,7 @@ import Split from 'split.js';
 import { locales } from '../../loc/base';
 import { PALETTE_ALL_RELEASE } from '../../res/palettes/all';
 import { AppContext } from '../app_context';
+import { Atlas } from '../atlas';
 import {
     computeAssignControlState,
     createAutoAssignScheduler,
@@ -11,17 +12,32 @@ import {
     isMultiBlockWeightedAlgorithm,
 } from '../auto_assign_helpers';
 import { FallableBehaviour } from '../block_mesh';
-import { TMaterialFilter } from '../block_styles';
+import { filterBlockNamesByMaterialStyle, TMaterialFilter } from '../block_styles';
 import { ArcballCamera } from '../camera';
+import {
+    IColorChartBlockCandidate,
+    IColorChartBlockEntry,
+    rankColorChartCandidates,
+    TColorChartQuality,
+} from '../color_chart_helpers';
+import { RGBAUtil } from '../colour';
 import { TColourStyle } from '../colour_styles';
 import { AppConfig } from '../config';
 import { EstimatedDimensions } from '../dimension_estimator';
 import { EAppEvent, EventManager } from '../event';
 import { TExporters } from '../exporters/exporters';
-import { InteractionManager } from '../interaction';
+import { InteractionManager, TInteractionTarget } from '../interaction';
 import { LOC, Localiser, TLocalisedString } from '../localiser';
 import { MaterialMapManager } from '../material-map';
 import { MaterialType } from '../mesh';
+import {
+    isColourToneSupportedForMesh,
+    MONOCHROME_PARAM_RANGES,
+    MONOCHROME_PATTERN_SPECS,
+    renderPatternPreviewPixels,
+    TMonochromePatternId,
+    TMonochromeProjection,
+} from '../monochrome_patterns';
 import { MeshType, Renderer } from '../renderer';
 import {
     computeVisibleSidebarSections,
@@ -602,7 +618,7 @@ export class UI {
                 'colourAccuracy': new SliderComponent()
                     .setMin(1)
                     .setMax(8)
-                    .setDefaultValue(5)
+                    .setDefaultValue(7)
                     .setDecimals(1)
                     .setStep(0.1)
                     .setLabel('assign.components.colour_accuracy')
@@ -882,6 +898,10 @@ export class UI {
                     'colorChart': new ToolbarItemComponent({ id: 'colorChart', iconSVG: AppIcons.COLOUR_SWATCH })
                         .onClick(() => {
                             Renderer.Get.toggleColorChart();
+                            if (!Renderer.Get.isColorChartEnabled()) {
+                                this._hideColorChartInspector();
+                            }
+                            this._syncMonochromeToolbarState(true);
                         })
                         .isActive(() => {
                             return Renderer.Get.isColorChartEnabled();
@@ -890,8 +910,48 @@ export class UI {
                             return Renderer.Get.getModelsAvailable() >= MeshType.BlockMesh;
                         })
                         .setTooltip('toolbar.color_chart', 'right'),
+                    'grayscale': new ToolbarItemComponent({ id: 'grayscale', iconSVG: AppIcons.GRAYSCALE })
+                        .onClick(() => {
+                            Renderer.Get.toggleGrayscaleMode();
+                            this._hideColorChartInspector();
+                            this._setMonochromePanelOpen(false);
+                            this._syncMonochromeToolbarState(true);
+                        })
+                        .isActive(() => {
+                            return Renderer.Get.isGrayscaleEnabled();
+                        })
+                        .isEnabled(() => {
+                            return isColourToneSupportedForMesh(Renderer.Get.getActiveMeshType());
+                        })
+                        .setTooltip('toolbar.grayscale_mode', 'right'),
+                    'monochrome': new ToolbarItemComponent({ id: 'monochrome', iconSVG: AppIcons.MONOCHROME })
+                        .onClick(() => {
+                            const turnedOn = Renderer.Get.toggleMonochromeMode();
+                            this._hideColorChartInspector();
+                            this._syncMonochromeToolbarState(true);
+                            this._setMonochromePanelOpen(turnedOn);
+                            this._syncMonochromeToolbarState(true);
+                        })
+                        .isActive(() => {
+                            return Renderer.Get.isMonochromeEnabled();
+                        })
+                        .isEnabled(() => {
+                            return isColourToneSupportedForMesh(Renderer.Get.getActiveMeshType());
+                        })
+                        .setTooltip('toolbar.monochrome_mode', 'right'),
+                    'monochromePattern': new ToolbarItemComponent({ id: 'monochromePattern', iconSVG: AppIcons.MONOCHROME_PATTERN })
+                        .onClick(() => {
+                            this._setMonochromePanelOpen(!this._isMonochromePanelOpen);
+                        })
+                        .isActive(() => {
+                            return this._isMonochromePanelOpen && Renderer.Get.isMonochromeEnabled();
+                        })
+                        .isEnabled(() => {
+                            return Renderer.Get.isMonochromeEnabled();
+                        })
+                        .setTooltip('toolbar.monochrome_pattern_btn', 'right'),
                 },
-                componentOrder: ['mesh', 'voxelMesh', 'blockMesh', 'colorChart'],
+                componentOrder: ['mesh', 'voxelMesh', 'blockMesh', 'colorChart', 'grayscale', 'monochrome', 'monochromePattern'],
             },
             'debug': {
                 components: {
@@ -1060,6 +1120,11 @@ export class UI {
     private _previewPanelPos: { x: number, y: number } | null = null;
     private _isPreviewAvailable = false;
     private _isPreviewPanelOpen = false;
+    private _isMonochromePanelOpen = false;
+    private _monochromePanelPos: { x: number, y: number } | null = null;
+    private _lastMonoSyncKey = '';
+    private _colorChartInspectorPos: { x: number, y: number } | null = null;
+    private _lastColorChartInspectKey: { gridPos: [number, number, number]; clientPos?: { x: number; y: number } } | null = null;
     private _unscaledScrollTop = 0;
     private _isScalingSidebar = false;
     private _autoAssignEnabled = false;
@@ -1274,6 +1339,10 @@ export class UI {
         }
 
         this._syncSliceReadout();
+        this._syncMonochromeToolbarState();
+        if (this._lastColorChartInspectKey && !Renderer.Get.isColorChartEnabled()) {
+            this._hideColorChartInspector();
+        }
     }
 
     private _lastSliceKey = '';
@@ -1347,6 +1416,11 @@ export class UI {
                     }
                     toolbarHTML.add('</div><div class="toolbar-group toolbar-color-chart-group">');
                     toolbarHTML.add(toolbarGroup.components.colorChart.generateHTML());
+                    toolbarHTML.add('</div><div class="toolbar-group toolbar-color-chart-group">');
+                    toolbarHTML.add(toolbarGroup.components.grayscale.generateHTML());
+                    toolbarHTML.add('</div><div class="toolbar-group toolbar-monochrome-group" id="toolbar-monochrome-group">');
+                    toolbarHTML.add(toolbarGroup.components.monochrome.generateHTML());
+                    toolbarHTML.add(`<div class="toolbar-mono-tune-wrap hide" id="toolbar-mono-tune-wrap">${toolbarGroup.components.monochromePattern.generateHTML()}</div>`);
                     toolbarHTML.add('</div></div>');
                 } else {
                     toolbarHTML.add('<div class="toolbar-group">');
@@ -1399,8 +1473,12 @@ export class UI {
             if (typeof document !== 'undefined') {
                 document.getElementById('camera-settings-popover')?.remove();
                 document.getElementById('preview-panel-popover')?.remove();
+                document.getElementById('monochrome-pattern-popover')?.remove();
+                document.getElementById('color-chart-inspector-popover')?.remove();
                 document.body.insertAdjacentHTML('beforeend', this._getCameraSettingsHTML());
                 document.body.insertAdjacentHTML('beforeend', this._getPreviewPanelHTML());
+                document.body.insertAdjacentHTML('beforeend', this._getMonochromePopoverHTML());
+                document.body.insertAdjacentHTML('beforeend', this._getColorChartInspectorHTML());
                 this.setPreviewAvailable(this._isPreviewAvailable);
             }
         }
@@ -1708,6 +1786,8 @@ export class UI {
             sliceReadout.title = LOC('toolbar.slice_layer_tooltip');
         }
         this._syncSliceReadout(true);
+        this._refreshMonochromePopoverTranslations();
+        this._refreshColorChartInspectorTranslations();
 
         AppConsole.success(LOC('settings.changed_language'));
     }
@@ -1873,6 +1953,24 @@ export class UI {
         }
         let voxelSubblocksHTML = '';
         if (group.id === 'voxelPost') {
+            const sculptIcon = `
+                <svg class="voxel-subblock-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M12 3l8 4.5v9l-8 4.5l-8 -4.5v-9l8 -4.5" />
+                    <path d="M12 12l8 -4.5" />
+                    <path d="M12 12v9" />
+                    <path d="M12 12l-8 -4.5" />
+                </svg>`;
+            const paintIcon = `
+                <svg class="voxel-subblock-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <path d="M3 21v-4a4 4 0 1 1 4 4h-4" />
+                    <path d="M21 3a16 16 0 0 0 -12.8 10.2" />
+                    <path d="M21 3a16 16 0 0 1 -10.2 12.8" />
+                    <path d="M10.6 9a9 9 0 0 1 4.4 4.4" />
+                </svg>`;
+            const chevronIcon = `
+                <svg class="voxel-subblock-chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                    <polyline points="6 9 12 15 18 9" />
+                </svg>`;
             voxelSubblocksHTML = `
                 <div class="voxel-subblocks-container">
                     <div class="voxel-subblock" id="voxel-subblock-sculpting">
@@ -1883,8 +1981,9 @@ export class UI {
                             aria-expanded="false"
                             aria-controls="voxel-subblock-sculpting-body"
                         >
-                            <span class="voxel-subblock-chevron" aria-hidden="true">▸</span>
+                            ${sculptIcon}
                             <span class="voxel-subblock-title">${LOC('voxel_post.sculpting.title')}</span>
+                            ${chevronIcon}
                         </button>
                         <div class="voxel-subblock-body hide" id="voxel-subblock-sculpting-body">
                             <div class="paint-empty-note" id="voxel-sculpting-empty">${LOC('voxel_post.sculpting.empty_placeholder')}</div>
@@ -1898,8 +1997,9 @@ export class UI {
                             aria-expanded="false"
                             aria-controls="voxel-subblock-painting-body"
                         >
-                            <span class="voxel-subblock-chevron" aria-hidden="true">▸</span>
+                            ${paintIcon}
                             <span class="voxel-subblock-title">${LOC('voxel_post.painting.title')}</span>
+                            ${chevronIcon}
                         </button>
                         <div class="voxel-subblock-body hide" id="voxel-subblock-painting-body">
                             ${PaintingPanel.Get.generateHTML()}
@@ -1914,9 +2014,9 @@ export class UI {
             </div>
             <div class="component-group" id="subcomponents_${group.id}">
                 ${this._getComponentsHTML(group)}
-                ${voxelSubblocksHTML}
             </div>
             ${execHTML}
+            ${voxelSubblocksHTML}
         `;
     }
 
@@ -2065,6 +2165,8 @@ export class UI {
 
         this._registerCameraSettingsEvents();
         this._registerPreviewPanelEvents();
+        this._registerMonochromePopoverEvents();
+        this._registerColorChartInspectorEvents();
 
         if (typeof window !== 'undefined') {
             window.addEventListener('keydown', (e: KeyboardEvent) => {
@@ -2787,5 +2889,647 @@ export class UI {
             () => AppConfig.Get.CAMERA_SENSITIVITY_ZOOM,
             (v) => { AppConfig.Get.CAMERA_SENSITIVITY_ZOOM = v; },
         );
+    }
+
+    private _getMonochromePatternLabel(id: TMonochromePatternId): string {
+        switch (id) {
+            case 'circles': return LOC('toolbar.monochrome_pattern_circles');
+            case 'dots': return LOC('toolbar.monochrome_pattern_dots');
+            case 'stripes': return LOC('toolbar.monochrome_pattern_stripes');
+            case 'hstripes': return LOC('toolbar.monochrome_pattern_hstripes');
+            case 'vstripes': return LOC('toolbar.monochrome_pattern_vstripes');
+            case 'crosshatch': return LOC('toolbar.monochrome_pattern_crosshatch');
+            case 'waves': return LOC('toolbar.monochrome_pattern_waves');
+            case 'diamonds': return LOC('toolbar.monochrome_pattern_diamonds');
+            case 'squares': return LOC('toolbar.monochrome_pattern_squares');
+            case 'hexagons': return LOC('toolbar.monochrome_pattern_hexagons');
+            case 'checker': return LOC('toolbar.monochrome_pattern_checker');
+            case 'bricks': return LOC('toolbar.monochrome_pattern_bricks');
+            case 'chevron': return LOC('toolbar.monochrome_pattern_chevron');
+            case 'rings': return LOC('toolbar.monochrome_pattern_rings');
+            case 'plus': return LOC('toolbar.monochrome_pattern_plus');
+            case 'noise': return LOC('toolbar.monochrome_pattern_noise');
+        }
+    }
+
+    private _getMonochromePopoverHTML(): string {
+        const activePattern = Renderer.Get.getMonochromePattern();
+        const activeScale = Renderer.Get.getMonochromeScale();
+        const activeAngle = Renderer.Get.getMonochromeRotation();
+        const activeContrast = Renderer.Get.getMonochromeContrast();
+        const activeBrightness = Renderer.Get.getMonochromeBrightness();
+        const activeProj = Renderer.Get.getMonochromeProjection();
+        const patternCardsHTML = MONOCHROME_PATTERN_SPECS.map((spec) => `
+            <button type="button" class="mono-pattern-card ${spec.id === activePattern ? 'active' : ''}" data-mono-pattern="${spec.id}">
+                <canvas class="mono-pattern-preview" data-mono-preview="${spec.id}" width="64" height="22"></canvas>
+                <span class="mono-pattern-label">${this._getMonochromePatternLabel(spec.id)}</span>
+            </button>
+        `).join('');
+
+        const projButtons: Array<{ id: TMonochromeProjection; key: 'monochrome_proj_auto' | 'monochrome_proj_xy' | 'monochrome_proj_xz' | 'monochrome_proj_zy' }> = [
+            { id: 'auto', key: 'monochrome_proj_auto' },
+            { id: 'xy', key: 'monochrome_proj_xy' },
+            { id: 'xz', key: 'monochrome_proj_xz' },
+            { id: 'zy', key: 'monochrome_proj_zy' },
+        ];
+        const projButtonsHTML = projButtons.map((item) => `
+            <button type="button" class="mono-proj-btn ${item.id === activeProj ? 'active' : ''}" data-mono-proj="${item.id}" id="mono-proj-${item.id}">${LOC(`toolbar.${item.key}`)}</button>
+        `).join('');
+
+        const brightnessPrefix = activeBrightness > 0.001 ? '+' : '';
+
+        return `
+            <div id="monochrome-pattern-popover" class="camera-settings-popover monochrome-pattern-popover hide">
+                <div class="camera-settings-header" id="monochrome-popover-header">
+                    <span class="camera-settings-title" id="monochrome-popover-title">${LOC('toolbar.monochrome_panel_title')}</span>
+                    <button type="button" class="camera-settings-close-btn" id="monochrome-popover-close" title="Close">×</button>
+                </div>
+                <div class="camera-settings-body monochrome-popover-body">
+                    <div class="mono-voxel-note hide" id="monochrome-voxel-note">${LOC('toolbar.monochrome_voxel_note')}</div>
+                    <div class="mono-pattern-grid" id="mono-pattern-grid">
+                        ${patternCardsHTML}
+                    </div>
+                    <div class="mono-controls-grid">
+                        <div class="mono-scale-row">
+                            <div class="mono-control-head">
+                                <label for="mono-pattern-scale-range" id="mono-pattern-scale-label">${LOC('toolbar.monochrome_pattern_scale')}</label>
+                                <span class="mono-scale-val" id="mono-pattern-scale-val">${activeScale.toFixed(2)}×</span>
+                            </div>
+                            <div class="mono-scale-input-wrap">
+                                <input type="range" id="mono-pattern-scale-range" min="${MONOCHROME_PARAM_RANGES.scale.min}" max="${MONOCHROME_PARAM_RANGES.scale.max}" step="${MONOCHROME_PARAM_RANGES.scale.step}" value="${activeScale.toFixed(2)}" />
+                            </div>
+                        </div>
+                        <div class="mono-scale-row">
+                            <div class="mono-control-head">
+                                <label for="mono-pattern-angle-range" id="mono-pattern-angle-label">${LOC('toolbar.monochrome_pattern_angle')}</label>
+                                <span class="mono-scale-val" id="mono-pattern-angle-val">${Math.round(activeAngle)}°</span>
+                            </div>
+                            <div class="mono-scale-input-wrap">
+                                <input type="range" id="mono-pattern-angle-range" min="${MONOCHROME_PARAM_RANGES.rotationDeg.min}" max="${MONOCHROME_PARAM_RANGES.rotationDeg.max}" step="${MONOCHROME_PARAM_RANGES.rotationDeg.step}" value="${Math.round(activeAngle)}" />
+                            </div>
+                        </div>
+                        <div class="mono-scale-row">
+                            <div class="mono-control-head">
+                                <label for="mono-contrast-range" id="mono-contrast-label">${LOC('toolbar.monochrome_contrast')}</label>
+                                <span class="mono-scale-val" id="mono-contrast-val">${activeContrast.toFixed(2)}×</span>
+                            </div>
+                            <div class="mono-scale-input-wrap">
+                                <input type="range" id="mono-contrast-range" min="${MONOCHROME_PARAM_RANGES.contrast.min}" max="${MONOCHROME_PARAM_RANGES.contrast.max}" step="${MONOCHROME_PARAM_RANGES.contrast.step}" value="${activeContrast.toFixed(2)}" />
+                            </div>
+                        </div>
+                        <div class="mono-scale-row">
+                            <div class="mono-control-head">
+                                <label for="mono-brightness-range" id="mono-brightness-label">${LOC('toolbar.monochrome_brightness')}</label>
+                                <span class="mono-scale-val" id="mono-brightness-val">${brightnessPrefix}${activeBrightness.toFixed(2)}</span>
+                            </div>
+                            <div class="mono-scale-input-wrap">
+                                <input type="range" id="mono-brightness-range" min="${MONOCHROME_PARAM_RANGES.brightness.min}" max="${MONOCHROME_PARAM_RANGES.brightness.max}" step="${MONOCHROME_PARAM_RANGES.brightness.step}" value="${activeBrightness.toFixed(2)}" />
+                            </div>
+                        </div>
+                    </div>
+                    <div class="mono-proj-row">
+                        <span class="mono-proj-label" id="mono-projection-label">${LOC('toolbar.monochrome_projection')}</span>
+                        <div class="mono-proj-group" id="mono-projection-group">
+                            ${projButtonsHTML}
+                        </div>
+                        <button type="button" class="mono-reset-btn" id="mono-reset-btn">${LOC('toolbar.monochrome_reset')}</button>
+                    </div>
+                </div>
+            </div>
+        `;
+    }
+
+    private _renderMonochromePatternPreviews(): void {
+        if (typeof document === 'undefined') {
+            return;
+        }
+        document.querySelectorAll<HTMLCanvasElement>('canvas[data-mono-preview]').forEach((canvas) => {
+            const patternId = canvas.dataset.monoPreview as TMonochromePatternId | undefined;
+            if (!patternId) return;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) return;
+            const rgba = renderPatternPreviewPixels(patternId, canvas.width, canvas.height);
+            const imgData = new ImageData(new Uint8ClampedArray(rgba), canvas.width, canvas.height);
+            ctx.putImageData(imgData, 0, 0);
+        });
+    }
+
+    private _setMonochromePanelOpen(isOpen: boolean): void {
+        const monoActive = Renderer.Get.isMonochromeEnabled();
+        this._isMonochromePanelOpen = isOpen && monoActive;
+
+        const tuneWrap = document.getElementById('toolbar-mono-tune-wrap');
+        if (tuneWrap) {
+            tuneWrap.classList.toggle('hide', !monoActive);
+        }
+
+        const panel = document.getElementById('monochrome-pattern-popover');
+        if (panel) {
+            panel.classList.toggle('hide', !this._isMonochromePanelOpen);
+            if (this._isMonochromePanelOpen) {
+                if (this._monochromePanelPos) {
+                    panel.style.left = `${this._monochromePanelPos.x}px`;
+                    panel.style.top = `${this._monochromePanelPos.y}px`;
+                    panel.style.right = 'auto';
+                } else {
+                    this._positionMonochromePopoverDefault(panel);
+                }
+            }
+        }
+    }
+
+    private _positionMonochromePopoverDefault(panel: HTMLElement): void {
+        if (typeof window === 'undefined') return;
+        const groupEl = document.getElementById('toolbar-monochrome-group');
+        const panelWidth = panel.offsetWidth || 388;
+        const panelHeight = panel.offsetHeight || 360;
+
+        let left = 440;
+        let top = 120;
+        if (groupEl) {
+            const rect = groupEl.getBoundingClientRect();
+            left = Math.round(rect.right + 12);
+            top = Math.round(rect.top - 48);
+        }
+
+        const clampedX = Math.max(10, Math.min(window.innerWidth - panelWidth - 10, left));
+        const clampedY = Math.max(10, Math.min(window.innerHeight - panelHeight - 10, top));
+
+        panel.style.left = `${clampedX}px`;
+        panel.style.top = `${clampedY}px`;
+        panel.style.right = 'auto';
+        panel.style.bottom = 'auto';
+    }
+
+    private _syncMonochromeToolbarState(force = false): void {
+        if (typeof document === 'undefined') return;
+        const activeMesh = Renderer.Get.getActiveMeshType();
+        const monoActive = Renderer.Get.isMonochromeEnabled();
+        const proj = Renderer.Get.getMonochromeProjection();
+        const nextKey = `${activeMesh}:${monoActive}:${this._isMonochromePanelOpen}:${Renderer.Get.getMonochromePattern()}:${proj}`;
+        if (!force && nextKey === this._lastMonoSyncKey) {
+            return;
+        }
+        this._lastMonoSyncKey = nextKey;
+
+        const tuneWrap = document.getElementById('toolbar-mono-tune-wrap');
+        if (tuneWrap) {
+            tuneWrap.classList.toggle('hide', !monoActive);
+        }
+
+        if (!monoActive && this._isMonochromePanelOpen) {
+            this._setMonochromePanelOpen(false);
+        }
+
+        const voxelNote = document.getElementById('monochrome-voxel-note');
+        if (voxelNote) {
+            voxelNote.classList.toggle('hide', activeMesh !== MeshType.VoxelMesh);
+        }
+
+        const activePattern = Renderer.Get.getMonochromePattern();
+        document.querySelectorAll<HTMLButtonElement>('[data-mono-pattern]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.monoPattern === activePattern);
+        });
+
+        document.querySelectorAll<HTMLButtonElement>('[data-mono-proj]').forEach((btn) => {
+            btn.classList.toggle('active', btn.dataset.monoProj === proj);
+        });
+
+        this._syncMonochromeSliderDisplays();
+    }
+
+    private _syncMonochromeSliderDisplays(): void {
+        if (typeof document === 'undefined') return;
+        const scale = Renderer.Get.getMonochromeScale();
+        const scaleRange = document.getElementById('mono-pattern-scale-range') as HTMLInputElement | null;
+        const scaleVal = document.getElementById('mono-pattern-scale-val');
+        if (scaleRange) scaleRange.value = scale.toFixed(2);
+        if (scaleVal) scaleVal.textContent = `${scale.toFixed(2)}×`;
+
+        const angle = Renderer.Get.getMonochromeRotation();
+        const angleRange = document.getElementById('mono-pattern-angle-range') as HTMLInputElement | null;
+        const angleVal = document.getElementById('mono-pattern-angle-val');
+        if (angleRange) angleRange.value = String(Math.round(angle));
+        if (angleVal) angleVal.textContent = `${Math.round(angle)}°`;
+
+        const contrast = Renderer.Get.getMonochromeContrast();
+        const contrastRange = document.getElementById('mono-contrast-range') as HTMLInputElement | null;
+        const contrastVal = document.getElementById('mono-contrast-val');
+        if (contrastRange) contrastRange.value = contrast.toFixed(2);
+        if (contrastVal) contrastVal.textContent = `${contrast.toFixed(2)}×`;
+
+        const brightness = Renderer.Get.getMonochromeBrightness();
+        const brightnessRange = document.getElementById('mono-brightness-range') as HTMLInputElement | null;
+        const brightnessVal = document.getElementById('mono-brightness-val');
+        if (brightnessRange) brightnessRange.value = brightness.toFixed(2);
+        if (brightnessVal) brightnessVal.textContent = `${brightness > 0.001 ? '+' : ''}${brightness.toFixed(2)}`;
+    }
+
+    private _refreshMonochromePopoverTranslations(): void {
+        if (typeof document === 'undefined') return;
+        const setText = (id: string, text: string) => {
+            const el = document.getElementById(id);
+            if (el) el.textContent = text;
+        };
+        setText('monochrome-popover-title', LOC('toolbar.monochrome_panel_title'));
+        setText('mono-pattern-scale-label', LOC('toolbar.monochrome_pattern_scale'));
+        setText('mono-pattern-angle-label', LOC('toolbar.monochrome_pattern_angle'));
+        setText('mono-contrast-label', LOC('toolbar.monochrome_contrast'));
+        setText('mono-brightness-label', LOC('toolbar.monochrome_brightness'));
+        setText('mono-projection-label', LOC('toolbar.monochrome_projection'));
+        setText('mono-proj-auto', LOC('toolbar.monochrome_proj_auto'));
+        setText('mono-proj-xy', LOC('toolbar.monochrome_proj_xy'));
+        setText('mono-proj-xz', LOC('toolbar.monochrome_proj_xz'));
+        setText('mono-proj-zy', LOC('toolbar.monochrome_proj_zy'));
+        setText('mono-reset-btn', LOC('toolbar.monochrome_reset'));
+        setText('monochrome-voxel-note', LOC('toolbar.monochrome_voxel_note'));
+        document.querySelectorAll<HTMLButtonElement>('[data-mono-pattern]').forEach((btn) => {
+            const id = btn.dataset.monoPattern as TMonochromePatternId | undefined;
+            const labelEl = btn.querySelector('.mono-pattern-label');
+            if (id && labelEl) {
+                labelEl.textContent = this._getMonochromePatternLabel(id);
+            }
+        });
+    }
+
+    private _registerMonochromePopoverEvents(): void {
+        if (typeof document === 'undefined') return;
+        this._renderMonochromePatternPreviews();
+
+        const panel = document.getElementById('monochrome-pattern-popover');
+        const header = document.getElementById('monochrome-popover-header');
+        const closeBtn = document.getElementById('monochrome-popover-close');
+
+        closeBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this._setMonochromePanelOpen(false);
+            this._syncMonochromeToolbarState(true);
+        });
+
+        document.querySelectorAll<HTMLButtonElement>('[data-mono-pattern]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const patternId = btn.dataset.monoPattern as TMonochromePatternId | undefined;
+                if (!patternId) return;
+                Renderer.Get.setMonochromePattern(patternId);
+                this._syncMonochromeToolbarState(true);
+            });
+        });
+
+        document.querySelectorAll<HTMLButtonElement>('[data-mono-proj]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const proj = btn.dataset.monoProj as TMonochromeProjection | undefined;
+                if (!proj) return;
+                Renderer.Get.setMonochromeProjection(proj);
+                this._syncMonochromeToolbarState(true);
+            });
+        });
+
+        document.getElementById('mono-reset-btn')?.addEventListener('click', () => {
+            Renderer.Get.resetMonochromeSettings();
+            this._syncMonochromeToolbarState(true);
+        });
+
+        const scaleRange = document.getElementById('mono-pattern-scale-range') as HTMLInputElement | null;
+        scaleRange?.addEventListener('input', () => {
+            const v = parseFloat(scaleRange.value);
+            if (!isNaN(v)) {
+                Renderer.Get.setMonochromeScale(v);
+                this._syncMonochromeSliderDisplays();
+            }
+        });
+
+        const angleRange = document.getElementById('mono-pattern-angle-range') as HTMLInputElement | null;
+        angleRange?.addEventListener('input', () => {
+            const v = parseFloat(angleRange.value);
+            if (!isNaN(v)) {
+                Renderer.Get.setMonochromeRotation(v);
+                this._syncMonochromeSliderDisplays();
+            }
+        });
+
+        const contrastRange = document.getElementById('mono-contrast-range') as HTMLInputElement | null;
+        contrastRange?.addEventListener('input', () => {
+            const v = parseFloat(contrastRange.value);
+            if (!isNaN(v)) {
+                Renderer.Get.setMonochromeContrast(v);
+                this._syncMonochromeSliderDisplays();
+            }
+        });
+
+        const brightnessRange = document.getElementById('mono-brightness-range') as HTMLInputElement | null;
+        brightnessRange?.addEventListener('input', () => {
+            const v = parseFloat(brightnessRange.value);
+            if (!isNaN(v)) {
+                Renderer.Get.setMonochromeBrightness(v);
+                this._syncMonochromeSliderDisplays();
+            }
+        });
+
+        if (panel && header) {
+            header.addEventListener('mousedown', (e: MouseEvent) => {
+                if ((e.target as HTMLElement).closest('.camera-settings-close-btn')) return;
+                if (e.button !== 0) return;
+                e.preventDefault();
+
+                const rect = panel.getBoundingClientRect();
+                const offsetX = e.clientX - rect.left;
+                const offsetY = e.clientY - rect.top;
+
+                header.classList.add('grabbing');
+                document.body.style.userSelect = 'none';
+
+                const onMouseMove = (moveEvent: MouseEvent) => {
+                    const panelWidth = panel.offsetWidth || 244;
+                    const panelHeight = panel.offsetHeight || 280;
+                    const rawX = moveEvent.clientX - offsetX;
+                    const rawY = moveEvent.clientY - offsetY;
+
+                    const clampedX = Math.max(10, Math.min(window.innerWidth - panelWidth - 10, rawX));
+                    const clampedY = Math.max(10, Math.min(window.innerHeight - panelHeight - 10, rawY));
+
+                    panel.style.left = `${clampedX}px`;
+                    panel.style.top = `${clampedY}px`;
+                    panel.style.right = 'auto';
+                    this._monochromePanelPos = { x: clampedX, y: clampedY };
+                };
+
+                const onMouseUp = () => {
+                    header.classList.remove('grabbing');
+                    document.body.style.userSelect = '';
+                    window.removeEventListener('mousemove', onMouseMove);
+                    window.removeEventListener('mouseup', onMouseUp);
+                };
+
+                window.addEventListener('mousemove', onMouseMove);
+                window.addEventListener('mouseup', onMouseUp);
+            });
+        }
+    }
+
+    private _getColorChartInspectorHTML(): string {
+        return `
+            <div id="color-chart-inspector-popover" class="camera-settings-popover color-chart-inspector-popover hide">
+                <div class="camera-settings-header" id="color-chart-inspector-header">
+                    <span class="camera-settings-title" id="color-chart-inspector-title">${LOC('toolbar.color_chart_inspector_title')}</span>
+                    <button type="button" class="camera-settings-close-btn" id="color-chart-inspector-close" title="Close">×</button>
+                </div>
+                <div class="camera-settings-body color-chart-inspector-body" id="color-chart-inspector-body"></div>
+            </div>
+        `;
+    }
+
+    private _hideColorChartInspector(): void {
+        this._lastColorChartInspectKey = null;
+        if (typeof document === 'undefined') return;
+        const panel = document.getElementById('color-chart-inspector-popover');
+        panel?.classList.add('hide');
+    }
+
+    private _formatBlockDisplayName(name: string): string {
+        return name.replace(/^minecraft:/, '');
+    }
+
+    private _formatRgbText(rgba: { r: number; g: number; b: number; a: number }): string {
+        const c = RGBAUtil.toRGBA255(rgba);
+        return `${Math.round(c.r)}, ${Math.round(c.g)}, ${Math.round(c.b)}`;
+    }
+
+    private _getQualityLabel(quality: TColorChartQuality): string {
+        switch (quality) {
+            case 'excellent': return LOC('toolbar.color_chart_quality_excellent');
+            case 'good': return LOC('toolbar.color_chart_quality_good');
+            case 'fair': return LOC('toolbar.color_chart_quality_fair');
+            case 'poor': return LOC('toolbar.color_chart_quality_poor');
+        }
+    }
+
+    private _showColorChartInspectorForBlock(
+        target: Extract<TInteractionTarget, { type: 'block' }> | null,
+        clientPos?: { x: number; y: number },
+    ): void {
+        if (typeof document === 'undefined') return;
+        if (!target || !Renderer.Get.isColorChartEnabled()) {
+            this._hideColorChartInspector();
+            return;
+        }
+
+        const [gx, gy, gz] = target.gridPos;
+        const inspect = Renderer.Get.getBlockInspectData(gx, gy, gz);
+        if (!inspect) {
+            this._hideColorChartInspector();
+            return;
+        }
+
+        const atlas = Atlas.getVanillaAtlas();
+        const atlasBlocks = atlas?.getBlocks();
+        const paletteEntries: IColorChartBlockEntry[] = [];
+        if (atlasBlocks) {
+            const materialFilter = this._ui.assign.components.materialFilter.getValue();
+            const activePalette = filterBlockNamesByMaterialStyle(
+                this.getActivePaletteBlocks(),
+                materialFilter,
+            );
+            for (let i = 0; i < activePalette.length; ++i) {
+                const block = atlasBlocks.get(activePalette[i]);
+                if (block) {
+                    paletteEntries.push({
+                        name: block.name,
+                        colour: block.colour,
+                        faces: block.faces,
+                    });
+                }
+            }
+            if (paletteEntries.length === 0) {
+                atlasBlocks.forEach((block) => {
+                    paletteEntries.push({
+                        name: block.name,
+                        colour: block.colour,
+                        faces: block.faces,
+                    });
+                });
+            }
+        }
+
+        const useContextual = this._ui.assign.components.contextualAveraging.getValue();
+        const faceVisibility = useContextual ? inspect.faceVisibility : 0;
+        const currentInfo = atlasBlocks?.get(inspect.blockName);
+        const currentColour = currentInfo?.colour ?? { r: 0.5, g: 0.5, b: 0.5, a: 1 };
+        const ranking = rankColorChartCandidates(
+            inspect.sourceColour,
+            inspect.blockName,
+            currentColour,
+            paletteEntries,
+            5,
+            faceVisibility,
+            currentInfo?.faces,
+        );
+
+        const comp = ranking.current.comparison;
+        const signed = (v: number) => (v > 0 ? `+${v}` : `${v}`);
+        const renderCandidateRows = (items: IColorChartBlockCandidate[], emptyLocKey: string) => {
+            if (items.length === 0) {
+                return `<div class="cc-empty-note">${emptyLocKey}</div>`;
+            }
+            return items.map((item) => `
+                <div class="cc-candidate-row">
+                    <span class="cc-mini-swatch" style="background-color: ${item.comparison.candidateHex};"></span>
+                    <span class="cc-candidate-name" title="${item.name}">${this._formatBlockDisplayName(item.name)}</span>
+                    <span class="cc-candidate-metrics">${item.comparison.errorPct}% · ΔE ${item.comparison.deltaE00.toFixed(1)}</span>
+                </div>
+            `).join('');
+        };
+
+        const body = document.getElementById('color-chart-inspector-body');
+        if (!body) return;
+
+        this._lastColorChartInspectKey = { gridPos: [gx, gy, gz], clientPos };
+
+        body.innerHTML = `
+            <div class="cc-top-meta">
+                <div class="cc-block-title-wrap">
+                    <span class="cc-block-name" title="${inspect.blockName}">${this._formatBlockDisplayName(inspect.blockName)}</span>
+                    <span class="cc-block-coords">(${gx}, ${gy}, ${gz})</span>
+                </div>
+                <span class="cc-quality-badge cc-quality-${comp.quality}">${this._getQualityLabel(comp.quality)}</span>
+            </div>
+
+            <div class="cc-colour-compare-grid">
+                <div class="cc-colour-card">
+                    <div class="cc-colour-card-label">${LOC('toolbar.color_chart_current_colour')}</div>
+                    <div class="cc-swatch-row">
+                        <span class="cc-swatch" style="background-color: ${comp.candidateHex};"></span>
+                        <div class="cc-colour-values">
+                            <span class="cc-hex">${comp.candidateHex.toUpperCase()}</span>
+                            <span class="cc-rgb">RGB(${this._formatRgbText(currentColour)})</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="cc-colour-card">
+                    <div class="cc-colour-card-label">${LOC('toolbar.color_chart_source_colour')}</div>
+                    <div class="cc-swatch-row">
+                        <span class="cc-swatch" style="background-color: ${comp.sourceHex};"></span>
+                        <div class="cc-colour-values">
+                            <span class="cc-hex">${comp.sourceHex.toUpperCase()}</span>
+                            <span class="cc-rgb">RGB(${this._formatRgbText(inspect.sourceColour)})</span>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="cc-diff-card">
+                <div class="cc-section-label">${LOC('toolbar.color_chart_difference')}</div>
+                <div class="cc-diff-metrics">
+                    <span class="cc-diff-pill"><strong>${comp.errorPct}%</strong> err</span>
+                    <span class="cc-diff-pill">ΔE₀₀ <strong>${comp.deltaE00.toFixed(1)}</strong></span>
+                    <span class="cc-diff-pill">ΔRGB (${signed(comp.deltaR)}, ${signed(comp.deltaG)}, ${signed(comp.deltaB)})</span>
+                    <span class="cc-diff-pill">|Δ| <strong>${comp.rgbDistance}</strong></span>
+                </div>
+            </div>
+
+            <div class="cc-candidates-section">
+                <div class="cc-section-label">${LOC('toolbar.color_chart_better_blocks')}</div>
+                <div class="cc-candidates-list">
+                    ${renderCandidateRows(ranking.better, LOC('toolbar.color_chart_none_better'))}
+                </div>
+            </div>
+
+            <div class="cc-candidates-section">
+                <div class="cc-section-label">${LOC('toolbar.color_chart_worse_blocks')}</div>
+                <div class="cc-candidates-list">
+                    ${renderCandidateRows(ranking.worse, LOC('toolbar.color_chart_none_worse'))}
+                </div>
+            </div>
+        `;
+
+        const panel = document.getElementById('color-chart-inspector-popover');
+        if (!panel) return;
+        panel.classList.remove('hide');
+
+        const panelWidth = panel.offsetWidth || 356;
+        const panelHeight = panel.offsetHeight || 390;
+        let left = this._colorChartInspectorPos?.x ?? (clientPos ? clientPos.x + 18 : 420);
+        let top = this._colorChartInspectorPos?.y ?? (clientPos ? clientPos.y - 48 : 110);
+        left = Math.max(12, Math.min(window.innerWidth - panelWidth - 12, Math.round(left)));
+        top = Math.max(12, Math.min(window.innerHeight - panelHeight - 12, Math.round(top)));
+        panel.style.left = `${left}px`;
+        panel.style.top = `${top}px`;
+        panel.style.right = 'auto';
+        panel.style.bottom = 'auto';
+    }
+
+    private _refreshColorChartInspectorTranslations(): void {
+        if (typeof document === 'undefined') return;
+        const titleEl = document.getElementById('color-chart-inspector-title');
+        if (titleEl) {
+            titleEl.textContent = LOC('toolbar.color_chart_inspector_title');
+        }
+        if (this._lastColorChartInspectKey && Renderer.Get.isColorChartEnabled()) {
+            this._showColorChartInspectorForBlock({
+                type: 'block',
+                gridPos: this._lastColorChartInspectKey.gridPos,
+                center: new Vector3(0, 0, 0),
+            }, this._lastColorChartInspectKey.clientPos);
+        }
+    }
+
+    private _registerColorChartInspectorEvents(): void {
+        if (typeof document === 'undefined') return;
+
+        InteractionManager.Get.setColorChartBlockClickHandler((target, clientPos) => {
+            this._showColorChartInspectorForBlock(target, clientPos);
+        });
+
+        const panel = document.getElementById('color-chart-inspector-popover');
+        const header = document.getElementById('color-chart-inspector-header');
+        const closeBtn = document.getElementById('color-chart-inspector-close');
+
+        closeBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this._hideColorChartInspector();
+            if (!InteractionManager.Get.isEnabled()) {
+                InteractionManager.Get.selectedTarget = null;
+                Renderer.Get.forceRedraw();
+            }
+        });
+
+        if (panel && header) {
+            header.addEventListener('mousedown', (e: MouseEvent) => {
+                if ((e.target as HTMLElement).closest('.camera-settings-close-btn')) return;
+                if (e.button !== 0) return;
+                e.preventDefault();
+
+                const rect = panel.getBoundingClientRect();
+                const offsetX = e.clientX - rect.left;
+                const offsetY = e.clientY - rect.top;
+
+                header.classList.add('grabbing');
+                document.body.style.userSelect = 'none';
+
+                const onMouseMove = (moveEvent: MouseEvent) => {
+                    const panelWidth = panel.offsetWidth || 356;
+                    const panelHeight = panel.offsetHeight || 390;
+                    const rawX = moveEvent.clientX - offsetX;
+                    const rawY = moveEvent.clientY - offsetY;
+
+                    const clampedX = Math.max(10, Math.min(window.innerWidth - panelWidth - 10, rawX));
+                    const clampedY = Math.max(10, Math.min(window.innerHeight - panelHeight - 10, rawY));
+
+                    panel.style.left = `${clampedX}px`;
+                    panel.style.top = `${clampedY}px`;
+                    panel.style.right = 'auto';
+                    this._colorChartInspectorPos = { x: clampedX, y: clampedY };
+                };
+
+                const onMouseUp = () => {
+                    header.classList.remove('grabbing');
+                    document.body.style.userSelect = '';
+                    window.removeEventListener('mousemove', onMouseMove);
+                    window.removeEventListener('mouseup', onMouseUp);
+                };
+
+                window.addEventListener('mousemove', onMouseMove);
+                window.addEventListener('mouseup', onMouseUp);
+            });
+        }
     }
 }

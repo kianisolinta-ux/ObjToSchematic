@@ -298,4 +298,39 @@ export namespace AppIcons {
             <path d="M17 11.5a1.5 1.5 0 0 1 3 0v4.5a6 6 0 0 1 -6 6h-2h.208a6 6 0 0 1 -5.012 -2.7l-.196 -.3c-.312 -.479 -1.407 -2.388 -3.286 -5.728a1.5 1.5 0 0 1 .536 -2.022a1.867 1.867 0 0 1 2.28 .28l1.47 1.47" />
         </svg>
     `;
+
+    export const GRAYSCALE = `
+        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-contrast-2" width="44" height="44" viewBox="0 0 24 24" stroke-width="1.5" stroke="#2c3e50" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
+            <circle cx="12" cy="12" r="9" />
+            <path d="M12 3v18" />
+            <path d="M12 14l7 -7" />
+            <path d="M12 19l8.5 -8.5" />
+            <path d="M12 9l4.5 -4.5" />
+        </svg>
+    `;
+
+    export const MONOCHROME = `
+        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-monochrome-checker" width="44" height="44" viewBox="0 0 24 24" stroke-width="1.5" stroke="#2c3e50" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
+            <rect x="4" y="4" width="16" height="16" rx="2" />
+            <path d="M4 6a2 2 0 0 1 2 -2h6v8h-8z" fill="currentColor" stroke="none" />
+            <path d="M12 12h8v6a2 2 0 0 1 -2 2h-6z" fill="currentColor" stroke="none" />
+        </svg>
+    `;
+
+    export const MONOCHROME_PATTERN = `
+        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-adjustments-horizontal" width="44" height="44" viewBox="0 0 24 24" stroke-width="1.5" stroke="#2c3e50" fill="none" stroke-linecap="round" stroke-linejoin="round">
+            <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
+            <circle cx="14" cy="6" r="2" />
+            <line x1="4" y1="6" x2="12" y2="6" />
+            <line x1="16" y1="6" x2="20" y2="6" />
+            <circle cx="8" cy="12" r="2" />
+            <line x1="4" y1="12" x2="6" y2="12" />
+            <line x1="10" y1="12" x2="20" y2="12" />
+            <circle cx="17" cy="18" r="2" />
+            <line x1="4" y1="18" x2="15" y2="18" />
+            <line x1="19" y1="18" x2="20" y2="18" />
+        </svg>
+    `;
 }

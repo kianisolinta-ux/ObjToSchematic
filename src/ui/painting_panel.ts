@@ -241,124 +241,134 @@ export class PaintingPanel {
         const overlayMode = overlay?.mode ?? 'stretch';
 
         root.innerHTML = `
-            <div class="paint-section">
-                <div class="paint-section-title">${LOC('voxel_post.painting.section_palette_tools')}</div>
-
-                <div class="paint-color-bar">
-                    <input type="color" id="paint-color-picker" class="paint-color-input" value="${this._activeColourHex}" title="${LOC('voxel_post.painting.palette_colour')}" />
-                    <input type="text" id="paint-color-hex" class="struct-prop paint-hex-input" value="${this._activeColourHex}" maxlength="7" />
-                    <div class="paint-tool-undo-row">
-                        <button type="button" class="paint-action-btn" id="paint-voxel-undo-btn">${LOC('voxel_post.painting.undo_paint')}</button>
-                        <button type="button" class="paint-action-btn" id="paint-voxel-redo-btn">${LOC('voxel_post.painting.redo_paint')}</button>
+            <div class="paint-zone paint-zone-first">
+                <div class="paint-zone-header">
+                    <span class="paint-zone-title">${LOC('voxel_post.painting.section_palette_tools')}</span>
+                    <div class="paint-inline-actions">
+                        <button type="button" class="paint-subtle-btn" id="paint-voxel-undo-btn">${LOC('voxel_post.painting.undo_paint')}</button>
+                        <button type="button" class="paint-subtle-btn" id="paint-voxel-redo-btn">${LOC('voxel_post.painting.redo_paint')}</button>
                     </div>
+                </div>
+
+                <div class="paint-color-row">
+                    <label class="paint-color-swatch-well" title="${LOC('voxel_post.painting.palette_colour')}">
+                        <input type="color" id="paint-color-picker" class="paint-color-input" value="${this._activeColourHex}" />
+                    </label>
+                    <input type="text" id="paint-color-hex" class="struct-prop paint-hex-input" value="${this._activeColourHex}" maxlength="7" aria-label="Hex colour" />
                 </div>
 
                 <div class="paint-swatch-grid" id="paint-swatch-grid">
                     ${swatchHTML}
                 </div>
 
-                <div class="paint-tool-toggle-row">
-                    <button type="button" class="paint-tool-btn ${this._voxelTool === 'none' ? 'active' : ''}" data-voxel-tool="none">${LOC('voxel_post.painting.tool_orbit')}</button>
-                    <button type="button" class="paint-tool-btn ${this._voxelTool === 'eyedropper' ? 'active' : ''}" data-voxel-tool="eyedropper">${LOC('voxel_post.painting.tool_eyedropper')}</button>
-                    <button type="button" class="paint-tool-btn ${this._voxelTool === 'brush' ? 'active' : ''}" data-voxel-tool="brush">${LOC('voxel_post.painting.tool_brush')}</button>
+                <div class="paint-segmented" role="group" aria-label="Voxel painting mode">
+                    <button type="button" class="paint-seg-btn ${this._voxelTool === 'none' ? 'active' : ''}" data-voxel-tool="none">${LOC('voxel_post.painting.tool_orbit')}</button>
+                    <button type="button" class="paint-seg-btn ${this._voxelTool === 'eyedropper' ? 'active' : ''}" data-voxel-tool="eyedropper">${LOC('voxel_post.painting.tool_eyedropper')}</button>
+                    <button type="button" class="paint-seg-btn ${this._voxelTool === 'brush' ? 'active' : ''}" data-voxel-tool="brush">${LOC('voxel_post.painting.tool_brush')}</button>
                 </div>
 
-                <div class="paint-inline-slider-row">
-                    <span class="paint-inline-label">${LOC('voxel_post.painting.brush_radius')}</span>
-                    <input type="range" id="paint-brush-radius-range" min="0" max="10" step="1" value="${this._brushRadius}" />
-                    <span class="paint-inline-value" id="paint-brush-radius-val">${this._brushRadius}</span>
+                <div class="paint-prop-row">
+                    <span class="paint-prop-label">${LOC('voxel_post.painting.brush_radius')}</span>
+                    <div class="paint-prop-slider-wrap">
+                        <input type="range" id="paint-brush-radius-range" min="0" max="10" step="1" value="${this._brushRadius}" />
+                        <span class="paint-prop-val" id="paint-brush-radius-val">${this._brushRadius}</span>
+                    </div>
                 </div>
             </div>
 
-            <div class="paint-section">
-                <div class="paint-section-title">${LOC('voxel_post.painting.section_canvas_studio')}</div>
+            <div class="paint-zone">
+                <div class="paint-zone-header">
+                    <span class="paint-zone-title">${LOC('voxel_post.painting.section_canvas_studio')}</span>
+                </div>
 
                 <div class="paint-canvas-select-row">
-                    <canvas id="paint-active-canvas-thumb" class="paint-active-thumb" width="32" height="32"></canvas>
+                    <canvas id="paint-active-canvas-thumb" class="paint-active-thumb" width="36" height="36"></canvas>
                     <select id="paint-canvas-selector" class="struct-prop paint-select">
                         ${canvasOptionsHTML}
                     </select>
                 </div>
 
-                <div class="paint-canvas-crud-row">
+                <div class="paint-btn-row-3">
                     <button type="button" class="paint-action-btn" id="paint-canvas-new-btn">${LOC('voxel_post.painting.canvas_new')}</button>
                     <button type="button" class="paint-action-btn" id="paint-canvas-dup-btn">${LOC('voxel_post.painting.canvas_duplicate')}</button>
                     <button type="button" class="paint-action-btn danger" id="paint-canvas-del-btn" ${this._canvases.length <= 1 ? 'disabled' : ''}>${LOC('voxel_post.painting.canvas_delete')}</button>
                 </div>
 
-                <div class="paint-field-row">
-                    <span class="paint-inline-label">${LOC('voxel_post.painting.canvas_name')}</span>
+                <div class="paint-prop-row">
+                    <span class="paint-prop-label">${LOC('voxel_post.painting.canvas_name')}</span>
                     <input type="text" id="paint-canvas-name-input" class="struct-prop paint-text-input" value="${this._escapeHTML(doc.name)}" maxlength="40" />
                 </div>
 
                 <div class="paint-dims-row">
-                    <label class="paint-num-field">
-                        <span>${LOC('voxel_post.painting.canvas_width')}</span>
-                        <input type="number" id="paint-canvas-w-input" class="struct-prop paint-num-input" min="4" max="1024" value="${doc.width}" />
+                    <label class="paint-axis-field">
+                        <span class="paint-axis-tag">W</span>
+                        <input type="number" id="paint-canvas-w-input" class="paint-axis-input" min="4" max="1024" value="${doc.width}" aria-label="${LOC('voxel_post.painting.canvas_width')}" />
                     </label>
-                    <label class="paint-num-field">
-                        <span>${LOC('voxel_post.painting.canvas_height')}</span>
-                        <input type="number" id="paint-canvas-h-input" class="struct-prop paint-num-input" min="4" max="1024" value="${doc.height}" />
+                    <label class="paint-axis-field">
+                        <span class="paint-axis-tag">H</span>
+                        <input type="number" id="paint-canvas-h-input" class="paint-axis-input" min="4" max="1024" value="${doc.height}" aria-label="${LOC('voxel_post.painting.canvas_height')}" />
                     </label>
-                    <button type="button" class="paint-action-btn" id="paint-canvas-resize-btn">${LOC('voxel_post.painting.canvas_apply_size')}</button>
+                    <button type="button" class="paint-action-btn paint-resize-btn" id="paint-canvas-resize-btn">${LOC('voxel_post.painting.canvas_apply_size')}</button>
                 </div>
 
-                <div class="paint-bounds-box">
-                    <div class="paint-crop-grid">
-                        <label class="paint-num-field">
-                            <span>${LOC('voxel_post.painting.canvas_crop_x')}</span>
-                            <input type="number" id="paint-crop-x" class="struct-prop paint-num-input" min="0" max="${doc.width - 1}" value="${doc.cropBounds.x}" />
+                <div class="paint-sub-group">
+                    <div class="paint-grid-2">
+                        <label class="paint-axis-field">
+                            <span class="paint-axis-tag">${LOC('voxel_post.painting.canvas_crop_x')}</span>
+                            <input type="number" id="paint-crop-x" class="paint-axis-input" min="0" max="${doc.width - 1}" value="${doc.cropBounds.x}" />
                         </label>
-                        <label class="paint-num-field">
-                            <span>${LOC('voxel_post.painting.canvas_crop_y')}</span>
-                            <input type="number" id="paint-crop-y" class="struct-prop paint-num-input" min="0" max="${doc.height - 1}" value="${doc.cropBounds.y}" />
+                        <label class="paint-axis-field">
+                            <span class="paint-axis-tag">${LOC('voxel_post.painting.canvas_crop_y')}</span>
+                            <input type="number" id="paint-crop-y" class="paint-axis-input" min="0" max="${doc.height - 1}" value="${doc.cropBounds.y}" />
                         </label>
-                        <label class="paint-num-field">
-                            <span>${LOC('voxel_post.painting.canvas_crop_w')}</span>
-                            <input type="number" id="paint-crop-w" class="struct-prop paint-num-input" min="1" max="${doc.width}" value="${doc.cropBounds.width}" />
+                        <label class="paint-axis-field">
+                            <span class="paint-axis-tag">${LOC('voxel_post.painting.canvas_crop_w')}</span>
+                            <input type="number" id="paint-crop-w" class="paint-axis-input" min="1" max="${doc.width}" value="${doc.cropBounds.width}" />
                         </label>
-                        <label class="paint-num-field">
-                            <span>${LOC('voxel_post.painting.canvas_crop_h')}</span>
-                            <input type="number" id="paint-crop-h" class="struct-prop paint-num-input" min="1" max="${doc.height}" value="${doc.cropBounds.height}" />
+                        <label class="paint-axis-field">
+                            <span class="paint-axis-tag">${LOC('voxel_post.painting.canvas_crop_h')}</span>
+                            <input type="number" id="paint-crop-h" class="paint-axis-input" min="1" max="${doc.height}" value="${doc.cropBounds.height}" />
                         </label>
                     </div>
-                    <div class="paint-canvas-crud-row">
+                    <div class="paint-btn-row-3">
                         <button type="button" class="paint-action-btn" id="paint-crop-apply-btn">${LOC('voxel_post.painting.canvas_clip_btn')}</button>
                         <button type="button" class="paint-action-btn" id="paint-crop-trim-btn">${LOC('voxel_post.painting.canvas_trim_btn')}</button>
                         <button type="button" class="paint-action-btn" id="paint-fit-image-btn" ${!overlay ? 'disabled' : ''}>${LOC('voxel_post.painting.canvas_fit_image_btn')}</button>
                     </div>
                 </div>
 
-                <div class="paint-upload-block">
-                    <div class="paint-canvas-crud-row">
+                <div class="paint-sub-group">
+                    <div class="paint-upload-row">
                         <button type="button" class="paint-action-btn" id="paint-upload-image-btn">${LOC('voxel_post.painting.canvas_upload_image')}</button>
                         <input type="file" id="paint-upload-image-input" accept="image/*" class="hide" />
-                        <button type="button" class="paint-action-btn ${overlayMode === 'stretch' ? 'active' : ''}" id="paint-img-mode-stretch" ${!overlay ? 'disabled' : ''}>${LOC('voxel_post.painting.canvas_mode_stretch')}</button>
-                        <button type="button" class="paint-action-btn ${overlayMode === 'custom' ? 'active' : ''}" id="paint-img-mode-custom" ${!overlay ? 'disabled' : ''}>${LOC('voxel_post.painting.canvas_mode_custom')}</button>
+                        <div class="paint-segmented paint-segmented-compact">
+                            <button type="button" class="paint-seg-btn ${overlayMode === 'stretch' ? 'active' : ''}" id="paint-img-mode-stretch" ${!overlay ? 'disabled' : ''}>${LOC('voxel_post.painting.canvas_mode_stretch')}</button>
+                            <button type="button" class="paint-seg-btn ${overlayMode === 'custom' ? 'active' : ''}" id="paint-img-mode-custom" ${!overlay ? 'disabled' : ''}>${LOC('voxel_post.painting.canvas_mode_custom')}</button>
+                        </div>
                     </div>
 
                     <div id="paint-custom-image-controls" class="paint-custom-image-controls ${!overlay || overlayMode !== 'custom' ? 'hide' : ''}">
-                        <div class="paint-crop-grid">
-                            <label class="paint-num-field">
-                                <span>${LOC('voxel_post.painting.canvas_img_x')}</span>
-                                <input type="number" id="paint-img-x" class="struct-prop paint-num-input" value="${overlay?.offsetX ?? 0}" />
+                        <div class="paint-grid-2">
+                            <label class="paint-axis-field">
+                                <span class="paint-axis-tag">${LOC('voxel_post.painting.canvas_img_x')}</span>
+                                <input type="number" id="paint-img-x" class="paint-axis-input" value="${overlay?.offsetX ?? 0}" />
                             </label>
-                            <label class="paint-num-field">
-                                <span>${LOC('voxel_post.painting.canvas_img_y')}</span>
-                                <input type="number" id="paint-img-y" class="struct-prop paint-num-input" value="${overlay?.offsetY ?? 0}" />
+                            <label class="paint-axis-field">
+                                <span class="paint-axis-tag">${LOC('voxel_post.painting.canvas_img_y')}</span>
+                                <input type="number" id="paint-img-y" class="paint-axis-input" value="${overlay?.offsetY ?? 0}" />
                             </label>
-                            <label class="paint-num-field">
-                                <span>${LOC('voxel_post.painting.canvas_img_w')}</span>
-                                <input type="number" id="paint-img-w" class="struct-prop paint-num-input" min="1" value="${overlay?.width ?? doc.width}" />
+                            <label class="paint-axis-field">
+                                <span class="paint-axis-tag">${LOC('voxel_post.painting.canvas_img_w')}</span>
+                                <input type="number" id="paint-img-w" class="paint-axis-input" min="1" value="${overlay?.width ?? doc.width}" />
                             </label>
-                            <label class="paint-num-field">
-                                <span>${LOC('voxel_post.painting.canvas_img_h')}</span>
-                                <input type="number" id="paint-img-h" class="struct-prop paint-num-input" min="1" value="${overlay?.height ?? doc.height}" />
+                            <label class="paint-axis-field">
+                                <span class="paint-axis-tag">${LOC('voxel_post.painting.canvas_img_h')}</span>
+                                <input type="number" id="paint-img-h" class="paint-axis-input" min="1" value="${overlay?.height ?? doc.height}" />
                             </label>
                         </div>
                     </div>
 
-                    <div class="paint-canvas-crud-row ${!overlay ? 'hide' : ''}">
+                    <div class="paint-btn-row-2 ${!overlay ? 'hide' : ''}">
                         <button type="button" class="paint-action-btn" id="paint-img-bake-btn">${LOC('voxel_post.painting.canvas_bake_image')}</button>
                         <button type="button" class="paint-action-btn danger" id="paint-img-clear-btn">${LOC('voxel_post.painting.canvas_clear_image')}</button>
                     </div>
@@ -369,10 +379,12 @@ export class PaintingPanel {
                 </button>
             </div>
 
-            <div class="paint-section">
-                <div class="paint-section-title">${LOC('voxel_post.painting.section_projection')}</div>
+            <div class="paint-zone">
+                <div class="paint-zone-header">
+                    <span class="paint-zone-title">${LOC('voxel_post.painting.section_projection')}</span>
+                </div>
 
-                <div class="paint-canvas-crud-row">
+                <div class="paint-btn-row-2">
                     <button type="button" class="paint-action-btn paint-accent-btn" id="paint-add-to-3d-btn">${LOC('voxel_post.painting.add_to_3d')}</button>
                     <button type="button" class="paint-action-btn ${this._handles3DEnabled ? 'active' : ''}" id="paint-toggle-handles-btn">${LOC('voxel_post.painting.handles_3d')}</button>
                 </div>
@@ -403,62 +415,70 @@ export class PaintingPanel {
 
         return `
             <div class="paint-layer-inspector" id="paint-layer-inspector">
-                <div class="paint-field-row">
-                    <span class="paint-inline-label">${LOC('voxel_post.painting.layer_canvas')}</span>
+                <div class="paint-prop-row">
+                    <span class="paint-prop-label">${LOC('voxel_post.painting.layer_canvas')}</span>
                     <select id="paint-layer-canvas-sel" class="struct-prop paint-select">
                         ${canvasOpts}
                     </select>
                 </div>
 
-                <div class="paint-inspector-grid-3">
-                    <label class="paint-num-field">
+                <div class="paint-grid-3">
+                    <label class="paint-stacked-field">
                         <span>${LOC('voxel_post.painting.layer_size')}</span>
-                        <input type="number" id="paint-layer-size" class="struct-prop paint-num-input" min="1" max="512" step="1" value="${layer.size.toFixed(1)}" />
+                        <input type="number" id="paint-layer-size" class="paint-axis-input" min="1" max="512" step="1" value="${layer.size.toFixed(1)}" />
                     </label>
-                    <label class="paint-num-field">
+                    <label class="paint-stacked-field">
                         <span>${LOC('voxel_post.painting.layer_prop_x')}</span>
-                        <input type="number" id="paint-layer-propx" class="struct-prop paint-num-input" min="0.1" max="10" step="0.05" value="${layer.proportionX.toFixed(2)}" />
+                        <input type="number" id="paint-layer-propx" class="paint-axis-input" min="0.1" max="10" step="0.05" value="${layer.proportionX.toFixed(2)}" />
                     </label>
-                    <label class="paint-num-field">
+                    <label class="paint-stacked-field">
                         <span>${LOC('voxel_post.painting.layer_prop_y')}</span>
-                        <input type="number" id="paint-layer-propy" class="struct-prop paint-num-input" min="0.1" max="10" step="0.05" value="${layer.proportionY.toFixed(2)}" />
+                        <input type="number" id="paint-layer-propy" class="paint-axis-input" min="0.1" max="10" step="0.05" value="${layer.proportionY.toFixed(2)}" />
                     </label>
                 </div>
 
-                <div class="paint-inspector-grid-3">
-                    <label class="paint-num-field">
-                        <span>${LOC('voxel_post.painting.layer_pos_x')}</span>
-                        <input type="number" id="paint-layer-posx" class="struct-prop paint-num-input" step="0.5" value="${layer.position.x.toFixed(1)}" />
-                    </label>
-                    <label class="paint-num-field">
-                        <span>${LOC('voxel_post.painting.layer_pos_y')}</span>
-                        <input type="number" id="paint-layer-posy" class="struct-prop paint-num-input" step="0.5" value="${layer.position.y.toFixed(1)}" />
-                    </label>
-                    <label class="paint-num-field">
-                        <span>${LOC('voxel_post.painting.layer_pos_z')}</span>
-                        <input type="number" id="paint-layer-posz" class="struct-prop paint-num-input" step="0.5" value="${layer.position.z.toFixed(1)}" />
-                    </label>
+                <div class="paint-prop-block">
+                    <span class="paint-prop-caption">${LOC('voxel_post.painting.layer_pos_x')} / Y / Z</span>
+                    <div class="paint-grid-3">
+                        <label class="paint-axis-field">
+                            <span class="paint-axis-tag axis-x">X</span>
+                            <input type="number" id="paint-layer-posx" class="paint-axis-input" step="0.5" value="${layer.position.x.toFixed(1)}" />
+                        </label>
+                        <label class="paint-axis-field">
+                            <span class="paint-axis-tag axis-y">Y</span>
+                            <input type="number" id="paint-layer-posy" class="paint-axis-input" step="0.5" value="${layer.position.y.toFixed(1)}" />
+                        </label>
+                        <label class="paint-axis-field">
+                            <span class="paint-axis-tag axis-z">Z</span>
+                            <input type="number" id="paint-layer-posz" class="paint-axis-input" step="0.5" value="${layer.position.z.toFixed(1)}" />
+                        </label>
+                    </div>
                 </div>
 
-                <div class="paint-inspector-grid-3">
-                    <label class="paint-num-field">
-                        <span>${LOC('voxel_post.painting.layer_rot_x')}</span>
-                        <input type="number" id="paint-layer-rotx" class="struct-prop paint-num-input" step="5" value="${Math.round(layer.rotationDeg.x)}" />
-                    </label>
-                    <label class="paint-num-field">
-                        <span>${LOC('voxel_post.painting.layer_rot_y')}</span>
-                        <input type="number" id="paint-layer-roty" class="struct-prop paint-num-input" step="5" value="${Math.round(layer.rotationDeg.y)}" />
-                    </label>
-                    <label class="paint-num-field">
-                        <span>${LOC('voxel_post.painting.layer_rot_z')}</span>
-                        <input type="number" id="paint-layer-rotz" class="struct-prop paint-num-input" step="5" value="${Math.round(layer.rotationDeg.z)}" />
-                    </label>
+                <div class="paint-prop-block">
+                    <span class="paint-prop-caption">${LOC('voxel_post.painting.layer_rot_x')} / Y / Z</span>
+                    <div class="paint-grid-3">
+                        <label class="paint-axis-field">
+                            <span class="paint-axis-tag axis-x">X</span>
+                            <input type="number" id="paint-layer-rotx" class="paint-axis-input" step="5" value="${Math.round(layer.rotationDeg.x)}" />
+                        </label>
+                        <label class="paint-axis-field">
+                            <span class="paint-axis-tag axis-y">Y</span>
+                            <input type="number" id="paint-layer-roty" class="paint-axis-input" step="5" value="${Math.round(layer.rotationDeg.y)}" />
+                        </label>
+                        <label class="paint-axis-field">
+                            <span class="paint-axis-tag axis-z">Z</span>
+                            <input type="number" id="paint-layer-rotz" class="paint-axis-input" step="5" value="${Math.round(layer.rotationDeg.z)}" />
+                        </label>
+                    </div>
                 </div>
 
-                <div class="paint-inline-slider-row">
-                    <span class="paint-inline-label">${LOC('voxel_post.painting.layer_opacity')}</span>
-                    <input type="range" id="paint-layer-opacity" min="0.15" max="1" step="0.05" value="${layer.opacity}" />
-                    <span class="paint-inline-value">${Math.round(layer.opacity * 100)}%</span>
+                <div class="paint-prop-row">
+                    <span class="paint-prop-label">${LOC('voxel_post.painting.layer_opacity')}</span>
+                    <div class="paint-prop-slider-wrap">
+                        <input type="range" id="paint-layer-opacity" min="0.15" max="1" step="0.05" value="${layer.opacity}" />
+                        <span class="paint-prop-val">${Math.round(layer.opacity * 100)}%</span>
+                    </div>
                 </div>
 
                 <div class="paint-preset-grid">
