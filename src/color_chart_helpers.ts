@@ -19,12 +19,12 @@ export interface IColorChartComparison {
 }
 
 export interface IColorChartBlockFaces {
-    up: { colour: RGBA };
-    down: { colour: RGBA };
-    north: { colour: RGBA };
-    east: { colour: RGBA };
-    south: { colour: RGBA };
-    west: { colour: RGBA };
+    up: { name?: string; colour?: RGBA };
+    down: { name?: string; colour?: RGBA };
+    north: { name?: string; colour?: RGBA };
+    east: { name?: string; colour?: RGBA };
+    south: { name?: string; colour?: RGBA };
+    west: { name?: string; colour?: RGBA };
 }
 
 export interface IColorChartBlockEntry {
@@ -45,54 +45,42 @@ export interface IColorChartCandidateRanking {
     worse: IColorChartBlockCandidate[];
 }
 
+export const COLOR_CHART_MAX_DELTA_E = 20.0;
+
+export function normalizeColorChartError(rawScore: number): number {
+    return Math.max(0, Math.min(1.0, rawScore / COLOR_CHART_MAX_DELTA_E));
+}
+
 export function classifyColorChartQuality(error01: number): TColorChartQuality {
-    if (error01 < 0.24) return 'excellent';
-    if (error01 < 0.48) return 'good';
-    if (error01 < 0.74) return 'fair';
+    if (error01 < 0.25) return 'excellent';
+    if (error01 < 0.50) return 'good';
+    if (error01 < 0.75) return 'fair';
     return 'poor';
 }
 
-function computeChromaAndAlphaScore(
+function computePurePerceptualScore(
     source: RGBA,
     candidate: RGBA,
     lab1: readonly [number, number, number],
     lab2?: readonly [number, number, number],
 ): { rawScore: number; deltaE00: number; lab2: readonly [number, number, number] } {
     const resolvedLab2 = lab2 ?? RGBAUtil.toLab(candidate);
-    const [L1, a1, b1] = lab1;
-    const [L2, a2, b2] = resolvedLab2;
-    const c1 = Math.hypot(a1, b1);
-    const c2 = Math.hypot(a2, b2);
-
     const deltaE00 = ciede2000DeltaEFromLab(lab1, resolvedLab2);
 
-    // Penalise chroma collapse (chromatic source -> near-achromatic block like white/grey/black)
-    // as well as hue/saturation drift so washed-out substitutions stand out honestly.
-    let chromaPenalty = 0;
-    if (c1 > 10 && c2 < 6) {
-        chromaPenalty = 0.45 * (c1 - c2);
-    } else if (c1 > 14 && c2 < c1 * 0.4) {
-        chromaPenalty = 0.25 * (c1 - c2);
-    }
-    const chromaDot = c1 > 1e-4 && c2 > 1e-4 ? (a1 * a2 + b1 * b2) / (c1 * c2) : 1;
-    if (c1 > 12 && c2 > 12 && chromaDot < 0.25 && Math.abs(L1 - L2) < 15) {
-        chromaPenalty += (0.25 - chromaDot) * 4.0;
-    }
-
-    // Penalise opacity mismatch so semi-transparent blocks (stained glass, glass, ice)
-    // do not masquerade as solid opaque colour matches (and vice versa).
+    // Smooth continuous opacity penalty so semi-transparent glass/ice blocks do not
+    // masquerade as solid opaque colour matches (and vice versa), without cliff discontinuities.
     const alphaDiff = Math.abs(source.a - candidate.a);
-    const alphaPenalty = alphaDiff > 0.05 ? alphaDiff * 24.0 : 0;
+    const alphaPenalty = alphaDiff * 36.0;
 
     return {
-        rawScore: Math.max(0, deltaE00 + chromaPenalty + alphaPenalty),
+        rawScore: Math.max(0, deltaE00 + alphaPenalty),
         deltaE00,
         lab2: resolvedLab2,
     };
 }
 
 /**
- * Fast scalar perceptual score (DeltaE00 + chroma washout + alpha mismatch) matching `computeColorChartError.rawScore`.
+ * Pure scalar perceptual score (CIEDE2000 ΔE00 + smooth alpha mismatch) matching `computeColorChartError.rawScore`.
  */
 export function computeColorChartRawScore(
     source: RGBA,
@@ -100,15 +88,15 @@ export function computeColorChartRawScore(
     sourceLab?: readonly [number, number, number],
 ): number {
     const lab1 = sourceLab ?? RGBAUtil.toLab(source);
-    return computeChromaAndAlphaScore(source, candidate, lab1).rawScore;
+    return computePurePerceptualScore(source, candidate, lab1).rawScore;
 }
 
 /**
  * Evaluates a block across all visible exposed faces:
- * - When all visible faces share the same colour (most solid blocks), returns `computeColorChartRawScore`.
+ * - When all visible faces share the same colour (most solid blocks), returns pure `computeColorChartRawScore`.
  * - When 2+ exposed faces differ significantly (e.g., logs, crafting table, warped stems/nylium),
  *   blends average, RMS, and worst exposed face score so a misleading multi-face average never
- *   creates an unexpected red face spot.
+ *   creates an unexpected contrasting face spot.
  */
 export function computeBlockColorChartRawScore(
     source: RGBA,
@@ -118,7 +106,7 @@ export function computeBlockColorChartRawScore(
 ): number {
     const lab1 = sourceLab ?? RGBAUtil.toLab(source);
     if (!visibleFaceColours || visibleFaceColours.length <= 1) {
-        return computeChromaAndAlphaScore(source, visibleFaceColours?.[0] ?? averageColour, lab1).rawScore;
+        return computePurePerceptualScore(source, visibleFaceColours?.[0] ?? averageColour, lab1).rawScore;
     }
 
     const first = visibleFaceColours[0];
@@ -136,7 +124,7 @@ export function computeBlockColorChartRawScore(
         }
     }
 
-    const avgScore = computeChromaAndAlphaScore(source, averageColour, lab1).rawScore;
+    const avgScore = computePurePerceptualScore(source, averageColour, lab1).rawScore;
     if (!facesDiffer) {
         return avgScore;
     }
@@ -144,7 +132,7 @@ export function computeBlockColorChartRawScore(
     let maxFaceScore = 0;
     let sumSq = 0;
     for (let i = 0; i < visibleFaceColours.length; ++i) {
-        const fs = computeChromaAndAlphaScore(source, visibleFaceColours[i], lab1).rawScore;
+        const fs = computePurePerceptualScore(source, visibleFaceColours[i], lab1).rawScore;
         if (fs > maxFaceScore) {
             maxFaceScore = fs;
         }
@@ -154,40 +142,49 @@ export function computeBlockColorChartRawScore(
     return 0.35 * avgScore + 0.35 * rmsScore + 0.30 * maxFaceScore;
 }
 
-export function extractVisibleFaceColours(faces: IColorChartBlockFaces, faceVisibility?: number): RGBA[] {
+export function extractVisibleFaceColours(faces: IColorChartBlockFaces, faceVisibility?: number, fallbackColour?: RGBA): RGBA[] {
+    const pick = (face: { colour?: RGBA }): RGBA | undefined => face.colour ?? fallbackColour;
+    const allFaces = [
+        pick(faces.up),
+        pick(faces.down),
+        pick(faces.north),
+        pick(faces.east),
+        pick(faces.south),
+        pick(faces.west),
+    ].filter((c): c is RGBA => c !== undefined);
+
     if (faceVisibility === undefined || faceVisibility === 0) {
-        return [
-            faces.up.colour,
-            faces.down.colour,
-            faces.north.colour,
-            faces.east.colour,
-            faces.south.colour,
-            faces.west.colour,
-        ];
+        return allFaces;
     }
     const visible: RGBA[] = [];
-    if (faceVisibility & (1 << 0)) visible.push(faces.up.colour);
-    if (faceVisibility & (1 << 1)) visible.push(faces.down.colour);
-    if (faceVisibility & (1 << 2)) visible.push(faces.north.colour);
-    if (faceVisibility & (1 << 3)) visible.push(faces.east.colour);
-    if (faceVisibility & (1 << 4)) visible.push(faces.south.colour);
-    if (faceVisibility & (1 << 5)) visible.push(faces.west.colour);
+    const pushIf = (bit: number, face: { colour?: RGBA }) => {
+        if ((faceVisibility & bit) !== 0) {
+            const c = pick(face);
+            if (c) visible.push(c);
+        }
+    };
+    pushIf(1 << 0, faces.up);
+    pushIf(1 << 1, faces.down);
+    pushIf(1 << 2, faces.north);
+    pushIf(1 << 3, faces.east);
+    pushIf(1 << 4, faces.south);
+    pushIf(1 << 5, faces.west);
     return visible;
 }
 
 /**
  * Computes realistic perceptual mismatch between an original voxel colour and an
- * assigned Minecraft block (or block face) colour.
+ * assigned Minecraft block colour using pure CIEDE2000 + continuous alpha weighting.
  */
 export function computeColorChartError(source: RGBA, candidate: RGBA): IColorChartComparison {
     const lab1 = RGBAUtil.toLab(source);
-    const { rawScore, deltaE00, lab2 } = computeChromaAndAlphaScore(source, candidate, lab1);
+    const { rawScore, deltaE00, lab2 } = computePurePerceptualScore(source, candidate, lab1);
     const dl = lab1[0] - lab2[0];
     const da = lab1[1] - lab2[1];
     const db = lab1[2] - lab2[2];
     const deltaE76 = Math.sqrt(dl * dl + da * da + db * db);
 
-    const error01 = Math.min(1.0, rawScore / 22.0);
+    const error01 = normalizeColorChartError(rawScore);
     const errorPct = Math.round(error01 * 100);
 
     const s255 = RGBAUtil.toRGBA255(source);
@@ -213,20 +210,29 @@ export function computeColorChartError(source: RGBA, candidate: RGBA): IColorCha
     };
 }
 
-function evaluateEntryForRanking(
+/**
+ * Single canonical block evaluation shared identically by:
+ * 1) `CIEDE2000` block assignment (`AtlasPalette._scoreBlock`),
+ * 2) 3D Color Chart heatmap buffer generation (`ChunkedBufferGenerator.fromBlockMesh`), and
+ * 3) Color Chart Inspector candidate ranking (`rankColorChartCandidates`).
+ */
+export function evaluateBlockColorChartMatch(
     sourceColour: RGBA,
     entry: IColorChartBlockEntry,
-    sourceLab: readonly [number, number, number],
+    contextualAveraging = true,
     faceVisibility?: number,
+    sourceLab?: readonly [number, number, number],
 ): { colour: RGBA; comparison: IColorChartComparison } {
-    if (!entry.faces) {
+    const resolvedLab1 = sourceLab ?? RGBAUtil.toLab(sourceColour);
+    const useFaces = contextualAveraging && Boolean(entry.faces) && (faceVisibility === undefined || faceVisibility !== 0);
+    if (!useFaces || !entry.faces) {
         return {
             colour: entry.colour,
             comparison: computeColorChartError(sourceColour, entry.colour),
         };
     }
 
-    const visibleFaces = extractVisibleFaceColours(entry.faces, faceVisibility);
+    const visibleFaces = extractVisibleFaceColours(entry.faces, faceVisibility, entry.colour);
     const contextualColour = visibleFaces.length > 0 ?
         RGBAUtil.averageLinear(...visibleFaces) :
         entry.colour;
@@ -235,9 +241,9 @@ function evaluateEntryForRanking(
         sourceColour,
         contextualColour,
         visibleFaces,
-        sourceLab,
+        resolvedLab1,
     );
-    const effectiveError01 = Math.min(1.0, effectiveRawScore / 22.0);
+    const effectiveError01 = normalizeColorChartError(effectiveRawScore);
     return {
         colour: contextualColour,
         comparison: {
@@ -258,17 +264,24 @@ export function rankColorChartCandidates(
     limit = 5,
     faceVisibility?: number,
     currentBlockFaces?: IColorChartBlockFaces,
+    options?: {
+        contextualAveraging?: boolean;
+        excludedBlockNames?: ReadonlySet<string>;
+    },
 ): IColorChartCandidateRanking {
     const sourceLab = RGBAUtil.toLab(sourceColour);
-    const currentEvaluated = evaluateEntryForRanking(
+    const contextualAveraging = options?.contextualAveraging ?? true;
+    const excluded = options?.excludedBlockNames;
+    const currentEvaluated = evaluateBlockColorChartMatch(
         sourceColour,
         {
             name: currentBlockName,
             colour: currentBlockColour,
             faces: currentBlockFaces,
         },
-        sourceLab,
+        contextualAveraging,
         faceVisibility,
+        sourceLab,
     );
     const current: IColorChartBlockCandidate = {
         name: currentBlockName,
@@ -282,18 +295,24 @@ export function rankColorChartCandidates(
 
     for (let i = 0; i < paletteEntries.length; ++i) {
         const entry = paletteEntries[i];
-        if (!entry || seen.has(entry.name)) continue;
+        if (!entry || seen.has(entry.name) || excluded?.has(entry.name)) continue;
         seen.add(entry.name);
 
-        const evaluated = evaluateEntryForRanking(sourceColour, entry, sourceLab, faceVisibility);
+        const evaluated = evaluateBlockColorChartMatch(
+            sourceColour,
+            entry,
+            contextualAveraging,
+            faceVisibility,
+            sourceLab,
+        );
         const item: IColorChartBlockCandidate = {
             name: entry.name,
             colour: evaluated.colour,
             comparison: evaluated.comparison,
         };
-        if (evaluated.comparison.rawScore < currentEvaluated.comparison.rawScore - 1e-4) {
+        if (evaluated.comparison.rawScore < currentEvaluated.comparison.rawScore - 1e-6) {
             better.push(item);
-        } else if (evaluated.comparison.rawScore > currentEvaluated.comparison.rawScore + 1e-4) {
+        } else if (evaluated.comparison.rawScore > currentEvaluated.comparison.rawScore + 1e-6) {
             worse.push(item);
         }
     }

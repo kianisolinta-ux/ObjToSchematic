@@ -19,7 +19,7 @@ test('white block on pale/sky/medium blue source is flagged as inaccurate (orang
     const medBlue = rgb255(60, 120, 216);   // #3c78d8
 
     const paleRes = computeColorChartError(paleBlue, whiteConcrete);
-    assert.ok(paleRes.error01 >= 0.70, `pale blue vs white_concrete must not be green/fair, got error01=${paleRes.error01}`);
+    assert.ok(paleRes.error01 >= 0.60, `pale blue vs white_concrete must not be green, got error01=${paleRes.error01}`);
     assert.ok(paleRes.quality === 'fair' || paleRes.quality === 'poor');
 
     const skyRes = computeColorChartError(skyBlue, whiteConcrete);

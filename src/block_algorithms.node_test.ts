@@ -124,3 +124,118 @@ test('CIEDE2000 block scoring and Inspector ranking agree at smoothness=0 withou
     );
     assert.equal(ranking.better.length, 0);
 });
+
+test('Real vanilla.atlas CIEDE2000 assignment leaves ZERO better blocks in Color Chart Inspector across colours, visibilities, and contextual modes', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const { PALETTE_ALL_RELEASE } = await import('../res/palettes/all');
+    const { AtlasPalette, EFaceVisibility } = await import('./block_assigner');
+    const { evaluateBlockColorChartMatch } = await import('./color_chart_helpers');
+    const { RGBAUtil } = await import('./colour');
+    const { AppUtil, UV } = await import('./util');
+
+    const rawAtlas = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'res/atlases/vanilla.atlas'), 'utf8'));
+    const atlasSize = rawAtlas.atlasSize ?? 16;
+    const getUV = (name: string) => {
+        const tex = rawAtlas.textures[name];
+        return new UV(
+            (3 * tex.atlasColumn + 1) / (atlasSize * 3),
+            (3 * tex.atlasRow + 1) / (atlasSize * 3),
+        );
+    };
+
+    const blocksMap = new Map<string, any>();
+    for (const block of rawAtlas.blocks) {
+        blocksMap.set(block.name, {
+            name: block.name,
+            colour: block.colour,
+            faces: {
+                up: { name: block.faces.up, texcoord: getUV(block.faces.up), std: rawAtlas.textures[block.faces.up].std, colour: rawAtlas.textures[block.faces.up].colour },
+                down: { name: block.faces.down, texcoord: getUV(block.faces.down), std: rawAtlas.textures[block.faces.down].std, colour: rawAtlas.textures[block.faces.down].colour },
+                north: { name: block.faces.north, texcoord: getUV(block.faces.north), std: rawAtlas.textures[block.faces.north].std, colour: rawAtlas.textures[block.faces.north].colour },
+                east: { name: block.faces.east, texcoord: getUV(block.faces.east), std: rawAtlas.textures[block.faces.east].std, colour: rawAtlas.textures[block.faces.east].colour },
+                south: { name: block.faces.south, texcoord: getUV(block.faces.south), std: rawAtlas.textures[block.faces.south].std, colour: rawAtlas.textures[block.faces.south].colour },
+                west: { name: block.faces.west, texcoord: getUV(block.faces.west), std: rawAtlas.textures[block.faces.west].std, colour: rawAtlas.textures[block.faces.west].colour },
+            },
+        });
+    }
+
+    const mockAtlas = {
+        getBlocks: () => blocksMap,
+        hasBlock: (name: string) => blocksMap.has(name),
+    };
+
+    const paletteNames = PALETTE_ALL_RELEASE
+        .map((n) => AppUtil.Text.namespaceBlock(n))
+        .filter((n) => blocksMap.has(n));
+    const mockPalette = {
+        getBlocks: () => paletteNames,
+        removeMissingAtlasBlocks: () => {},
+    };
+    const atlasPalette = new AtlasPalette(mockAtlas as any, mockPalette as any);
+    const collection = atlasPalette.createBlockCollection([]);
+    const paletteEntries = Array.from(collection.blocks.values());
+
+    // Diverse colours including subtle near-ties between white/gray/bone/sand/concrete/terracotta/wool/copper/blue/skin
+    const testColours = [
+        { r: 0.996, g: 0.994, b: 0.991, a: 1 },
+        { r: 0.882, g: 0.871, b: 0.842, a: 1 },
+        { r: 0.725, g: 0.731, b: 0.738, a: 1 },
+        { r: 0.502, g: 0.498, b: 0.505, a: 1 },
+        { r: 0.191, g: 0.194, b: 0.201, a: 1 },
+        { r: 0.055, g: 0.059, b: 0.078, a: 1 },
+        { r: 0.721, g: 0.816, b: 0.961, a: 1 },
+        { r: 0.235, g: 0.471, b: 0.847, a: 1 },
+        { r: 0.082, g: 0.467, b: 0.533, a: 1 },
+        { r: 0.588, g: 0.212, b: 0.196, a: 1 },
+        { r: 0.847, g: 0.694, b: 0.541, a: 1 },
+        { r: 0.431, g: 0.584, b: 0.247, a: 1 },
+        { r: 0.898, g: 0.788, b: 0.294, a: 1 },
+        { r: 0.549, g: 0.341, b: 0.690, a: 1 },
+    ];
+    const visibilities = [
+        EFaceVisibility.Up,
+        EFaceVisibility.North | EFaceVisibility.East,
+        EFaceVisibility.Up | EFaceVisibility.North | EFaceVisibility.South | EFaceVisibility.East | EFaceVisibility.West,
+    ];
+
+    for (const contextualAveraging of [true, false]) {
+        for (const vis of visibilities) {
+            for (const src of testColours) {
+                const binned = RGBAUtil.bin(src, 256);
+                const chosen = atlasPalette.getBlock(
+                    binned,
+                    collection,
+                    vis,
+                    0,
+                    'ciede2000',
+                    src,
+                    contextualAveraging,
+                );
+                const ranking = rankColorChartCandidates(
+                    src,
+                    chosen.name,
+                    chosen.colour,
+                    paletteEntries,
+                    5,
+                    contextualAveraging ? vis : 0,
+                    chosen.faces,
+                    { contextualAveraging },
+                );
+                assert.equal(
+                    ranking.better.length,
+                    0,
+                    `Expected 0 better blocks for ${chosen.name} (contextual=${contextualAveraging}, vis=${vis}), found: ${ranking.better.map((b) => `${b.name}(${b.comparison.rawScore.toFixed(4)})`).join(', ')} vs current(${ranking.current.comparison.rawScore.toFixed(4)})`,
+                );
+                const evalMatch = evaluateBlockColorChartMatch(
+                    src,
+                    chosen,
+                    contextualAveraging,
+                    contextualAveraging ? vis : 0,
+                );
+                assert.ok(Math.abs(evalMatch.comparison.error01 - ranking.current.comparison.error01) < 1e-9);
+            }
+        }
+    }
+});
+

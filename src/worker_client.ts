@@ -436,6 +436,8 @@ export class WorkerClient {
             atlasSize: atlas.getAtlasSize(),
             moreBlocksToBuffer: buffer.moreBlocksToBuffer,
             isFirstChunk: isFirstChunk,
+            assignMeta: isFirstChunk ? this._loadedBlockMesh.getAssignMeta() : undefined,
+            blockInspectMeta: buffer.inspectEntries,
         };
     }
 

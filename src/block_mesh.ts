@@ -12,6 +12,7 @@ import { AppRuntimeConstants } from './constants';
 import { Ditherer } from './dither';
 import { BlockMeshLighting } from './lighting';
 import { LOC } from './localiser';
+import { buildMonochromeStateLookup, evaluateVoxelMonochromeWhite, IMonochromeAssignSnapshot } from './monochrome_patterns';
 import { Palette } from './palette';
 import {
     colourToOklabTriple,
@@ -29,8 +30,9 @@ import { ASSERT } from './util/error_util';
 import { LOGF } from './util/log_util';
 import { TBlockSelectionAlgorithm } from './util/type_util';
 import { Vector3 } from './vector';
+import { encodeVoxelKey } from './voxel_edit_engine';
 import { Voxel, VoxelMesh } from './voxel_mesh';
-import { AssignParams, ReplaceBlockParams, TReplaceScope } from './worker_types';
+import { AssignParams, ReplaceBlockParams, TAssignInspectMeta, TBlockInspectChunkEntry, TReplaceScope } from './worker_types';
 
 interface Block {
     voxel: Voxel;
@@ -40,8 +42,10 @@ interface Block {
 interface GrassLikeBlock {
     hash: number;
     voxelColour: RGBA_255;
+    exactFloatColour?: RGBA;
     errWeight: number;
     faceVisibility: EFaceVisibility;
+    isFallableBlocked: boolean;
 }
 
 export type FallableBehaviour = 'replace-falling' | 'replace-fallable' | 'place-string' | 'do-nothing';
@@ -62,6 +66,12 @@ export class BlockMesh {
     private _lighting: BlockMeshLighting;
     private _undoHistory: Array<Map<number, BlockInfo>> = [];
     private _luminanceRemap: PaletteLuminanceRemap | null = null;
+    private _assignMeta?: TAssignInspectMeta;
+    private _blockAssignMeta: Map<number, {
+        faceVisibility: number;
+        isFallableBlocked: boolean;
+        isGrassBlocked: boolean;
+    }> = new Map();
 
     public static createFromVoxelMesh(voxelMesh: VoxelMesh, blockMeshParams: AssignParams.Input) {
         const blockMesh = new BlockMesh(voxelMesh);
@@ -143,6 +153,72 @@ export class BlockMesh {
     ) {
         ASSERT(orderedBlocks.length >= 2, 'Dichrome requires at least two blocks');
         const voxels = this._voxelMesh.getVoxels();
+
+        if (
+            blockMeshParams.dichromeMonochromeMode &&
+            (blockMeshParams.dichromeMonochromeData || blockMeshParams.dichromeMonochromeSettings)
+        ) {
+            const blackBlock = orderedBlocks[0];
+            const whiteBlock = orderedBlocks[orderedBlocks.length - 1];
+            const precomputedLookup = blockMeshParams.dichromeMonochromeData ?
+                buildMonochromeStateLookup(
+                    blockMeshParams.dichromeMonochromeData.coords,
+                    blockMeshParams.dichromeMonochromeData.states,
+                ) :
+                undefined;
+            const monoSnapshot: IMonochromeAssignSnapshot | undefined = blockMeshParams.dichromeMonochromeSettings;
+            const rawBounds = this._voxelMesh.getBounds();
+            const voxelBounds = {
+                minX: rawBounds.min.x,
+                minY: rawBounds.min.y,
+                minZ: rawBounds.min.z,
+                maxX: rawBounds.max.x,
+                maxY: rawBounds.max.y,
+                maxZ: rawBounds.max.z,
+            };
+
+            const taskHandle = ProgressManager.Get.start('Assigning');
+            this._blocks.clear();
+            this._blocksUsed.clear();
+
+            for (let voxelIndex = 0; voxelIndex < voxels.length; ++voxelIndex) {
+                ProgressManager.Get.progress(taskHandle, voxelIndex / Math.max(1, voxels.length));
+                const voxel = voxels[voxelIndex];
+                const key = encodeVoxelKey(
+                    Math.round(voxel.position.x),
+                    Math.round(voxel.position.y),
+                    Math.round(voxel.position.z),
+                );
+                const precomputedState = precomputedLookup?.get(key);
+                let isWhite: boolean;
+                if (precomputedState !== undefined) {
+                    isWhite = precomputedState === 1;
+                } else if (monoSnapshot) {
+                    isWhite = evaluateVoxelMonochromeWhite(
+                        voxel.position.x,
+                        voxel.position.y,
+                        voxel.position.z,
+                        voxel.colour.r,
+                        voxel.colour.g,
+                        voxel.colour.b,
+                        voxelBounds,
+                        monoSnapshot,
+                    );
+                } else {
+                    isWhite = false;
+                }
+                const blockInfo = isWhite ? whiteBlock : blackBlock;
+                this._blocks.set(voxel.position.hash(), {
+                    voxel: voxel,
+                    blockInfo: blockInfo,
+                });
+                this._blocksUsed.add(blockInfo.name);
+            }
+
+            ProgressManager.Get.end(taskHandle);
+            return;
+        }
+
         const getTone = (voxel: Voxel): number => {
             const hasGrading = (blockMeshParams.brightnessOffset ?? 0) !== 0 ||
                 (blockMeshParams.contrastOffset ?? 0) !== 0 ||
@@ -287,6 +363,11 @@ export class BlockMesh {
                 voxel: voxel,
                 blockInfo: blockInfo,
             });
+            this._blockAssignMeta.set(voxel.position.hash(), {
+                faceVisibility,
+                isFallableBlocked: false,
+                isGrassBlocked: false,
+            });
             this._blocksUsed.add(blockInfo.name);
         }
 
@@ -395,6 +476,13 @@ export class BlockMesh {
         ASSERT(atlas !== undefined, 'Could not load atlas');
         this._atlas = atlas;
 
+        const hasColourGrading =
+            (blockMeshParams.brightnessOffset ?? 0) !== 0 ||
+            (blockMeshParams.saturationOffset ?? 0) !== 0 ||
+            (blockMeshParams.contrastOffset ?? 0) !== 0 ||
+            (blockMeshParams.temperatureOffset ?? 0) !== 0 ||
+            (blockMeshParams.colourStyle !== undefined && blockMeshParams.colourStyle !== 'none');
+
         if (isMultiBlockWeighted) {
             ASSERT(blockMeshParams.blockPalette.length >= 2, 'Requires at least two selected palette blocks');
             const selectedBlocks = blockMeshParams.blockPalette.map((blockName) => {
@@ -403,6 +491,21 @@ export class BlockMesh {
                 ASSERT(block !== undefined, `Selected block is unavailable in the texture atlas: ${namespacedBlock}`);
                 return block as BlockInfo;
             });
+            this._assignMeta = {
+                algorithm: blockMeshParams.blockSelectionAlgorithm,
+                dithering: 'off',
+                errorWeight: 0,
+                contextualAveraging: blockMeshParams.contextualAveraging,
+                fallable: 'do-nothing',
+                resolution: blockMeshParams.resolution,
+                materialFilter: blockMeshParams.materialFilter ?? 'all',
+                blockFilter: false,
+                maxBlockTypes: 0,
+                calculateLighting: blockMeshParams.calculateLighting,
+                hasColourGrading,
+                activePalette: selectedBlocks.map((b) => b.name),
+            };
+            this._blockAssignMeta.clear();
             if (blockMeshParams.blockSelectionAlgorithm === 'polychrome') {
                 this._assignPolychromeBlocks(blockMeshParams, selectedBlocks);
             } else {
@@ -422,9 +525,30 @@ export class BlockMesh {
         palette.add(materialFilteredBlocks);
         ASSERT(palette !== undefined, 'Could not load palette');
 
+        this._assignMeta = {
+            algorithm: blockMeshParams.blockSelectionAlgorithm,
+            dithering: blockMeshParams.dithering,
+            errorWeight: blockMeshParams.errorWeight,
+            contextualAveraging: blockMeshParams.contextualAveraging,
+            fallable: blockMeshParams.fallable,
+            resolution: blockMeshParams.resolution,
+            materialFilter: blockMeshParams.materialFilter ?? 'all',
+            blockFilter: blockMeshParams.blockFilter,
+            maxBlockTypes: blockMeshParams.maxBlockTypes ?? 0,
+            calculateLighting: blockMeshParams.calculateLighting,
+            hasColourGrading,
+            activePalette: materialFilteredBlocks.slice(),
+        };
+        this._blockAssignMeta.clear();
+
         const atlasPalette = new AtlasPalette(atlas, palette);
         const allBlockCollection = atlasPalette.createBlockCollection([]);
         const nonFallableBlockCollection = atlasPalette.createBlockCollection(Array.from(AppRuntimeConstants.Get.FALLABLE_BLOCKS));
+        const nonGrassLikeBlockCollection = atlasPalette.createBlockCollection(Array.from(AppRuntimeConstants.Get.GRASS_LIKE_BLOCKS));
+        const nonGrassAndFallableBlockCollection = atlasPalette.createBlockCollection([
+            ...Array.from(AppRuntimeConstants.Get.GRASS_LIKE_BLOCKS),
+            ...Array.from(AppRuntimeConstants.Get.FALLABLE_BLOCKS),
+        ]);
         const voxels = this._voxelMesh.getVoxels();
 
         this._luminanceRemap = null;
@@ -445,6 +569,12 @@ export class BlockMesh {
         const taskHandle = ProgressManager.Get.start('Assigning');
         const useAtkinson = blockMeshParams.dithering === 'atkinson';
         const useErrorDiffusion = blockMeshParams.dithering === 'error-diffusion' || useAtkinson;
+        const useExactFloatColour =
+            !useErrorDiffusion &&
+            blockMeshParams.dithering === 'off' &&
+            blockMeshParams.resolution >= 255 &&
+            this._luminanceRemap === null &&
+            !blockMeshParams.blockFilter;
 
         const orderedVoxels = useErrorDiffusion ?
             voxels.slice().sort((a, b) => {
@@ -475,6 +605,8 @@ export class BlockMesh {
                 faceVisibility,
                 blockMeshParams.errorWeight,
                 blockMeshParams.blockSelectionAlgorithm,
+                undefined,
+                blockMeshParams.contextualAveraging,
             );
 
             const isBlockFallable = AppRuntimeConstants.Get.FALLABLE_BLOCKS.has(chosen.name);
@@ -489,6 +621,8 @@ export class BlockMesh {
                     faceVisibility,
                     blockMeshParams.errorWeight,
                     blockMeshParams.blockSelectionAlgorithm,
+                    undefined,
+                    blockMeshParams.contextualAveraging,
                 );
             }
 
@@ -545,7 +679,15 @@ export class BlockMesh {
                 const faceVisibility = blockMeshParams.contextualAveraging ?
                     this._voxelMesh.getFaceVisibility(voxel.position) :
                     VoxelMesh.getFullFaceVisibility();
-                const block = atlasPalette.getBlock(baseColour255, allBlockCollection, faceVisibility, blockMeshParams.errorWeight, blockMeshParams.blockSelectionAlgorithm);
+                const block = atlasPalette.getBlock(
+                    baseColour255,
+                    allBlockCollection,
+                    faceVisibility,
+                    blockMeshParams.errorWeight,
+                    blockMeshParams.blockSelectionAlgorithm,
+                    undefined,
+                    blockMeshParams.contextualAveraging,
+                );
 
                 this._blocks.set(voxel.position.hash(), {
                     voxel: voxel,
@@ -597,19 +739,22 @@ export class BlockMesh {
                         faceVisibility,
                         blockMeshParams.errorWeight,
                         blockMeshParams.blockSelectionAlgorithm,
+                        undefined,
+                        blockMeshParams.contextualAveraging,
                     );
                 }
 
                 const isBlockFallable = AppRuntimeConstants.Get.FALLABLE_BLOCKS.has(finalBlock.name);
                 const isBlockSupported = this._voxelMesh.isVoxelAt(Vector3.add(voxel.position, new Vector3(0, -1, 0)));
+                const isFallableBlocked =
+                    blockMeshParams.fallable === 'replace-fallable' ||
+                    (blockMeshParams.fallable === 'replace-falling' && !isBlockSupported);
 
                 if (isBlockFallable && !isBlockSupported) {
                     ++countFalling;
                 }
 
-                const shouldReplaceBlock =
-                    (blockMeshParams.fallable === 'replace-fallable' && isBlockFallable) ||
-                    (blockMeshParams.fallable === 'replace-falling' && isBlockFallable && !isBlockSupported);
+                const shouldReplaceBlock = isFallableBlocked && isBlockFallable;
 
                 if (!useErrorDiffusion && shouldReplaceBlock) {
                     finalBlock = atlasPalette.getBlock(
@@ -618,8 +763,16 @@ export class BlockMesh {
                         faceVisibility,
                         blockMeshParams.errorWeight,
                         blockMeshParams.blockSelectionAlgorithm,
+                        undefined,
+                        blockMeshParams.contextualAveraging,
                     );
                 }
+
+                this._blockAssignMeta.set(hash, {
+                    faceVisibility: blockMeshParams.contextualAveraging ? faceVisibility : 0,
+                    isFallableBlocked,
+                    isGrassBlocked: false,
+                });
 
                 if (AppRuntimeConstants.Get.GRASS_LIKE_BLOCKS.has(finalBlock.name)) {
                     grassLikeBlocksBuffer.push({
@@ -627,6 +780,7 @@ export class BlockMesh {
                         voxelColour: finalColour,
                         errWeight: blockMeshParams.errorWeight,
                         faceVisibility: faceVisibility,
+                        isFallableBlocked,
                     });
                 }
 
@@ -635,7 +789,6 @@ export class BlockMesh {
             }
 
             if (grassLikeBlocksBuffer.length > 0) {
-                const nonGrassLikeBlockCollection = atlasPalette.createBlockCollection(Array.from(AppRuntimeConstants.Get.GRASS_LIKE_BLOCKS));
                 for (let index = 0; index < grassLikeBlocksBuffer.length; index++) {
                     const examined = grassLikeBlocksBuffer[index];
                     const examinedBlock = this._blocks.get(examined.hash);
@@ -645,16 +798,25 @@ export class BlockMesh {
                     const topBlock = this._blocks.get(topBlockPosition.hash());
                     if (topBlock !== undefined) {
                         if (!AppRuntimeConstants.Get.TRANSPARENT_BLOCKS.has(topBlock.blockInfo.name)) {
+                            const replacementCollection = examined.isFallableBlocked ?
+                                nonGrassAndFallableBlockCollection :
+                                nonGrassLikeBlockCollection;
                             const block = atlasPalette.getBlock(
                                 examined.voxelColour,
-                                nonGrassLikeBlockCollection,
+                                replacementCollection,
                                 examined.faceVisibility,
                                 examined.errWeight,
                                 blockMeshParams.blockSelectionAlgorithm,
+                                undefined,
+                                blockMeshParams.contextualAveraging,
                             );
                             examinedBlock.blockInfo = block;
                             this._blocks.set(examined.hash, examinedBlock);
                             this._blocksUsed.add(block.name);
+                            const prevMeta = this._blockAssignMeta.get(examined.hash);
+                            if (prevMeta) {
+                                prevMeta.isGrassBlocked = true;
+                            }
                         }
                     }
                 }
@@ -666,11 +828,13 @@ export class BlockMesh {
                 ProgressManager.Get.progress(taskHandle, voxelIndex / orderedVoxels.length);
 
                 const voxel = orderedVoxels[voxelIndex];
+                const hash = voxel.position.hash();
                 const faceVisibility = blockMeshParams.contextualAveraging ?
                     this._voxelMesh.getFaceVisibility(voxel.position) :
                     VoxelMesh.getFullFaceVisibility();
 
                 let voxelColour: RGBA_255;
+                let exactFloatColour: RGBA | undefined;
                 let block: BlockInfo;
                 if (useErrorDiffusion) {
                     const base = RGBAUtil.copy255(RGBAUtil.bin(this._getAdjustedVoxelColour(voxel, blockMeshParams), blockMeshParams.resolution));
@@ -678,35 +842,62 @@ export class BlockMesh {
                     block = diffused.block;
                     voxelColour = diffused.targetColour;
                 } else {
+                    const adjusted = this._getAdjustedVoxelColour(voxel, blockMeshParams);
+                    exactFloatColour = useExactFloatColour ? adjusted : undefined;
                     voxelColour = this._getFinalVoxelColour(voxel, blockMeshParams);
-                    block = atlasPalette.getBlock(voxelColour, allBlockCollection, faceVisibility, blockMeshParams.errorWeight, blockMeshParams.blockSelectionAlgorithm);
+                    block = atlasPalette.getBlock(
+                        voxelColour,
+                        allBlockCollection,
+                        faceVisibility,
+                        blockMeshParams.errorWeight,
+                        blockMeshParams.blockSelectionAlgorithm,
+                        exactFloatColour,
+                        blockMeshParams.contextualAveraging,
+                    );
                 }
 
                 const isBlockFallable = AppRuntimeConstants.Get.FALLABLE_BLOCKS.has(block.name);
                 const isBlockSupported = this._voxelMesh.isVoxelAt(Vector3.add(voxel.position, new Vector3(0, -1, 0)));
+                const isFallableBlocked =
+                    blockMeshParams.fallable === 'replace-fallable' ||
+                    (blockMeshParams.fallable === 'replace-falling' && !isBlockSupported);
 
                 if (isBlockFallable && !isBlockSupported) {
                     ++countFalling;
                 }
 
-                const shouldReplaceBlock =
-                    (blockMeshParams.fallable === 'replace-fallable' && isBlockFallable) ||
-                    (blockMeshParams.fallable === 'replace-falling' && isBlockFallable && !isBlockSupported);
+                const shouldReplaceBlock = isFallableBlocked && isBlockFallable;
 
                 if (!useErrorDiffusion && shouldReplaceBlock) {
-                    block = atlasPalette.getBlock(voxelColour, nonFallableBlockCollection, faceVisibility, blockMeshParams.errorWeight, blockMeshParams.blockSelectionAlgorithm);
+                    block = atlasPalette.getBlock(
+                        voxelColour,
+                        nonFallableBlockCollection,
+                        faceVisibility,
+                        blockMeshParams.errorWeight,
+                        blockMeshParams.blockSelectionAlgorithm,
+                        exactFloatColour,
+                        blockMeshParams.contextualAveraging,
+                    );
                 }
+
+                this._blockAssignMeta.set(hash, {
+                    faceVisibility: blockMeshParams.contextualAveraging ? faceVisibility : 0,
+                    isFallableBlocked,
+                    isGrassBlocked: false,
+                });
 
                 if (AppRuntimeConstants.Get.GRASS_LIKE_BLOCKS.has(block.name)) {
                     grassLikeBlocksBuffer.push({
-                        hash: voxel.position.hash(),
+                        hash,
                         voxelColour: voxelColour,
+                        exactFloatColour,
                         errWeight: blockMeshParams.errorWeight,
                         faceVisibility: faceVisibility,
+                        isFallableBlocked,
                     });
                 }
 
-                this._blocks.set(voxel.position.hash(), {
+                this._blocks.set(hash, {
                     voxel: voxel,
                     blockInfo: block,
                 });
@@ -714,7 +905,6 @@ export class BlockMesh {
             }
 
             if (grassLikeBlocksBuffer.length > 0) {
-                const nonGrassLikeBlockCollection = atlasPalette.createBlockCollection(Array.from(AppRuntimeConstants.Get.GRASS_LIKE_BLOCKS));
                 for (let index = 0; index < grassLikeBlocksBuffer.length; index++) {
                     ProgressManager.Get.progress(taskHandle, index / grassLikeBlocksBuffer.length);
                     const examined = grassLikeBlocksBuffer[index];
@@ -725,16 +915,25 @@ export class BlockMesh {
                     const topBlock = this._blocks.get(topBlockPosition.hash());
                     if (topBlock !== undefined) {
                         if (!AppRuntimeConstants.Get.TRANSPARENT_BLOCKS.has(topBlock.blockInfo.name)) {
+                            const replacementCollection = examined.isFallableBlocked ?
+                                nonGrassAndFallableBlockCollection :
+                                nonGrassLikeBlockCollection;
                             const block = atlasPalette.getBlock(
                                 examined.voxelColour,
-                                nonGrassLikeBlockCollection,
+                                replacementCollection,
                                 examined.faceVisibility,
                                 examined.errWeight,
                                 blockMeshParams.blockSelectionAlgorithm,
+                                examined.exactFloatColour,
+                                blockMeshParams.contextualAveraging,
                             );
                             examinedBlock.blockInfo = block;
                             this._blocks.set(examined.hash, examinedBlock);
                             this._blocksUsed.add(block.name);
+                            const prevMeta = this._blockAssignMeta.get(examined.hash);
+                            if (prevMeta) {
+                                prevMeta.isGrassBlocked = true;
+                            }
                         }
                     }
                 }
@@ -1071,6 +1270,7 @@ export class BlockMesh {
                     blockMeshParams.errorWeight,
                     6,
                     'spatial-coherent',
+                    blockMeshParams.contextualAveraging,
                 );
                 if (topCandidates.length <= 1) {
                     return;
@@ -1517,6 +1717,14 @@ export class BlockMesh {
         return this._atlas;
     }
 
+    public getAssignMeta(): TAssignInspectMeta | undefined {
+        return this._assignMeta;
+    }
+
+    public getBlockInspectMeta(posHash: number) {
+        return this._blockAssignMeta.get(posHash);
+    }
+
     public getBlockSummary(): {
         total: number;
         unique: number;
@@ -1813,8 +2021,16 @@ export class BlockMesh {
     }
     */
 
-    private _bufferChunks: Array<TBlockMeshBufferDescription & { moreBlocksToBuffer: boolean, progress: number }> = [];
-    public getChunkedBuffer(chunkIndex: number): TBlockMeshBufferDescription & { moreBlocksToBuffer: boolean, progress: number } {
+    private _bufferChunks: Array<TBlockMeshBufferDescription & {
+        moreBlocksToBuffer: boolean;
+        progress: number;
+        inspectEntries: TBlockInspectChunkEntry[];
+    }> = [];
+    public getChunkedBuffer(chunkIndex: number): TBlockMeshBufferDescription & {
+        moreBlocksToBuffer: boolean;
+        progress: number;
+        inspectEntries: TBlockInspectChunkEntry[];
+    } {
         if (this._bufferChunks[chunkIndex] === undefined) {
             LOGF(`[BlockMesh]: getChunkedBuffer: ci: ${chunkIndex} not cached`);
             this._bufferChunks[chunkIndex] = ChunkedBufferGenerator.fromBlockMesh(this, chunkIndex);

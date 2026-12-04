@@ -45,7 +45,7 @@ export function ciede2000DeltaEFromLab(
     const deg2rad = Math.PI / 180;
 
     const hueAngle = (b: number, ap: number): number => {
-        if (Math.abs(b) < 1e-8 && Math.abs(ap) < 1e-8) return 0;
+        if (Math.abs(b) < 1e-10 && Math.abs(ap) < 1e-10) return 0;
         const h = Math.atan2(b, ap) * rad2deg;
         return h >= 0 ? h : h + 360;
     };
@@ -57,7 +57,7 @@ export function ciede2000DeltaEFromLab(
     const dCp = C2p - C1p;
 
     let dhp = 0;
-    if (C1p * C2p > 1e-8) {
+    if (C1p * C2p > 1e-10) {
         const diff = h2p - h1p;
         if (Math.abs(diff) <= 180) {
             dhp = diff;
@@ -73,7 +73,7 @@ export function ciede2000DeltaEFromLab(
     const avgCp = (C1p + C2p) * 0.5;
 
     let avgHp = h1p + h2p;
-    if (C1p * C2p > 1e-8) {
+    if (C1p * C2p > 1e-10) {
         if (Math.abs(h1p - h2p) <= 180) {
             avgHp = (h1p + h2p) * 0.5;
         } else if (h1p + h2p < 360) {

@@ -1,6 +1,6 @@
 import { PALETTE_ALL_RELEASE } from '../res/palettes/all';
 import { BlockMesh } from './block_mesh';
-import { computeColorChartError } from './color_chart_helpers';
+import { evaluateBlockColorChartMatch } from './color_chart_helpers';
 import { AppConfig } from './config';
 import { AppConstants } from './constants';
 import { GeometryTemplates } from './geometry';
@@ -12,7 +12,7 @@ import { AppUtil } from './util';
 import { ASSERT } from './util/error_util';
 import { Vector3 } from './vector';
 import { VoxelMesh } from './voxel_mesh';
-import { RenderNextVoxelMeshChunkParams } from './worker_types';
+import { RenderNextVoxelMeshChunkParams, TBlockInspectChunkEntry } from './worker_types';
 
 export type TMeshBuffer = {
     position: { numComponents: 3, data: Float32Array },
@@ -36,6 +36,7 @@ export type TVoxelMeshBuffer = {
     occlusion: { numComponents: 4, data: Float32Array },
     texcoord: { numComponents: 2, data: Float32Array },
     normal: { numComponents: 3, data: Float32Array },
+    monoWhite: { numComponents: 1, data: Float32Array },
     indices: { numComponents: 3, data: Uint32Array },
 };
 
@@ -149,7 +150,11 @@ export class ChunkedBufferGenerator {
         };
     }
 
-    public static fromBlockMesh(blockMesh: BlockMesh, chunkIndex: number): TBlockMeshBufferDescription & { moreBlocksToBuffer: boolean, progress: number } {
+    public static fromBlockMesh(blockMesh: BlockMesh, chunkIndex: number): TBlockMeshBufferDescription & {
+        moreBlocksToBuffer: boolean;
+        progress: number;
+        inspectEntries: TBlockInspectChunkEntry[];
+    } {
         const blocks = blockMesh.getBlocks();
 
         const lightingRamp = new Map<number, number>();
@@ -177,8 +182,9 @@ export class ChunkedBufferGenerator {
 
         const numBufferBlocks = blocksEndIndex - blocksStartIndex;
 
-        const voxelChunkBuffer = (chunkIndex * AppConfig.Get.VOXEL_BUFFER_CHUNK_SIZE < blockMesh.getVoxelMesh().getVoxelCount()) ?
-            blockMesh.getVoxelMesh().getChunkedBuffer(chunkIndex) :
+        const voxelMesh = blockMesh.getVoxelMesh();
+        const voxelChunkBuffer = (numTotalBlocks === voxelMesh.getVoxelCount() && chunkIndex * AppConfig.Get.VOXEL_BUFFER_CHUNK_SIZE < voxelMesh.getVoxelCount()) ?
+            voxelMesh.getChunkedBuffer(chunkIndex) :
             undefined;
         const requiredPositionComponents = numBufferBlocks * AppConstants.VoxelMeshBufferComponentOffsets.POSITION;
         const requiredColourComponents = numBufferBlocks * AppConstants.VoxelMeshBufferComponentOffsets.COLOUR;
@@ -187,14 +193,46 @@ export class ChunkedBufferGenerator {
         const requiredNormalComponents = numBufferBlocks * AppConstants.VoxelMeshBufferComponentOffsets.NORMAL;
         const requiredIndexComponents = numBufferBlocks * AppConstants.VoxelMeshBufferComponentOffsets.INDICES;
         const sourceGeometry = voxelChunkBuffer?.buffer;
-        const canReuseVoxelGeometry = sourceGeometry !== undefined &&
+
+        let chunkAlignedWithVoxels = sourceGeometry !== undefined &&
             sourceGeometry.position.data.length >= requiredPositionComponents &&
+            sourceGeometry.voxelPosition.data.length >= requiredPositionComponents &&
             sourceGeometry.colour.data.length >= requiredColourComponents &&
             sourceGeometry.occlusion.data.length >= requiredOcclusionComponents &&
             sourceGeometry.texcoord.data.length >= requiredTexcoordComponents &&
             sourceGeometry.normal.data.length >= requiredNormalComponents &&
             sourceGeometry.indices.data.length >= requiredIndexComponents;
-        const newBuffer = BufferGenerator.createBlockMeshBuffer(numBufferBlocks, sourceGeometry);
+
+        if (chunkAlignedWithVoxels && sourceGeometry) {
+            for (let i = 0; i < numBufferBlocks; ++i) {
+                const name = blocks[blocksStartIndex + i].blockInfo.name;
+                if (name === 'minecraft:torch' || name.startsWith('minecraft:wall_torch[facing=')) {
+                    chunkAlignedWithVoxels = false;
+                    break;
+                }
+            }
+            if (chunkAlignedWithVoxels && numBufferBlocks > 0) {
+                const sampleIndices = [0, Math.floor(numBufferBlocks / 2), numBufferBlocks - 1];
+                for (const si of sampleIndices) {
+                    const bPos = blocks[blocksStartIndex + si].voxel.position;
+                    const off = si * 72;
+                    if (
+                        Math.round(sourceGeometry.voxelPosition.data[off + 0]) !== Math.round(bPos.x) ||
+                        Math.round(sourceGeometry.voxelPosition.data[off + 1]) !== Math.round(bPos.y) ||
+                        Math.round(sourceGeometry.voxelPosition.data[off + 2]) !== Math.round(bPos.z)
+                    ) {
+                        chunkAlignedWithVoxels = false;
+                        break;
+                    }
+                }
+            }
+        }
+
+        const canReuseVoxelGeometry = chunkAlignedWithVoxels;
+        const newBuffer = BufferGenerator.createBlockMeshBuffer(
+            numBufferBlocks,
+            canReuseVoxelGeometry ? sourceGeometry : undefined,
+        );
 
         if (!canReuseVoxelGeometry) {
             const cube = GeometryTemplates.getBoxBufferData(new Vector3(0, 0, 0));
@@ -280,13 +318,34 @@ export class ChunkedBufferGenerator {
         let insertIndex = 0;
         let lightingInsertIndex = 0;
         let colourErrorInsertIndex = 0;
+        const assignMeta = blockMesh.getAssignMeta();
+        const contextualAveraging = assignMeta?.contextualAveraging ?? true;
+        const inspectEntries: TBlockInspectChunkEntry[] = [];
 
-        //const blockPositionArray = new Float32Array(3);
         for (let i = 0; i < numBufferBlocks; ++i) {
             const blockIndex = i + blocksStartIndex;
-            const blockLighting = blockMesh.getBlockLighting(blocks[blockIndex].voxel.position);
+            const blockPos = blocks[blockIndex].voxel.position;
+            const blockLighting = blockMesh.getBlockLighting(blockPos);
             const voxelColour = blocks[blockIndex].voxel.colour;
             const blockData = blocks[blockIndex].blockInfo;
+            const assignEntryMeta = blockMesh.getBlockInspectMeta(blockPos.hash());
+            const faceVisibility = assignEntryMeta?.faceVisibility ?? (
+                contextualAveraging ? blockMesh.getVoxelMesh().getFaceVisibility(blockPos) : 0
+            );
+            const evalMatch = evaluateBlockColorChartMatch(
+                voxelColour,
+                blockData,
+                contextualAveraging,
+                faceVisibility,
+            );
+            const blockColourError = evalMatch.comparison.error01;
+
+            inspectEntries.push({
+                faceVisibility,
+                isFallableBlocked: assignEntryMeta?.isFallableBlocked ?? false,
+                isGrassBlocked: assignEntryMeta?.isGrassBlocked ?? false,
+                colourError: blockColourError,
+            });
 
             for (let f = 0; f < AppConstants.FACES_PER_VOXEL; ++f) {
                 const faceName = faceOrder[f];
@@ -299,28 +358,22 @@ export class ChunkedBufferGenerator {
                     newBuffer.blockTexcoord.data[insertIndex++] = texcoord.v;
 
                     newBuffer.lighting.data[lightingInsertIndex++] = faceLighting;
-                }
-                const faceColour = (faceInfo as any)?.colour ?? blockData.colour;
-                const faceColourError = computeColorChartError(voxelColour, faceColour).error01;
-                for (let v = 0; v < AppConstants.VERTICES_PER_FACE; ++v) {
-                    newBuffer.colourError.data[colourErrorInsertIndex++] = faceColourError;
+                    newBuffer.colourError.data[colourErrorInsertIndex++] = blockColourError;
                 }
             }
 
-            if (!canReuseVoxelGeometry) {
-                newBuffer.colour.data[i * 96 + 0] = voxelColour.r;
-                newBuffer.colour.data[i * 96 + 1] = voxelColour.g;
-                newBuffer.colour.data[i * 96 + 2] = voxelColour.b;
-                newBuffer.colour.data[i * 96 + 3] = voxelColour.a;
-                AppUtil.Array.repeatedFill(newBuffer.colour.data, i * 96, 4, 24);
-            }
+            newBuffer.colour.data[i * 96 + 0] = voxelColour.r;
+            newBuffer.colour.data[i * 96 + 1] = voxelColour.g;
+            newBuffer.colour.data[i * 96 + 2] = voxelColour.b;
+            newBuffer.colour.data[i * 96 + 3] = voxelColour.a;
+            AppUtil.Array.repeatedFill(newBuffer.colour.data, i * 96, 4, 24);
 
-            newBuffer.blockPosition.data[i * 72 + 0] = blocks[blockIndex].voxel.position.x;
-            newBuffer.blockPosition.data[i * 72 + 1] = blocks[blockIndex].voxel.position.y;
-            newBuffer.blockPosition.data[i * 72 + 2] = blocks[blockIndex].voxel.position.z;
+            newBuffer.blockPosition.data[i * 72 + 0] = blockPos.x;
+            newBuffer.blockPosition.data[i * 72 + 1] = blockPos.y;
+            newBuffer.blockPosition.data[i * 72 + 2] = blockPos.z;
             AppUtil.Array.repeatedFill(newBuffer.blockPosition.data, i * 72, 3, 24);
 
-            const blockTypeId = BufferGenerator.getBlockTypeId(blocks[blockIndex].blockInfo.name);
+            const blockTypeId = BufferGenerator.getBlockTypeId(blockData.name);
             newBuffer.blockTypeId.data.fill(blockTypeId, i * 24, (i + 1) * 24);
         }
 
@@ -329,6 +382,7 @@ export class ChunkedBufferGenerator {
             numElements: newBuffer.indices.data.length,
             moreBlocksToBuffer: blocksEndIndex !== numTotalBlocks,
             progress: blocksEndIndex / numTotalBlocks,
+            inspectEntries,
         };
     }
 }
@@ -589,6 +643,10 @@ export class BufferGenerator {
             normal: {
                 numComponents: 3,
                 data: new Float32Array(numVoxels * AppConstants.VoxelMeshBufferComponentOffsets.NORMAL),
+            },
+            monoWhite: {
+                numComponents: 1,
+                data: new Float32Array(numVoxels * AppConstants.COMPONENT_PER_SIZE_OFFSET),
             },
             indices: {
                 numComponents: 3,

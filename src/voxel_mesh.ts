@@ -63,7 +63,7 @@ export class VoxelMesh {
     public isOpaqueVoxelAt(pos: Vector3): boolean {
         const voxel = this.getVoxelAt(pos);
         if (voxel) {
-            return voxel.colour.a == 1.0;
+            return voxel.colour.a >= 0.99;
         }
         return false;
     }

@@ -11,12 +11,14 @@ attribute vec3 normal;
 attribute vec4 colour;
 attribute vec4 occlusion;
 attribute vec2 texcoord;
+attribute float monoWhite;
 
 varying float v_lighting;
 varying vec4 v_occlusion;
 varying vec2 v_texcoord;
 varying vec4 v_colour;
 varying highp vec3 v_voxelCentre;
+varying float v_monoWhite;
 
 vec3 light = vec3(0.78, 0.98, 0.59);
 
@@ -26,6 +28,7 @@ void main() {
     v_texcoord = texcoord;
     v_colour = colour;
     v_voxelCentre = voxelPosition;
+    v_monoWhite = monoWhite;
 
     gl_Position = u_worldViewProjection * vec4((position.xyz + u_gridOffset) * u_voxelSize, 1.0);
 }

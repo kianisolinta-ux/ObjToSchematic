@@ -9,6 +9,7 @@ import { TExporters } from './exporters/exporters';
 import { LitematicExportOptions } from './exporters/litematic_exporter';
 import { MaterialMap } from './mesh';
 import { MeshRepairStats } from './mesh_repair';
+import { IMonochromeAssignSnapshot } from './monochrome_patterns';
 import { TMessage } from './ui/console';
 import { ColourSpace } from './util';
 import { AppError } from './util/error_util';
@@ -230,12 +231,40 @@ export namespace AssignParams {
         colourStyleStrength?: number,
         materialFilter?: TMaterialFilter,
         maxBlockTypes?: number,
+        dichromeMonochromeMode?: boolean,
+        dichromeMonochromeSettings?: IMonochromeAssignSnapshot,
+        dichromeMonochromeData?: {
+            coords: Int32Array;
+            states: Uint8Array;
+        },
     }
 
     export type Output = {
 
     }
 }
+
+export type TAssignInspectMeta = {
+    algorithm: TBlockSelectionAlgorithm,
+    dithering: TDithering,
+    errorWeight: number,
+    contextualAveraging: boolean,
+    fallable: FallableBehaviour,
+    resolution: RGBAUtil.TColourAccuracy,
+    materialFilter: TMaterialFilter,
+    blockFilter: boolean,
+    maxBlockTypes: number,
+    calculateLighting: boolean,
+    hasColourGrading: boolean,
+    activePalette: string[],
+};
+
+export type TBlockInspectChunkEntry = {
+    faceVisibility: number,
+    isFallableBlocked: boolean,
+    isGrassBlocked: boolean,
+    colourError: number,
+};
 
 export namespace RenderNextBlockMeshChunkParams {
     export type Input = {
@@ -249,6 +278,8 @@ export namespace RenderNextBlockMeshChunkParams {
         atlasSize: number,
         moreBlocksToBuffer: boolean,
         isFirstChunk: boolean,
+        assignMeta?: TAssignInspectMeta,
+        blockInspectMeta?: TBlockInspectChunkEntry[],
     }
 }
 

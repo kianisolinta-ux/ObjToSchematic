@@ -47,6 +47,7 @@ export class AppContext {
     private _currentVoxelDesiredHeight: number;
     private _pendingVoxelDeltas: Map<number, TVoxelDeltaRecord>;
     private _isDeltaSyncRunning: boolean;
+    private _deltaSyncPromise: Promise<void> | null;
 
     private constructor() {
         this._workerController = new WorkerController();
@@ -61,6 +62,7 @@ export class AppContext {
         this._currentVoxelDesiredHeight = 80;
         this._pendingVoxelDeltas = new Map();
         this._isDeltaSyncRunning = false;
+        this._deltaSyncPromise = null;
     }
 
     public isActionBusy(): boolean {
@@ -612,7 +614,7 @@ export class AppContext {
             this._pendingVoxelDeltas.set(key, d);
         }
         if (!this._isDeltaSyncRunning) {
-            void this._flushVoxelDeltaSync();
+            this._deltaSyncPromise = this._flushVoxelDeltaSync();
         }
     }
 
@@ -636,6 +638,7 @@ export class AppContext {
             }
         } finally {
             this._isDeltaSyncRunning = false;
+            this._deltaSyncPromise = null;
         }
     }
 
@@ -799,10 +802,15 @@ export class AppContext {
         const components = UI.Get.layout.assign.components;
 
         const blockSelectionAlgorithm = components.blockSelectionAlgorithm.getValue();
-        const isMultiBlockWeighted = blockSelectionAlgorithm === 'dichrome' || blockSelectionAlgorithm === 'polychrome';
-        const selectedBlocks = isMultiBlockWeighted ?
-            components.dichromePalette.getValue() :
-            components.blockPalette.getValue().getBlocks();
+        const isDichrome = blockSelectionAlgorithm === 'dichrome';
+        const isPolychrome = blockSelectionAlgorithm === 'polychrome';
+        const isMultiBlockWeighted = isDichrome || isPolychrome;
+        const dichromeMonochromeMode = isDichrome && Boolean(components.dichromeMonochromeMode.getValue());
+        const selectedBlocks = dichromeMonochromeMode ?
+            components.dichromeMonoBlocks.getValue() :
+            isMultiBlockWeighted ?
+                components.dichromePalette.getValue() :
+                components.blockPalette.getValue().getBlocks();
         if (isMultiBlockWeighted) {
             const uniqueBlocks = new Set(selectedBlocks);
             if (selectedBlocks.length < 2 || uniqueBlocks.size < 2) {
@@ -820,6 +828,16 @@ export class AppContext {
             return false;
         }
 
+        if (this._deltaSyncPromise) {
+            await this._deltaSyncPromise;
+        } else if (this._pendingVoxelDeltas.size > 0) {
+            await this._flushVoxelDeltaSync();
+        }
+
+        const precomputedMono = dichromeMonochromeMode ?
+            Renderer.Get.getPrecomputedVoxelMonochromeData() :
+            undefined;
+
         AppConsole.info(LOC('assign.loading_block_mesh'));
         {
             // Instruct the worker to perform the job and await the result
@@ -832,6 +850,11 @@ export class AppContext {
                     blockPalette: selectedBlocks,
                     blockSelectionAlgorithm: blockSelectionAlgorithm,
                     dichromeToneBias: components.dichromeToneBias.getValue(),
+                    dichromeMonochromeMode,
+                    dichromeMonochromeSettings: precomputedMono?.snapshot,
+                    dichromeMonochromeData: precomputedMono ?
+                        { coords: precomputedMono.coords, states: precomputedMono.states } :
+                        undefined,
                     dithering: components.dithering.getValue(),
                     ditheringMagnitude: components.ditheringMagnitude.getValue(),
                     blockFilter: components.blockFilter.getValue(),

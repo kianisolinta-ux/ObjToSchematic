@@ -42,9 +42,10 @@ export namespace RGBAUtil {
     }
 
     export function toHexString(a: RGBA) {
-        const r = Math.floor(255 * a.r).toString(16).padStart(2, '0');
-        const g = Math.floor(255 * a.g).toString(16).padStart(2, '0');
-        const b = Math.floor(255 * a.b).toString(16).padStart(2, '0');
+        const clamp01 = (v: number) => Math.max(0, Math.min(1, v));
+        const r = Math.round(255 * clamp01(a.r)).toString(16).padStart(2, '0');
+        const g = Math.round(255 * clamp01(a.g)).toString(16).padStart(2, '0');
+        const b = Math.round(255 * clamp01(a.b)).toString(16).padStart(2, '0');
         return `#${r}${g}${b}`;
     }
 

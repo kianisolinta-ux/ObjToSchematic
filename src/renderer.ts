@@ -12,15 +12,20 @@ import { DebugGeometryTemplates } from './geometry';
 import { InteractionManager } from './interaction';
 import { MaterialType, SolidMaterial, TexturedMaterial } from './mesh';
 import {
+    buildMonochromeSnapshotSignature,
     clampMonoBrightness,
     clampMonoContrast,
     clampMonoRotationDeg,
     clampMonoScale,
-    computeMonoTileSize,
+    computeMonochromeStateGrid,
+    computeMonoTileSizeFromDefaultPx,
     DEFAULT_MONOCHROME_SETTINGS,
-    generateMonochromePatternData,
-    getMonochromePatternSpec,
+    getCustomMonochromePatternById,
+    getMonochromePatternDescriptor,
+    IMonochromeAssignSnapshot,
+    isBuiltinMonochromePatternId,
     isColourToneSupportedForMesh,
+    loadCustomMonochromePatterns,
     patternBytesToRGBA,
     projectionToInt,
     TColourToneMode,
@@ -61,7 +66,7 @@ import {
     VoxelEditInput,
     VoxelMaskSet,
 } from './voxel_edit_engine';
-import { RenderMeshParams, RenderNextBlockMeshChunkParams, RenderNextVoxelMeshChunkParams, TVoxelDeltaRecord } from './worker_types';
+import { RenderMeshParams, RenderNextBlockMeshChunkParams, RenderNextVoxelMeshChunkParams, TAssignInspectMeta, TVoxelDeltaRecord } from './worker_types';
 
 export interface IBlockInspectData {
     gridPos: [number, number, number];
@@ -69,6 +74,8 @@ export interface IBlockInspectData {
     sourceColour: RGBA;
     colourError: number;
     faceVisibility?: number;
+    isFallableBlocked?: boolean;
+    isGrassBlocked?: boolean;
 }
 
 /* eslint-disable */
@@ -145,7 +152,13 @@ export class Renderer {
     private _voxelEditGrid: VoxelEditGrid = new VoxelEditGrid();
     private _voxelEditHistory: VoxelEditHistory = new VoxelEditHistory(100);
     private _voxelMaskSet: VoxelMaskSet = new VoxelMaskSet();
-    private _spatialVoxelChunks: Map<number, { bufferInfo: twgl.BufferInfo; numElements: number; faceCount: number }> = new Map();
+    private _spatialVoxelChunks: Map<number, {
+        bufferInfo: twgl.BufferInfo;
+        numElements: number;
+        faceCount: number;
+        faceVoxelKeys: Float64Array;
+        monoWhiteData: Float32Array;
+    }> = new Map();
     private _voxelAmbientOcclusion: boolean = true;
     private _maskOverlayBuffer?: RenderBuffer;
     private _maskOverlayVersion: number = -1;
@@ -159,6 +172,7 @@ export class Renderer {
     private _blockBuffer?: twgl.BufferInfo[];
     private _blockSelectionData: Array<{ position: [number, number, number], id: number }> = [];
     private _blockInspectData: Map<number, IBlockInspectData> = new Map();
+    private _assignInspectMeta?: TAssignInspectMeta;
     private _blockEditGrid: VoxelEditGrid = new VoxelEditGrid();
     private _blockYs: number[] = [];
     private _selectedBlockNames: Set<string> = new Set<string>();
@@ -188,6 +202,10 @@ export class Renderer {
     private _meshMonoCenter: [number, number, number] = [0, 0, 0];
     private _meshMonoScale: number = 1.0;
     private _monoPatternTextures: Map<TMonochromePatternId, WebGLTexture> = new Map();
+    private _voxelMonoCacheKey: string = '';
+    private _voxelMonoValues: Map<number, 0 | 1> = new Map();
+    private _voxelMonoCoords: Int32Array = new Int32Array(0);
+    private _voxelMonoStates: Uint8Array = new Uint8Array(0);
 
     private _gridBuffers: {
         x: { [meshType: string]: RenderBuffer };
@@ -541,6 +559,7 @@ export class Renderer {
             this._blockBuffer = undefined;
         }
         this._blockInspectData.clear();
+        this._assignInspectMeta = undefined;
     }
 
     public clearMesh() {
@@ -557,6 +576,7 @@ export class Renderer {
         this._editPreviewVoxels = [];
         this._editPreviewBuffer = undefined;
         this._voxelDataCache = null;
+        this._invalidateVoxelMonoCache();
         this._disposeBlockBuffers();
         this._blockSelectionData = [];
         this._blockEditGrid.clear();
@@ -734,6 +754,7 @@ export class Renderer {
             const chunkMesh = buildSpatialChunkMeshData(this._voxelEditGrid, chunkKey, {
                 enableAmbientOcclusion: this._voxelAmbientOcclusion,
                 overrideCorner: AppConfig.Get.AMBIENT_OCCLUSION_OVERRIDE_CORNER,
+                getVoxelMonoWhite: (vKey) => (this._voxelMonoValues.get(vKey) ?? 0),
             });
             if (chunkMesh && chunkMesh.numElements > 0) {
                 const bufferInfo = twgl.createBufferInfoFromArrays(this._gl, chunkMesh.buffer);
@@ -741,6 +762,8 @@ export class Renderer {
                     bufferInfo,
                     numElements: chunkMesh.numElements,
                     faceCount: chunkMesh.faceCount,
+                    faceVoxelKeys: chunkMesh.faceVoxelKeys,
+                    monoWhiteData: chunkMesh.monoWhiteData,
                 });
             }
         }
@@ -759,6 +782,7 @@ export class Renderer {
             this._editPreviewVoxels = [];
             this._editPreviewBuffer = undefined;
             this._voxelDataCache = null;
+            this._invalidateVoxelMonoCache();
             this._voxelAmbientOcclusion = params.enableAmbientOcclusion ?? true;
             this._voxelBuffer = [];
         }
@@ -804,6 +828,9 @@ export class Renderer {
             this._voxelBuffer?.push(twgl.createBufferInfoFromArrays(this._gl, params.buffer.buffer));
         } else {
             this._disposeRawVoxelBuffers();
+            if (this._colourToneMode === 'monochrome') {
+                this._ensureVoxelMonochromeCache();
+            }
             this._rebuildSpatialVoxelChunks(this._voxelEditGrid.getChunkKeys());
         }
 
@@ -859,6 +886,7 @@ export class Renderer {
             this._blockSelectionData = [];
             this._blockEditGrid.clear();
             this._blockYs = [];
+            this._assignInspectMeta = params.assignMeta;
 
             // re-create objects, due to serialization.
             const min = new Vector3(0, 0, 0);
@@ -868,6 +896,8 @@ export class Renderer {
 
             this._blockBounds = new Bounds(min, max);
             this._sliceHeight = this._blockBounds.min.y;
+        } else if (params.assignMeta) {
+            this._assignInspectMeta = params.assignMeta;
         }
 
         this._blockBuffer?.push(twgl.createBufferInfoFromArrays(this._gl, params.buffer.buffer));
@@ -876,6 +906,7 @@ export class Renderer {
         const blockTypeIds = params.buffer.buffer.blockTypeId.data as Float32Array;
         const blockColours = params.buffer.buffer.colour.data as Float32Array;
         const blockErrors = params.buffer.buffer.colourError.data as Float32Array;
+        const chunkInspectMeta = params.blockInspectMeta;
         const opaqueDummy = { r: 1, g: 1, b: 1, a: 1 };
         for (let i = 0; i < blockTypeIds.length; i += 24) {
             const blockIdx = i / 24;
@@ -900,11 +931,15 @@ export class Renderer {
                     a: blockColours[cOff + 3],
                 } :
                 (fallbackVoxel ? { ...fallbackVoxel.colour } : { ...opaqueDummy });
+            const inspectMeta = chunkInspectMeta?.[blockIdx];
             this._blockInspectData.set(encodeVoxelKey(ix, iy, iz), {
                 gridPos: [ix, iy, iz],
                 blockName: BufferGenerator.getBlockNameById(typeId) ?? 'minecraft:stone',
                 sourceColour,
-                colourError: blockErrors[i] ?? 0,
+                colourError: inspectMeta?.colourError ?? (blockErrors[i] ?? 0),
+                faceVisibility: inspectMeta?.faceVisibility,
+                isFallableBlocked: inspectMeta?.isFallableBlocked,
+                isGrassBlocked: inspectMeta?.isGrassBlocked,
             });
             this._blockEditGrid.setVoxel(bx, by, bz, opaqueDummy, false);
             this._blockYs.push(by);
@@ -1062,14 +1097,14 @@ export class Renderer {
         if (cached) {
             return cached;
         }
-        const spec = getMonochromePatternSpec(patternId);
-        const bytes = generateMonochromePatternData(patternId);
-        const rgba = patternBytesToRGBA(bytes);
-        const filter = spec.nearest ? this._gl.NEAREST : this._gl.LINEAR;
+        const customPatterns = loadCustomMonochromePatterns();
+        const desc = getMonochromePatternDescriptor(patternId, customPatterns);
+        const rgba = patternBytesToRGBA(desc.bytes);
+        const filter = desc.nearest ? this._gl.NEAREST : this._gl.LINEAR;
         const texture = twgl.createTexture(this._gl, {
             src: rgba,
-            width: spec.size,
-            height: spec.size,
+            width: desc.size,
+            height: desc.size,
             wrap: this._gl.REPEAT,
             min: filter,
             mag: filter,
@@ -1079,9 +1114,35 @@ export class Renderer {
         return texture;
     }
 
+    public invalidateCustomMonochromeTexture(patternId?: string): void {
+        if (patternId) {
+            const tex = this._monoPatternTextures.get(patternId);
+            if (tex) {
+                this._gl.deleteTexture(tex);
+                this._monoPatternTextures.delete(patternId);
+            }
+        } else {
+            for (const [id, tex] of Array.from(this._monoPatternTextures.entries())) {
+                if (!isBuiltinMonochromePatternId(id)) {
+                    this._gl.deleteTexture(tex);
+                    this._monoPatternTextures.delete(id);
+                }
+            }
+        }
+        if (patternId && this._monoPatternId === patternId) {
+            const exists = Boolean(getCustomMonochromePatternById(patternId));
+            if (!exists) {
+                this._monoPatternId = 'circles';
+            }
+        }
+        this.forceRedraw();
+    }
+
     private _getMonoSharedUniforms(modelCenter: [number, number, number], modelScale: number) {
+        const customPatterns = loadCustomMonochromePatterns();
+        const desc = getMonochromePatternDescriptor(this._monoPatternId, customPatterns);
         const monoTex = this._getOrCreateMonoPatternTexture(this._monoPatternId);
-        const monoTileSize = computeMonoTileSize(this._monoPatternId, this._monoPatternScale);
+        const monoTileSize = computeMonoTileSizeFromDefaultPx(desc.defaultTilePx, this._monoPatternScale);
         const rad = (this._monoRotationDeg * Math.PI) / 180.0;
         return {
             u_colourFilterMode: this._getColourFilterModeInt(),
@@ -1093,7 +1154,7 @@ export class Renderer {
             u_monoContrast: this._monoContrast,
             u_monoBrightness: this._monoBrightness,
             u_monoProjection: projectionToInt(this._monoProjection),
-            u_monoUse3DNoise: this._monoPatternId === 'noise',
+            u_monoUse3DNoise: desc.use3DNoise,
             u_monoPatternScale: this._monoPatternScale,
         };
     }
@@ -1133,31 +1194,92 @@ export class Renderer {
         });
     }
 
+    private _invalidateVoxelMonoCache(): void {
+        this._voxelMonoCacheKey = '';
+        this._voxelMonoValues.clear();
+        this._voxelMonoCoords = new Int32Array(0);
+        this._voxelMonoStates = new Uint8Array(0);
+    }
+
+    private _syncSpatialChunksMonoAttribute(): void {
+        if (this._spatialVoxelChunks.size === 0) {
+            return;
+        }
+        let rebound = false;
+        this._spatialVoxelChunks.forEach((entry) => {
+            const attrib = entry.bufferInfo.attribs?.monoWhite;
+            if (!attrib || !attrib.buffer) {
+                return;
+            }
+            const data = entry.monoWhiteData;
+            const keys = entry.faceVoxelKeys;
+            for (let f = 0; f < entry.faceCount; ++f) {
+                const val = this._voxelMonoValues.get(keys[f]) ?? 0;
+                const base = f * 4;
+                data[base + 0] = val;
+                data[base + 1] = val;
+                data[base + 2] = val;
+                data[base + 3] = val;
+            }
+            this._gl.bindBuffer(this._gl.ARRAY_BUFFER, attrib.buffer);
+            this._gl.bufferSubData(this._gl.ARRAY_BUFFER, 0, data);
+            rebound = true;
+        });
+        if (rebound) {
+            this._gl.bindBuffer(this._gl.ARRAY_BUFFER, null);
+        }
+    }
+
+    private _ensureVoxelMonochromeCache(): void {
+        const snapshot = this.getMonochromeAssignSnapshot();
+        const cacheKey = `${this._voxelEditGrid.version}|${buildMonochromeSnapshotSignature(snapshot)}`;
+        if (this._voxelMonoCacheKey === cacheKey) {
+            return;
+        }
+
+        const bounds = this._voxelEditGrid.getBounds();
+        if (!bounds || this._voxelEditGrid.size === 0) {
+            this._voxelMonoValues.clear();
+            this._voxelMonoCoords = new Int32Array(0);
+            this._voxelMonoStates = new Uint8Array(0);
+            this._voxelMonoCacheKey = cacheKey;
+            return;
+        }
+
+        const computed = computeMonochromeStateGrid(
+            this._voxelEditGrid,
+            bounds,
+            snapshot,
+        );
+        this._voxelMonoValues = computed.valuesByKey;
+        this._voxelMonoCoords = computed.coords;
+        this._voxelMonoStates = computed.states;
+        this._voxelMonoCacheKey = cacheKey;
+        this._syncSpatialChunksMonoAttribute();
+    }
+
+    public getPrecomputedVoxelMonochromeData() {
+        this._ensureVoxelMonochromeCache();
+        return {
+            snapshot: this.getMonochromeAssignSnapshot(),
+            coords: this._voxelMonoCoords,
+            states: this._voxelMonoStates,
+        };
+    }
+
     private _drawVoxelMesh() {
         this._gl.enable(this._gl.CULL_FACE);
         const shader = ShaderManager.Get.voxelProgram;
-        const voxelBounds = this._voxelEditGrid.getBounds();
-        const voxelCenter: [number, number, number] = voxelBounds ?
-            [
-                (voxelBounds.minX + voxelBounds.maxX) * 0.5,
-                (voxelBounds.minY + voxelBounds.maxY) * 0.5,
-                (voxelBounds.minZ + voxelBounds.maxZ) * 0.5,
-            ] :
-            [0, 0, 0];
-        const voxelScale = voxelBounds ?
-            Math.max(
-                1.0,
-                voxelBounds.maxX - voxelBounds.minX,
-                voxelBounds.maxY - voxelBounds.minY,
-                voxelBounds.maxZ - voxelBounds.minZ,
-            ) :
-            1.0;
+        const filterMode = this._getColourFilterModeInt();
+        if (filterMode === 2 && this._voxelEditGrid.size > 0 && this._allVoxelChunks) {
+            this._ensureVoxelMonochromeCache();
+        }
         const uniforms = {
             u_worldViewProjection: this.getPreviewWorldViewProjection(),
             u_voxelSize: this._voxelSize,
             u_gridOffset: this._gridOffset.toArray(),
             u_ambientOcclusion: this._voxelAmbientOcclusion && this._allVoxelChunks,
-            ...this._getMonoSharedUniforms(voxelCenter, voxelScale),
+            u_colourFilterMode: filterMode,
         };
         if (this._spatialVoxelChunks.size > 0) {
             this._gl.useProgram(shader.program);
@@ -1341,6 +1463,10 @@ export class Renderer {
         return !AppRuntimeConstants.Get.TRANSPARENT_BLOCKS.has(neighbor.blockName) && neighbor.sourceColour.a >= 0.99;
     }
 
+    public getAssignInspectMeta(): TAssignInspectMeta | undefined {
+        return this._assignInspectMeta;
+    }
+
     public getBlockInspectData(x: number, y: number, z: number): IBlockInspectData | undefined {
         const ix = Math.round(x);
         const iy = Math.round(y);
@@ -1349,13 +1475,16 @@ export class Renderer {
         if (!data) {
             return undefined;
         }
-        let faceVisibility = 0;
-        if (!this._isOpaqueInspectedBlockAt(ix, iy + 1, iz)) faceVisibility |= EFaceVisibility.Up;
-        if (!this._isOpaqueInspectedBlockAt(ix, iy - 1, iz)) faceVisibility |= EFaceVisibility.Down;
-        if (!this._isOpaqueInspectedBlockAt(ix + 1, iy, iz)) faceVisibility |= EFaceVisibility.North;
-        if (!this._isOpaqueInspectedBlockAt(ix - 1, iy, iz)) faceVisibility |= EFaceVisibility.South;
-        if (!this._isOpaqueInspectedBlockAt(ix, iy, iz + 1)) faceVisibility |= EFaceVisibility.East;
-        if (!this._isOpaqueInspectedBlockAt(ix, iy, iz - 1)) faceVisibility |= EFaceVisibility.West;
+        let faceVisibility = data.faceVisibility;
+        if (faceVisibility === undefined) {
+            faceVisibility = 0;
+            if (!this._isOpaqueInspectedBlockAt(ix, iy + 1, iz)) faceVisibility |= EFaceVisibility.Up;
+            if (!this._isOpaqueInspectedBlockAt(ix, iy - 1, iz)) faceVisibility |= EFaceVisibility.Down;
+            if (!this._isOpaqueInspectedBlockAt(ix + 1, iy, iz)) faceVisibility |= EFaceVisibility.North;
+            if (!this._isOpaqueInspectedBlockAt(ix - 1, iy, iz)) faceVisibility |= EFaceVisibility.South;
+            if (!this._isOpaqueInspectedBlockAt(ix, iy, iz + 1)) faceVisibility |= EFaceVisibility.East;
+            if (!this._isOpaqueInspectedBlockAt(ix, iy, iz - 1)) faceVisibility |= EFaceVisibility.West;
+        }
         return {
             ...data,
             faceVisibility,
@@ -1431,9 +1560,43 @@ export class Renderer {
         return this._monoPatternId;
     }
 
-    public setMonochromePattern(patternId: TMonochromePatternId): void {
-        this._monoPatternId = patternId;
+    public setMonochromePattern(patternId: TMonochromePatternId, applySavedTuning = true): void {
+        if (!isBuiltinMonochromePatternId(patternId)) {
+            const custom = getCustomMonochromePatternById(patternId);
+            if (custom) {
+                this._monoPatternId = custom.id;
+                if (applySavedTuning) {
+                    if (custom.scale !== undefined) this._monoPatternScale = clampMonoScale(custom.scale);
+                    if (custom.rotationDeg !== undefined) this._monoRotationDeg = clampMonoRotationDeg(custom.rotationDeg);
+                    if (custom.contrast !== undefined) this._monoContrast = clampMonoContrast(custom.contrast);
+                    if (custom.brightness !== undefined) this._monoBrightness = clampMonoBrightness(custom.brightness);
+                    if (custom.projection !== undefined) this._monoProjection = custom.projection;
+                }
+            } else {
+                this._monoPatternId = 'circles';
+            }
+        } else {
+            this._monoPatternId = patternId;
+        }
         this.forceRedraw();
+    }
+
+    public getMonochromeAssignSnapshot(): IMonochromeAssignSnapshot {
+        const customPatterns = loadCustomMonochromePatterns();
+        const desc = getMonochromePatternDescriptor(this._monoPatternId, customPatterns);
+        return {
+            patternId: desc.id,
+            scale: this._monoPatternScale,
+            rotationDeg: this._monoRotationDeg,
+            contrast: this._monoContrast,
+            brightness: this._monoBrightness,
+            projection: this._monoProjection,
+            patternBytes: desc.use3DNoise ? undefined : Array.from(desc.bytes),
+            patternSize: desc.size,
+            patternNearest: desc.nearest,
+            patternDefaultTilePx: desc.defaultTilePx,
+            use3DNoise: desc.use3DNoise,
+        };
     }
 
     public getMonochromeScale(): number {
@@ -1757,6 +1920,9 @@ export class Renderer {
 
         this._voxelEditHistory.push(res.transaction);
         this._voxelDataCache = null;
+        if (this.isMonochromeEnabled()) {
+            this._ensureVoxelMonochromeCache();
+        }
         this._rebuildSpatialVoxelChunks(res.dirtyChunks);
 
         if (this._voxelMaskSet.pruneMissing(this._voxelEditGrid) > 0) {
@@ -1799,6 +1965,9 @@ export class Renderer {
         const res = this._voxelEditHistory.undo(this._voxelEditGrid);
         if (!res) return false;
         this._voxelDataCache = null;
+        if (this.isMonochromeEnabled()) {
+            this._ensureVoxelMonochromeCache();
+        }
         this._rebuildSpatialVoxelChunks(res.dirtyChunks);
         if (this._voxelMaskSet.pruneMissing(this._voxelEditGrid) > 0) {
             this._maskOverlayBuffer = undefined;
@@ -1826,6 +1995,9 @@ export class Renderer {
         const res = this._voxelEditHistory.redo(this._voxelEditGrid);
         if (!res) return false;
         this._voxelDataCache = null;
+        if (this.isMonochromeEnabled()) {
+            this._ensureVoxelMonochromeCache();
+        }
         this._rebuildSpatialVoxelChunks(res.dirtyChunks);
         if (this._voxelMaskSet.pruneMissing(this._voxelEditGrid) > 0) {
             this._maskOverlayBuffer = undefined;
@@ -1958,46 +2130,6 @@ export class Renderer {
         this.forceRedraw();
     }
 
-    private _addFaceQuadHighlight(
-        buffer: RenderBuffer,
-        center: Vector3,
-        faceNormal: readonly [number, number, number],
-        half: number,
-        colour: RGBA,
-    ): void {
-        const [nx, ny, nz] = faceNormal;
-        const offset = half * 1.012;
-        const fc = new Vector3(
-            center.x + nx * offset,
-            center.y + ny * offset,
-            center.z + nz * offset,
-        );
-        const span = half * 0.96;
-        let c0: Vector3;
-        let c1: Vector3;
-        let c2: Vector3;
-        let c3: Vector3;
-        if (Math.abs(nx) > 0.5) {
-            c0 = new Vector3(fc.x, fc.y - span, fc.z - span);
-            c1 = new Vector3(fc.x, fc.y + span, fc.z - span);
-            c2 = new Vector3(fc.x, fc.y + span, fc.z + span);
-            c3 = new Vector3(fc.x, fc.y - span, fc.z + span);
-        } else if (Math.abs(ny) > 0.5) {
-            c0 = new Vector3(fc.x - span, fc.y, fc.z - span);
-            c1 = new Vector3(fc.x + span, fc.y, fc.z - span);
-            c2 = new Vector3(fc.x + span, fc.y, fc.z + span);
-            c3 = new Vector3(fc.x - span, fc.y, fc.z + span);
-        } else {
-            c0 = new Vector3(fc.x - span, fc.y - span, fc.z);
-            c1 = new Vector3(fc.x + span, fc.y - span, fc.z);
-            c2 = new Vector3(fc.x + span, fc.y + span, fc.z);
-            c3 = new Vector3(fc.x - span, fc.y + span, fc.z);
-        }
-        buffer.add(DebugGeometryTemplates.line(c0, c1, colour));
-        buffer.add(DebugGeometryTemplates.line(c1, c2, colour));
-        buffer.add(DebugGeometryTemplates.line(c2, c3, colour));
-        buffer.add(DebugGeometryTemplates.line(c3, c0, colour));
-    }
 
     private _drawEditOverlays(): void {
         if (!this._hasActiveVoxelOrBlockModel()) return;
@@ -2056,64 +2188,112 @@ export class Renderer {
 
         if (!hovered && !selected) return;
 
-        const grey: RGBA = { r: 0.65, g: 0.65, b: 0.65, a: 1.0 };
-        const faceHighlight: RGBA = { r: 0.38, g: 0.86, b: 1.0, a: 1.0 };
+        const darkInk: RGBA = { r: 0.03, g: 0.05, b: 0.09, a: 0.96 };
+        const cyanBright: RGBA = { r: 0.13, g: 0.88, b: 1.0, a: 1.0 };
+        const cyanTintCube: RGBA = { r: 0.13, g: 0.83, b: 0.95, a: 0.18 };
+        const cyanTintFace: RGBA = { r: 0.16, g: 0.88, b: 1.0, a: 0.30 };
         const white: RGBA = { r: 1.0, g: 1.0, b: 1.0, a: 1.0 };
+        const selectedTintCube: RGBA = { r: 1.0, g: 1.0, b: 1.0, a: 0.22 };
+        const selectedTintFace: RGBA = { r: 0.35, g: 0.95, b: 1.0, a: 0.38 };
 
-        const buffer = new RenderBuffer([
+        const lineBuffer = new RenderBuffer([
+            { name: 'position', numComponents: 3 },
+            { name: 'colour', numComponents: 4 },
+        ]);
+        const triBuffer = new RenderBuffer([
             { name: 'position', numComponents: 3 },
             { name: 'colour', numComponents: 4 },
         ]);
 
+        const half = this._voxelSize * 0.5;
         const camDist = ArcballCamera.Get.getDistance();
         const dotRadius = Math.max(0.0005, camDist * 0.00375);
+
+        const addBoxTargetHighlight = (
+            center: Vector3,
+            faceNormal: readonly [number, number, number] | undefined,
+            isSelected: boolean,
+        ) => {
+            if (isSelected) {
+                triBuffer.add(DebugGeometryTemplates.solidCube(center, this._voxelSize * 1.003, selectedTintCube));
+                if (faceNormal) {
+                    triBuffer.add(DebugGeometryTemplates.faceFillQuad(center, faceNormal, half, 0.86, selectedTintFace, 1.008));
+                    triBuffer.add(DebugGeometryTemplates.faceFrameRibbon(center, faceNormal, half, 1.02, 0.28, darkInk, 1.011));
+                    triBuffer.add(DebugGeometryTemplates.faceFrameRibbon(center, faceNormal, half, 0.99, 0.18, white, 1.013));
+                    triBuffer.add(DebugGeometryTemplates.faceFrameRibbon(center, faceNormal, half, 0.91, 0.09, cyanBright, 1.015));
+                }
+                lineBuffer.add(DebugGeometryTemplates.cube(center, this._voxelSize * 1.004, darkInk));
+                lineBuffer.add(DebugGeometryTemplates.cube(center, this._voxelSize * 1.007, white));
+                lineBuffer.add(DebugGeometryTemplates.cube(center, this._voxelSize * 1.011, cyanBright));
+            } else {
+                triBuffer.add(DebugGeometryTemplates.solidCube(center, this._voxelSize * 1.002, cyanTintCube));
+                if (faceNormal) {
+                    triBuffer.add(DebugGeometryTemplates.faceFillQuad(center, faceNormal, half, 0.88, cyanTintFace, 1.007));
+                    triBuffer.add(DebugGeometryTemplates.faceFrameRibbon(center, faceNormal, half, 1.01, 0.22, darkInk, 1.010));
+                    triBuffer.add(DebugGeometryTemplates.faceFrameRibbon(center, faceNormal, half, 0.98, 0.14, cyanBright, 1.012));
+                }
+                lineBuffer.add(DebugGeometryTemplates.cube(center, this._voxelSize * 1.003, darkInk));
+                lineBuffer.add(DebugGeometryTemplates.cube(center, this._voxelSize * 1.006, cyanBright));
+            }
+        };
 
         // 1. Draw hovered if present and different from selected
         if (hovered && (!selected || !interaction.targetsEqual(hovered, selected))) {
             if (activeType === MeshType.TriangleMesh && hovered.type === 'mesh') {
-                buffer.add(DebugGeometryTemplates.dot(hovered.position, dotRadius, grey, hovered.normal));
+                lineBuffer.add(DebugGeometryTemplates.dot(hovered.position, dotRadius * 1.15, cyanBright, hovered.normal));
             } else if (activeType === MeshType.VoxelMesh && hovered.type === 'voxel') {
-                buffer.add(DebugGeometryTemplates.cube(hovered.center, this._voxelSize * 1.002, grey));
-                if (hovered.faceNormal) {
-                    this._addFaceQuadHighlight(buffer, hovered.center, hovered.faceNormal, this._voxelSize * 0.5, faceHighlight);
-                }
+                addBoxTargetHighlight(hovered.center, hovered.faceNormal, false);
             } else if (activeType === MeshType.BlockMesh && hovered.type === 'block') {
-                buffer.add(DebugGeometryTemplates.cube(hovered.center, this._voxelSize * 1.002, grey));
-                if (hovered.faceNormal) {
-                    this._addFaceQuadHighlight(buffer, hovered.center, hovered.faceNormal, this._voxelSize * 0.5, faceHighlight);
-                }
+                addBoxTargetHighlight(hovered.center, hovered.faceNormal, false);
             }
         }
 
         // 2. Draw selected if present
         if (selected) {
             if (activeType === MeshType.TriangleMesh && selected.type === 'mesh') {
-                buffer.add(DebugGeometryTemplates.dot(selected.position, dotRadius * 1.25, white, selected.normal));
+                lineBuffer.add(DebugGeometryTemplates.dot(selected.position, dotRadius * 1.35, white, selected.normal));
             } else if (activeType === MeshType.VoxelMesh && selected.type === 'voxel') {
-                buffer.add(DebugGeometryTemplates.cube(selected.center, this._voxelSize * 1.002, white));
-                buffer.add(DebugGeometryTemplates.cube(selected.center, this._voxelSize * 1.004, white));
-                if (selected.faceNormal) {
-                    this._addFaceQuadHighlight(buffer, selected.center, selected.faceNormal, this._voxelSize * 0.5, faceHighlight);
-                }
+                addBoxTargetHighlight(selected.center, selected.faceNormal, true);
             } else if (activeType === MeshType.BlockMesh && selected.type === 'block') {
-                buffer.add(DebugGeometryTemplates.cube(selected.center, this._voxelSize * 1.002, white));
-                buffer.add(DebugGeometryTemplates.cube(selected.center, this._voxelSize * 1.004, white));
-                if (selected.faceNormal) {
-                    this._addFaceQuadHighlight(buffer, selected.center, selected.faceNormal, this._voxelSize * 0.5, faceHighlight);
-                }
+                addBoxTargetHighlight(selected.center, selected.faceNormal, true);
             }
         }
 
-        if (buffer.getCount() > 0) {
+        const wvp = (activeType === MeshType.VoxelMesh || activeType === MeshType.BlockMesh) ?
+            this.getPreviewWorldViewProjection() :
+            ArcballCamera.Get.getWorldViewProjection();
+
+        if (triBuffer.getCount() > 0 || lineBuffer.getCount() > 0) {
             this._gl.enable(this._gl.DEPTH_TEST);
             this._gl.depthFunc(this._gl.LEQUAL);
             this._gl.depthMask(false);
-            this._drawBuffer(this._gl.LINES, buffer.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
-                u_worldViewProjection: (activeType === MeshType.VoxelMesh || activeType === MeshType.BlockMesh) ?
-                    this.getPreviewWorldViewProjection() :
-                    ArcballCamera.Get.getWorldViewProjection(),
-                u_worldOffset: [0, 0, 0],
-            });
+            this._gl.enable(this._gl.BLEND);
+            this._gl.blendFuncSeparate(
+                this._gl.SRC_ALPHA,
+                this._gl.ONE_MINUS_SRC_ALPHA,
+                this._gl.ONE,
+                this._gl.ONE_MINUS_SRC_ALPHA,
+            );
+
+            if (triBuffer.getCount() > 0) {
+                const wasCullFace = this._gl.isEnabled(this._gl.CULL_FACE);
+                this._gl.disable(this._gl.CULL_FACE);
+                this._drawBuffer(this._gl.TRIANGLES, triBuffer.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
+                    u_worldViewProjection: wvp,
+                    u_worldOffset: [0, 0, 0],
+                });
+                if (wasCullFace) {
+                    this._gl.enable(this._gl.CULL_FACE);
+                }
+            }
+
+            if (lineBuffer.getCount() > 0) {
+                this._drawBuffer(this._gl.LINES, lineBuffer.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
+                    u_worldViewProjection: wvp,
+                    u_worldOffset: [0, 0, 0],
+                });
+            }
+
             this._gl.depthMask(true);
             this._gl.depthFunc(this._gl.LESS);
         }

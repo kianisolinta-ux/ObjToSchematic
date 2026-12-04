@@ -57,6 +57,7 @@ export interface IVoxelMeshBufferArrays {
     occlusion: { numComponents: 4; data: Float32Array };
     texcoord: { numComponents: 2; data: Float32Array };
     normal: { numComponents: 3; data: Float32Array };
+    monoWhite: { numComponents: 1; data: Float32Array };
     indices: { numComponents: 3; data: Uint32Array };
 }
 
@@ -65,6 +66,8 @@ export interface ISpatialChunkMeshData {
     voxelCount: number;
     faceCount: number;
     numElements: number;
+    faceVoxelKeys: Float64Array;
+    monoWhiteData: Float32Array;
     buffer: IVoxelMeshBufferArrays;
 }
 
@@ -531,6 +534,10 @@ export class VoxelEditGrid {
         this._voxels.forEach(cb);
     }
 
+    public getVoxelCells(): IterableIterator<IVoxelCell> {
+        return this._voxels.values();
+    }
+
     public toPositionArray(): Array<{ position: [number, number, number] }> {
         const result: Array<{ position: [number, number, number] }> = new Array(this._voxels.size);
         let idx = 0;
@@ -572,6 +579,7 @@ export function buildSpatialChunkMeshData(
     options?: {
         enableAmbientOcclusion?: boolean;
         overrideCorner?: boolean;
+        getVoxelMonoWhite?: (voxelKey: number) => 0 | 1;
     },
 ): ISpatialChunkMeshData | null {
     const voxelKeys = grid.getChunkVoxelKeys(chunkKey);
@@ -581,8 +589,10 @@ export function buildSpatialChunkMeshData(
 
     const enableAO = options?.enableAmbientOcclusion ?? true;
     const overrideCorner = options?.overrideCorner ?? true;
+    const getVoxelMonoWhite = options?.getVoxelMonoWhite;
 
     const visibleCells: IVoxelCell[] = [];
+    const visibleCellKeys: number[] = [];
     const visibleMasks: number[] = [];
     let totalFaces = 0;
 
@@ -592,6 +602,7 @@ export function buildSpatialChunkMeshData(
         const mask = grid.getExposedFaceMask(cell.x, cell.y, cell.z);
         if (mask === 0) return;
         visibleCells.push(cell);
+        visibleCellKeys.push(vKey);
         visibleMasks.push(mask);
         for (let f = 0; f < 6; ++f) {
             if ((mask & (1 << f)) !== 0) {
@@ -616,13 +627,17 @@ export function buildSpatialChunkMeshData(
         occlusions.fill(1.0);
     }
     const texcoords = new Float32Array(numVertices * 2);
+    const monoWhites = new Float32Array(numVertices);
+    const faceVoxelKeys = new Float64Array(totalFaces);
     const indices = new Uint32Array(numIndices);
 
     let faceCursor = 0;
     for (let i = 0; i < visibleCells.length; ++i) {
         const cell = visibleCells[i];
+        const cellKey = visibleCellKeys[i];
         const mask = visibleMasks[i];
         const { x, y, z, colour } = cell;
+        const monoVal = getVoxelMonoWhite ? getVoxelMonoWhite(cellKey) : 0;
 
         for (let f = 0; f < 6; ++f) {
             if ((mask & (1 << f)) === 0) continue;
@@ -632,6 +647,8 @@ export function buildSpatialChunkMeshData(
             const colBase = vBase * 4;
             const uvBase = vBase * 2;
             const idxBase = faceCursor * 6;
+
+            faceVoxelKeys[faceCursor] = cellKey;
 
             for (let v = 0; v < 4; ++v) {
                 const pOff = posBase + v * 3;
@@ -657,6 +674,8 @@ export function buildSpatialChunkMeshData(
                 colours[cOff + 1] = colour.g;
                 colours[cOff + 2] = colour.b;
                 colours[cOff + 3] = colour.a;
+
+                monoWhites[vBase + v] = monoVal;
             }
 
             if (enableAO) {
@@ -686,6 +705,8 @@ export function buildSpatialChunkMeshData(
         voxelCount: visibleCells.length,
         faceCount: totalFaces,
         numElements: numIndices,
+        faceVoxelKeys,
+        monoWhiteData: monoWhites,
         buffer: {
             position: { numComponents: 3, data: positions },
             voxelPosition: { numComponents: 3, data: voxelPositions },
@@ -693,6 +714,7 @@ export function buildSpatialChunkMeshData(
             occlusion: { numComponents: 4, data: occlusions },
             texcoord: { numComponents: 2, data: texcoords },
             normal: { numComponents: 3, data: normals },
+            monoWhite: { numComponents: 1, data: monoWhites },
             indices: { numComponents: 3, data: indices },
         },
     };

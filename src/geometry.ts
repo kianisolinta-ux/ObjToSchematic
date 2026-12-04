@@ -111,6 +111,152 @@ export class DebugGeometryTemplates {
         return this.bounds(bounds, colour);
     }
 
+    public static solidCube(centre: Vector3, size: number, colour: RGBA): AttributeData {
+        const h = size * 0.5;
+        const cx = centre.x;
+        const cy = centre.y;
+        const cz = centre.z;
+
+        const positions = [
+            // +X
+            cx + h, cy - h, cz - h, cx + h, cy + h, cz - h, cx + h, cy + h, cz + h, cx + h, cy - h, cz + h,
+            // -X
+            cx - h, cy - h, cz + h, cx - h, cy + h, cz + h, cx - h, cy + h, cz - h, cx - h, cy - h, cz - h,
+            // +Y
+            cx - h, cy + h, cz - h, cx - h, cy + h, cz + h, cx + h, cy + h, cz + h, cx + h, cy + h, cz - h,
+            // -Y
+            cx - h, cy - h, cz + h, cx - h, cy - h, cz - h, cx + h, cy - h, cz - h, cx + h, cy - h, cz + h,
+            // +Z
+            cx - h, cy - h, cz + h, cx + h, cy - h, cz + h, cx + h, cy + h, cz + h, cx - h, cy + h, cz + h,
+            // -Z
+            cx + h, cy - h, cz - h, cx - h, cy - h, cz - h, cx - h, cy + h, cz - h, cx + h, cy + h, cz - h,
+        ];
+        const indices: number[] = [];
+        const colours: number[] = [];
+        for (let f = 0; f < 6; ++f) {
+            const base = f * 4;
+            indices.push(base, base + 1, base + 2, base, base + 2, base + 3);
+            for (let v = 0; v < 4; ++v) {
+                colours.push(colour.r, colour.g, colour.b, colour.a);
+            }
+        }
+        return {
+            indices: new Uint32Array(indices),
+            custom: {
+                position: positions,
+                colour: colours,
+            },
+        };
+    }
+
+    private static _getFaceBasis(faceNormal: readonly [number, number, number]): {
+        ux: number; uy: number; uz: number;
+        vx: number; vy: number; vz: number;
+    } {
+        const [nx, ny] = faceNormal;
+        if (Math.abs(nx) > 0.5) {
+            return { ux: 0, uy: 1, uz: 0, vx: 0, vy: 0, vz: 1 };
+        }
+        if (Math.abs(ny) > 0.5) {
+            return { ux: 1, uy: 0, uz: 0, vx: 0, vy: 0, vz: 1 };
+        }
+        return { ux: 1, uy: 0, uz: 0, vx: 0, vy: 1, vz: 0 };
+    }
+
+    public static faceFillQuad(
+        centre: Vector3,
+        faceNormal: readonly [number, number, number],
+        half: number,
+        scaleFactor: number,
+        colour: RGBA,
+        pushFactor = 1.008,
+    ): AttributeData {
+        const [nx, ny, nz] = faceNormal;
+        const offset = half * pushFactor;
+        const fcx = centre.x + nx * offset;
+        const fcy = centre.y + ny * offset;
+        const fcz = centre.z + nz * offset;
+        const span = half * scaleFactor;
+        const { ux, uy, uz, vx, vy, vz } = DebugGeometryTemplates._getFaceBasis(faceNormal);
+
+        const pt = (su: number, sv: number): [number, number, number] => [
+            fcx + ux * su + vx * sv,
+            fcy + uy * su + vy * sv,
+            fcz + uz * su + vz * sv,
+        ];
+
+        const p0 = pt(-span, -span);
+        const p1 = pt(span, -span);
+        const p2 = pt(span, span);
+        const p3 = pt(-span, span);
+
+        return {
+            indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+            custom: {
+                position: [...p0, ...p1, ...p2, ...p3],
+                colour: [
+                    colour.r, colour.g, colour.b, colour.a,
+                    colour.r, colour.g, colour.b, colour.a,
+                    colour.r, colour.g, colour.b, colour.a,
+                    colour.r, colour.g, colour.b, colour.a,
+                ],
+            },
+        };
+    }
+
+    public static faceFrameRibbon(
+        centre: Vector3,
+        faceNormal: readonly [number, number, number],
+        half: number,
+        outerScale: number,
+        borderFraction: number,
+        colour: RGBA,
+        pushFactor = 1.011,
+    ): AttributeData {
+        const [nx, ny, nz] = faceNormal;
+        const offset = half * pushFactor;
+        const fcx = centre.x + nx * offset;
+        const fcy = centre.y + ny * offset;
+        const fcz = centre.z + nz * offset;
+        const outer = half * outerScale;
+        const inner = outer * Math.max(0.05, 1.0 - borderFraction);
+        const { ux, uy, uz, vx, vy, vz } = DebugGeometryTemplates._getFaceBasis(faceNormal);
+
+        const pt = (su: number, sv: number): [number, number, number] => [
+            fcx + ux * su + vx * sv,
+            fcy + uy * su + vy * sv,
+            fcz + uz * su + vz * sv,
+        ];
+
+        const positions = [
+            ...pt(-outer, -outer), // 0: O0
+            ...pt(outer, -outer),  // 1: O1
+            ...pt(outer, outer),   // 2: O2
+            ...pt(-outer, outer),  // 3: O3
+            ...pt(-inner, -inner), // 4: I0
+            ...pt(inner, -inner),  // 5: I1
+            ...pt(inner, inner),   // 6: I2
+            ...pt(-inner, inner),  // 7: I3
+        ];
+        const colours: number[] = [];
+        for (let i = 0; i < 8; ++i) {
+            colours.push(colour.r, colour.g, colour.b, colour.a);
+        }
+
+        return {
+            indices: new Uint32Array([
+                0, 1, 5, 0, 5, 4,
+                1, 2, 6, 1, 6, 5,
+                2, 3, 7, 2, 7, 6,
+                3, 0, 4, 3, 4, 7,
+            ]),
+            custom: {
+                position: positions,
+                colour: colours,
+            },
+        };
+    }
+
     public static bounds(bounds: Bounds, colour: RGBA): AttributeData {
         return {
             indices: new Uint32Array([

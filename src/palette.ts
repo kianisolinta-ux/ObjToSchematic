@@ -3,7 +3,7 @@ import { PALETTE_COLOURFUL } from '../res/palettes/colourful';
 import { PALETTE_GREYSCALE } from '../res/palettes/greyscale';
 import { PALETTE_SCHEMATIC_FRIENDLY } from '../res/palettes/schematic-friendly';
 import { PALETTE_SURVIVAL_33 } from '../res/palettes/survival-33';
-import { Atlas } from './atlas';
+import type { Atlas } from './atlas';
 import { LOC } from './localiser';
 import { StatusHandler } from './status';
 import { AppTypes, AppUtil, TOptional } from './util';

@@ -5,6 +5,7 @@ import {
     clampBrightnessOffset,
     clampContrastOffset,
     computeAssignControlState,
+    computeDichromeControlVisibility,
     createAutoAssignScheduler,
     formatSignedOffset,
     isMultiBlockWeightedAlgorithm,
@@ -157,4 +158,62 @@ test('createAutoAssignScheduler debounces rapid edits and coalesces concurrent e
     assert.equal(runCount, 2);
 
     scheduler.dispose();
+});
+
+test('computeDichromeControlVisibility hides radial diagram, multi-block palette, and grading in monochrome mode while keeping strict B/W blocks', () => {
+    assert.deepEqual(computeDichromeControlVisibility('dichrome', true), {
+        isDichrome: true,
+        isPolychrome: false,
+        isDichromeMonoActive: true,
+        showDichromeMonoToggle: true,
+        showStrictBlackWhiteBlocks: true,
+        showMultiTonePalette: false,
+        showToneDiagram: false,
+        showStandardPalette: false,
+        showColourGrading: false,
+        showStandardAssignOptions: false,
+        showAdvancedPlaceholder: false,
+    });
+
+    assert.deepEqual(computeDichromeControlVisibility('dichrome', false), {
+        isDichrome: true,
+        isPolychrome: false,
+        isDichromeMonoActive: false,
+        showDichromeMonoToggle: true,
+        showStrictBlackWhiteBlocks: false,
+        showMultiTonePalette: true,
+        showToneDiagram: true,
+        showStandardPalette: false,
+        showColourGrading: true,
+        showStandardAssignOptions: false,
+        showAdvancedPlaceholder: true,
+    });
+
+    assert.deepEqual(computeDichromeControlVisibility('polychrome', true), {
+        isDichrome: false,
+        isPolychrome: true,
+        isDichromeMonoActive: false,
+        showDichromeMonoToggle: false,
+        showStrictBlackWhiteBlocks: false,
+        showMultiTonePalette: true,
+        showToneDiagram: true,
+        showStandardPalette: false,
+        showColourGrading: true,
+        showStandardAssignOptions: false,
+        showAdvancedPlaceholder: true,
+    });
+
+    assert.deepEqual(computeDichromeControlVisibility('ciede2000', true), {
+        isDichrome: false,
+        isPolychrome: false,
+        isDichromeMonoActive: false,
+        showDichromeMonoToggle: false,
+        showStrictBlackWhiteBlocks: false,
+        showMultiTonePalette: false,
+        showToneDiagram: false,
+        showStandardPalette: true,
+        showColourGrading: true,
+        showStandardAssignOptions: true,
+        showAdvancedPlaceholder: true,
+    });
 });

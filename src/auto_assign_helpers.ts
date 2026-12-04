@@ -20,6 +20,44 @@ export function isMultiBlockWeightedAlgorithm(algorithm: TAutoAssignAlgorithm): 
     return algorithm === 'dichrome' || algorithm === 'polychrome';
 }
 
+export interface IDichromeModeControlState {
+    isDichrome: boolean;
+    isPolychrome: boolean;
+    isDichromeMonoActive: boolean;
+    showDichromeMonoToggle: boolean;
+    showStrictBlackWhiteBlocks: boolean;
+    showMultiTonePalette: boolean;
+    showToneDiagram: boolean;
+    showStandardPalette: boolean;
+    showColourGrading: boolean;
+    showStandardAssignOptions: boolean;
+    showAdvancedPlaceholder: boolean;
+}
+
+export function computeDichromeControlVisibility(
+    algorithm: TAutoAssignAlgorithm,
+    dichromeMonochromeMode: boolean,
+): IDichromeModeControlState {
+    const isDichrome = algorithm === 'dichrome';
+    const isPolychrome = algorithm === 'polychrome';
+    const isWeighted = isDichrome || isPolychrome;
+    const isDichromeMonoActive = isDichrome && dichromeMonochromeMode;
+
+    return {
+        isDichrome,
+        isPolychrome,
+        isDichromeMonoActive,
+        showDichromeMonoToggle: isDichrome,
+        showStrictBlackWhiteBlocks: isDichromeMonoActive,
+        showMultiTonePalette: isWeighted && !isDichromeMonoActive,
+        showToneDiagram: isWeighted && !isDichromeMonoActive,
+        showStandardPalette: !isWeighted,
+        showColourGrading: !isDichromeMonoActive,
+        showStandardAssignOptions: !isWeighted,
+        showAdvancedPlaceholder: !isDichromeMonoActive,
+    };
+}
+
 export function computeAssignControlState(input: IAssignControlStateInput): IAssignControlState {
     const isWeightedAlgo = isMultiBlockWeightedAlgorithm(input.algorithm);
     const autoAssignActive = isWeightedAlgo && input.autoAssignEnabled;

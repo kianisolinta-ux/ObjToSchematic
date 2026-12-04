@@ -342,6 +342,11 @@ export class ComboboxComponent<T> extends ConfigComponent<T, HTMLSelectElement |
         super._onValueChanged();
         if (this._maxVisibleItems !== undefined) {
             this._updateCustomDisplayText();
+        } else {
+            const element = this._getElement() as HTMLSelectElement | null;
+            if (element) {
+                element.selectedIndex = this._items.findIndex((item) => item.payload === this.getValue());
+            }
         }
     }
 

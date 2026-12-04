@@ -138,24 +138,24 @@ void main() {
   }
 
   float outputAlpha = (u_focusEnabled && u_renderPass == 2) ? 0.25 : 1.0;
-  // Realistic perceptual error heatmap ramp:
-  // Low error (0..0.24): rich green to lime-green (faithful match)
-  // Moderate error (0.24..0.48): lime-green to warm yellow (noticeable compromise)
-  // Notable error (0.48..0.74): warm yellow to orange (significant hue/tone shift)
-  // Severe error (0.74..1.00): orange to vivid red (poor/washed-out match)
+  // Realistic perceptual error heatmap ramp synced with classifyColorChartQuality:
+  // Excellent (<0.25, ΔE00 < 5): vivid green -> lime green
+  // Good (0.25..0.50, ΔE00 5..10): lime green -> warm yellow
+  // Fair (0.50..0.75, ΔE00 10..15): warm yellow -> amber orange
+  // Poor (0.75..1.00, ΔE00 >= 15): amber orange -> vivid crimson red
   float colourError = clamp(v_colourError, 0.0, 1.0);
   vec3 chartColour;
-  if (colourError < 0.24) {
-    chartColour = mix(vec3(0.05, 0.88, 0.16), vec3(0.55, 0.92, 0.08), colourError / 0.24);
-  } else if (colourError < 0.48) {
-    chartColour = mix(vec3(0.55, 0.92, 0.08), vec3(1.0, 0.88, 0.02), (colourError - 0.24) / 0.24);
-  } else if (colourError < 0.74) {
-    chartColour = mix(vec3(1.0, 0.88, 0.02), vec3(1.0, 0.42, 0.02), (colourError - 0.48) / 0.26);
+  if (colourError < 0.25) {
+    chartColour = mix(vec3(0.04, 0.88, 0.18), vec3(0.52, 0.92, 0.08), colourError / 0.25);
+  } else if (colourError < 0.50) {
+    chartColour = mix(vec3(0.52, 0.92, 0.08), vec3(1.00, 0.86, 0.04), (colourError - 0.25) / 0.25);
+  } else if (colourError < 0.75) {
+    chartColour = mix(vec3(1.00, 0.86, 0.04), vec3(1.00, 0.44, 0.02), (colourError - 0.50) / 0.25);
   } else {
-    chartColour = mix(vec3(1.0, 0.42, 0.02), vec3(1.0, 0.04, 0.03), clamp((colourError - 0.74) / 0.26, 0.0, 1.0));
+    chartColour = mix(vec3(1.00, 0.44, 0.02), vec3(0.98, 0.08, 0.06), clamp((colourError - 0.75) / 0.25, 0.0, 1.0));
   }
   vec3 normalColour = diffuse.rgb * v_lighting * g * (u_nightVision ? 1.0 : v_blockLighting);
-  vec3 litChartColour = chartColour * (0.85 + 0.15 * v_lighting);
+  vec3 litChartColour = chartColour * (0.84 + 0.16 * clamp(v_lighting, 0.0, 1.0));
 
   vec3 finalColour = u_colorChart ? litChartColour : normalColour;
 

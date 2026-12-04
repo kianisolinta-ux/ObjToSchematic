@@ -1,5 +1,5 @@
-import { Atlas, TAtlasBlock } from './atlas';
-import { computeBlockColorChartRawScore } from './color_chart_helpers';
+import type { Atlas, TAtlasBlock } from './atlas';
+import { evaluateBlockColorChartMatch } from './color_chart_helpers';
 import { RGBA, RGBA_255, RGBAUtil } from './colour';
 import { edgeContourDistance, huePreserveDistance } from './colour_styles';
 import { AppMath } from './math';
@@ -72,6 +72,7 @@ export class AtlasPalette {
     private _atlas: Atlas;
     private _palette: Palette;
     private _topCandidatesCache = new WeakMap<TBlockCollection, Map<bigint, TBlockCandidateScore[]>>();
+    private _nearTieCache = new WeakMap<TBlockCollection, Map<bigint, TAtlasBlock[]>>();
 
     public constructor(atlas: Atlas, palette: Palette) {
         this._atlas = atlas;
@@ -134,6 +135,7 @@ export class AtlasPalette {
         faceVisibility: EFaceVisibility,
         errorWeight: number,
         blockSelectionAlgorithm: TBlockSelectionAlgorithm,
+        contextualAveraging = true,
     ): bigint {
         const colourHash = BigInt(RGBAUtil.hash255(colour));
         let algoIdNum = 0;
@@ -150,7 +152,8 @@ export class AtlasPalette {
             default: algoIdNum = 0; break;
         }
         const errWeightInt = BigInt(Math.max(0, Math.min(200, Math.round(errorWeight * 100))));
-        return (colourHash << BigInt(20)) + (errWeightInt << BigInt(10)) + (BigInt(faceVisibility) << BigInt(4)) + BigInt(algoIdNum);
+        const contextualBit = BigInt(contextualAveraging ? 1 : 0);
+        return (contextualBit << BigInt(54)) + (colourHash << BigInt(20)) + (errWeightInt << BigInt(10)) + (BigInt(faceVisibility) << BigInt(4)) + BigInt(algoIdNum);
     }
 
     private _scoreBlock(
@@ -160,6 +163,7 @@ export class AtlasPalette {
         errorWeight: number,
         blockSelectionAlgorithm: TBlockSelectionAlgorithm,
         floatColourLab?: readonly [number, number, number],
+        contextualAveraging = true,
     ): { totalError: number; colourError: number; stdPenalty: number } {
         let contextualBlockColour = blockData.colour;
         let contextualStd = 0.0;
@@ -187,12 +191,13 @@ export class AtlasPalette {
                 survivalCost = 0.10;
             }
         } else if (blockSelectionAlgorithm === 'ciede2000') {
-            colourError = computeBlockColorChartRawScore(
+            colourError = evaluateBlockColorChartMatch(
                 floatColour,
-                contextualBlockColour,
-                visibleColours,
+                blockData,
+                contextualAveraging,
+                faceVisibility,
                 floatColourLab,
-            ) / 100;
+            ).comparison.rawScore / 100;
             stdPenalty = (contextualStd + faceVariance * 0.65) * 0.9;
         } else if (blockSelectionAlgorithm === 'hue-preserve') {
             colourError = huePreserveDistance(floatColour, contextualBlockColour) + alphaPenalty;
@@ -241,7 +246,9 @@ export class AtlasPalette {
             stdPenalty = contextualStd + faceVariance * 0.5;
         }
 
-        const totalError = AppMath.lerp(errorWeight, colourError, stdPenalty) + survivalCost;
+        const totalError = errorWeight === 0 && survivalCost === 0 ?
+            colourError :
+            AppMath.lerp(errorWeight, colourError, stdPenalty) + survivalCost;
         return { totalError, colourError, stdPenalty };
     }
 
@@ -254,23 +261,36 @@ export class AtlasPalette {
         faceVisibility: EFaceVisibility,
         errorWeight: number,
         blockSelectionAlgorithm: TBlockSelectionAlgorithm = 'nearest-color',
+        exactFloatColour?: RGBA,
+        contextualAveraging = true,
     ) {
-        const contextHash = this._getContextHash(colour, faceVisibility, errorWeight, blockSelectionAlgorithm);
+        const contextHash = this._getContextHash(
+            colour,
+            faceVisibility,
+            errorWeight,
+            blockSelectionAlgorithm,
+            contextualAveraging,
+        );
 
-        // If we've already calculated the block associated with this colour, return it.
-        const cachedBlock = blockCollection.cache.get(contextHash);
-        if (cachedBlock !== undefined) {
-            return cachedBlock;
+        let nearTieMap = this._nearTieCache.get(blockCollection);
+        if (!nearTieMap) {
+            nearTieMap = new Map();
+            this._nearTieCache.set(blockCollection, nearTieMap);
         }
 
-        // Find the best matching block using the selected colour metric.
-        let minError = Infinity;
-        let blockChoice: TOptional<TAtlasBlock>;
-        const floatColour = RGBAUtil.fromRGBA255(colour);
-        const floatColourLab = blockSelectionAlgorithm === 'ciede2000' ?
-            RGBAUtil.toLab(floatColour) :
-            undefined;
-        {
+        let blockChoice: TOptional<TAtlasBlock> = blockCollection.cache.get(contextHash);
+        let nearTies = nearTieMap.get(contextHash);
+
+        if (blockChoice === undefined) {
+            // Find the best matching block using the selected colour metric.
+            let minError = Infinity;
+            const floatColour = RGBAUtil.fromRGBA255(colour);
+            const floatColourLab = blockSelectionAlgorithm === 'ciede2000' ?
+                RGBAUtil.toLab(floatColour) :
+                undefined;
+            const margin = blockSelectionAlgorithm === 'ciede2000' ? 0.03 : 0.05;
+            const scoredList: Array<{ block: TAtlasBlock; totalError: number }> = [];
+
             blockCollection.blocks.forEach((blockData) => {
                 const { totalError } = this._scoreBlock(
                     floatColour,
@@ -279,16 +299,55 @@ export class AtlasPalette {
                     errorWeight,
                     blockSelectionAlgorithm,
                     floatColourLab,
+                    contextualAveraging,
                 );
+                scoredList.push({ block: blockData, totalError });
                 if (totalError < minError) {
                     minError = totalError;
                     blockChoice = blockData;
                 }
             });
+
+            if (blockChoice !== undefined) {
+                blockCollection.cache.set(contextHash, blockChoice);
+                const cutoff = minError + margin;
+                nearTies = scoredList
+                    .filter((item) => item.totalError <= cutoff)
+                    .sort((a, b) => a.totalError - b.totalError)
+                    .slice(0, 12)
+                    .map((item) => item.block);
+                nearTieMap.set(contextHash, nearTies);
+            }
+        }
+
+        if (exactFloatColour !== undefined && nearTies && nearTies.length > 1) {
+            let bestExactError = Infinity;
+            let bestExactBlock: TOptional<TAtlasBlock>;
+            const exactLab = blockSelectionAlgorithm === 'ciede2000' ?
+                RGBAUtil.toLab(exactFloatColour) :
+                undefined;
+            for (let i = 0; i < nearTies.length; ++i) {
+                const candidate = nearTies[i];
+                const { totalError } = this._scoreBlock(
+                    exactFloatColour,
+                    candidate,
+                    faceVisibility,
+                    errorWeight,
+                    blockSelectionAlgorithm,
+                    exactLab,
+                    contextualAveraging,
+                );
+                if (totalError < bestExactError) {
+                    bestExactError = totalError;
+                    bestExactBlock = candidate;
+                }
+            }
+            if (bestExactBlock !== undefined) {
+                return bestExactBlock;
+            }
         }
 
         if (blockChoice !== undefined) {
-            blockCollection.cache.set(contextHash, blockChoice);
             return blockChoice;
         }
 
@@ -302,8 +361,15 @@ export class AtlasPalette {
         errorWeight: number,
         topK = 6,
         blockSelectionAlgorithm: TBlockSelectionAlgorithm = 'spatial-coherent',
+        contextualAveraging = true,
     ): TBlockCandidateScore[] {
-        const contextHash = this._getContextHash(colour, faceVisibility, errorWeight, blockSelectionAlgorithm);
+        const contextHash = this._getContextHash(
+            colour,
+            faceVisibility,
+            errorWeight,
+            blockSelectionAlgorithm,
+            contextualAveraging,
+        );
         let cacheMap = this._topCandidatesCache.get(blockCollection);
         if (!cacheMap) {
             cacheMap = new Map();
@@ -327,6 +393,7 @@ export class AtlasPalette {
                 errorWeight,
                 blockSelectionAlgorithm,
                 floatColourLab,
+                contextualAveraging,
             );
             scored.push({
                 block: blockData,

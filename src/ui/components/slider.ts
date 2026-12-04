@@ -36,6 +36,7 @@ export class SliderComponent extends ConfigComponent<number, HTMLDivElement> {
     }
 
     public setValue(value: number) {
+        this._internalValue = value;
         this._setValue(value);
     }
 

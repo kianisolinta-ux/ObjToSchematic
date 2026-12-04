@@ -6,6 +6,7 @@ import { AppContext } from '../app_context';
 import { Atlas } from '../atlas';
 import {
     computeAssignControlState,
+    computeDichromeControlVisibility,
     createAutoAssignScheduler,
     IAssignControlState,
     IAutoAssignScheduler,
@@ -23,6 +24,7 @@ import {
 import { RGBAUtil } from '../colour';
 import { TColourStyle } from '../colour_styles';
 import { AppConfig } from '../config';
+import { AppRuntimeConstants } from '../constants';
 import { EstimatedDimensions } from '../dimension_estimator';
 import { EAppEvent, EventManager } from '../event';
 import { TExporters } from '../exporters/exporters';
@@ -31,10 +33,19 @@ import { LOC, Localiser, TLocalisedString } from '../localiser';
 import { MaterialMapManager } from '../material-map';
 import { MaterialType } from '../mesh';
 import {
+    clampThresholdByte,
+    deleteCustomMonochromePattern,
+    generatePresetCustomGrid,
+    ICustomMonochromePattern,
+    isBuiltinMonochromePatternId,
     isColourToneSupportedForMesh,
+    loadCustomMonochromePatterns,
     MONOCHROME_PARAM_RANGES,
     MONOCHROME_PATTERN_SPECS,
     renderPatternPreviewPixels,
+    resamplePatternToGrid,
+    saveCustomMonochromePattern,
+    TBuiltinMonochromePatternId,
     TMonochromePatternId,
     TMonochromeProjection,
 } from '../monochrome_patterns';
@@ -61,6 +72,7 @@ import { ButtonComponent } from './components/button';
 import { CheckboxComponent } from './components/checkbox';
 import { ComboboxComponent } from './components/combobox';
 import { ConfigComponent } from './components/config';
+import { DichromeMonochromeBlocksComponent } from './components/dichrome_mono_blocks';
 import { DichromePaletteComponent } from './components/dichrome_palette';
 import { DimensionsReadoutComponent } from './components/dimensions_readout';
 import { FileComponent } from './components/file_input';
@@ -465,6 +477,24 @@ export class UI {
                     .setShouldObeyGroupEnables(false),
                 'blockPalette': new PaletteComponent()
                     .setLabel('assign.components.block_palette'),
+                'dichromeMonochromeMode': new CheckboxComponent()
+                    .setCheckedText('misc.on')
+                    .setUncheckedText('misc.off')
+                    .setDefaultValue(false)
+                    .setLabel('assign.components.dichrome_monochrome_mode')
+                    .addValueChangedListener(() => {
+                        const components = this._ui.assign.components;
+                        this._updateBlockSelectionControls(
+                            components.blockSelectionAlgorithm.getValue(),
+                            components.blockSelectionAlgorithm.getEnabled(),
+                        );
+                        this._scheduleAutoAssignIfActive();
+                    }),
+                'dichromeMonoBlocks': new DichromeMonochromeBlocksComponent()
+                    .setLabel('assign.components.dichrome_mono_blocks')
+                    .addValueChangedListener(() => {
+                        this._scheduleAutoAssignIfActive();
+                    }),
                 'dichromePalette': new DichromePaletteComponent()
                     .setLabel('assign.components.dichrome_palette')
                     .addValueChangedListener((newBlocks: string[]) => {
@@ -760,6 +790,8 @@ export class UI {
             },
             componentOrder: [
                 'blockSelectionAlgorithm',
+                'dichromeMonochromeMode',
+                'dichromeMonoBlocks',
                 'blockPalette',
                 'dichromePalette',
                 'dichromeToneBias',
@@ -1123,6 +1155,13 @@ export class UI {
     private _isMonochromePanelOpen = false;
     private _monochromePanelPos: { x: number, y: number } | null = null;
     private _lastMonoSyncKey = '';
+    private _monoSaveSourceId: TMonochromePatternId | null = null;
+    private _monoCustomEditorOpen = false;
+    private _monoCustomGridSize = 8;
+    private _monoCustomGrid: number[] = generatePresetCustomGrid('bayer', 8);
+    private _monoCustomBrushByte = 200;
+    private _monoCustomTilePx = 18;
+    private _monoCustomNearest = true;
     private _colorChartInspectorPos: { x: number, y: number } | null = null;
     private _lastColorChartInspectKey: { gridPos: [number, number, number]; clientPos?: { x: number; y: number } } | null = null;
     private _unscaledScrollTop = 0;
@@ -1130,6 +1169,13 @@ export class UI {
     private _autoAssignEnabled = false;
     private _autoAssignRunning = false;
     private _isUpdatingBlockSelectionControls = false;
+    private _lastBlockSelectionAlgorithm: TBlockSelectionAlgorithm = 'nearest-color';
+    private _savedNonCiedeSettings?: {
+        dithering: TDithering;
+        errorWeight: number;
+        colourAccuracy: number;
+        blockFilter: boolean;
+    };
     private _autoAssignScheduler!: IAutoAssignScheduler;
     private _activeSidebarSections = new Set<TSidebarSectionId>();
 
@@ -1972,7 +2018,7 @@ export class UI {
                     <polyline points="6 9 12 15 18 9" />
                 </svg>`;
             voxelSubblocksHTML = `
-                <div class="voxel-subblocks-container">
+                <div class="voxel-subblocks-container hide" hidden>
                     <div class="voxel-subblock" id="voxel-subblock-sculpting">
                         <button
                             type="button"
@@ -2302,7 +2348,9 @@ export class UI {
         if (!components.blockSelectionAlgorithm.getEnabled()) {
             return false;
         }
-        const selectedBlocks = components.dichromePalette.getValue();
+        const selectedBlocks = (algo === 'dichrome' && components.dichromeMonochromeMode.getValue()) ?
+            components.dichromeMonoBlocks.getValue() :
+            components.dichromePalette.getValue();
         return selectedBlocks.length >= 2 && new Set(selectedBlocks).size >= 2;
     }
 
@@ -2422,6 +2470,34 @@ export class UI {
         this._isUpdatingBlockSelectionControls = true;
         try {
             const components = this._ui.assign.components;
+            const prevAlgo = this._lastBlockSelectionAlgorithm;
+            if (blockSelectionAlgorithm !== prevAlgo) {
+                this._lastBlockSelectionAlgorithm = blockSelectionAlgorithm;
+                if (blockSelectionAlgorithm === 'ciede2000') {
+                    this._savedNonCiedeSettings = {
+                        dithering: components.dithering.getValue(),
+                        errorWeight: components.errorWeight.getValue(),
+                        colourAccuracy: components.colourAccuracy.getValue(),
+                        blockFilter: components.blockFilter.getValue(),
+                    };
+                    components.dithering.setValue('off');
+                    components.errorWeight.setValue(0);
+                    components.colourAccuracy.setValue(8);
+                    components.blockFilter.uncheck();
+                } else if (prevAlgo === 'ciede2000' && this._savedNonCiedeSettings) {
+                    const saved = this._savedNonCiedeSettings;
+                    this._savedNonCiedeSettings = undefined;
+                    components.dithering.setValue(saved.dithering);
+                    components.errorWeight.setValue(saved.errorWeight);
+                    components.colourAccuracy.setValue(saved.colourAccuracy);
+                    if (saved.blockFilter) {
+                        components.blockFilter.check();
+                    } else {
+                        components.blockFilter.uncheck();
+                    }
+                }
+            }
+
             const controlState = computeAssignControlState({
                 algorithm: blockSelectionAlgorithm,
                 groupEnabled,
@@ -2438,23 +2514,35 @@ export class UI {
                 this.cancelAutoAssign();
             }
 
-            const isDichrome = controlState.isWeightedAlgo;
-            const hasColourAssignment = !isDichrome;
+            const vis = computeDichromeControlVisibility(
+                blockSelectionAlgorithm,
+                Boolean(components.dichromeMonochromeMode.getValue()),
+            );
+            const hasColourAssignment = vis.showStandardAssignOptions;
             const ditheringEnabled = hasColourAssignment && components.dithering.getValue() !== 'off';
             const blockFilterEnabled = hasColourAssignment && components.blockFilter.getValue();
-            const styleActive = components.colourStyle.getValue() !== 'none';
+            const styleActive = vis.showColourGrading && components.colourStyle.getValue() !== 'none';
             const lightingEnabled = controlState.effectiveCalculateLighting;
 
-            components.blockPalette.setEnabled(groupEnabled && !isDichrome, false);
-            components.blockPalette.setVisible(!isDichrome);
-            components.dichromePalette.setEnabled(groupEnabled && isDichrome, false);
-            components.dichromePalette.setVisible(isDichrome);
+            components.dichromeMonochromeMode.setEnabled(groupEnabled && vis.showDichromeMonoToggle, false);
+            components.dichromeMonochromeMode.setVisible(vis.showDichromeMonoToggle);
+            components.dichromeMonoBlocks.setEnabled(groupEnabled && vis.showStrictBlackWhiteBlocks, false);
+            components.dichromeMonoBlocks.setVisible(vis.showStrictBlackWhiteBlocks);
 
-            components.dichromeToneBias.setEnabled(groupEnabled && isDichrome, false);
-            components.dichromeToneBias.setVisible(isDichrome);
+            components.blockPalette.setEnabled(groupEnabled && vis.showStandardPalette, false);
+            components.blockPalette.setVisible(vis.showStandardPalette);
+            components.dichromePalette.setEnabled(groupEnabled && vis.showMultiTonePalette, false);
+            components.dichromePalette.setVisible(vis.showMultiTonePalette);
 
+            components.dichromeToneBias.setEnabled(groupEnabled && vis.showToneDiagram, false);
+            components.dichromeToneBias.setVisible(vis.showToneDiagram);
+
+            components.colourStyle.setEnabled(groupEnabled && vis.showColourGrading, false);
+            components.colourStyle.setVisible(vis.showColourGrading);
             components.colourStyleStrength.setEnabled(groupEnabled && styleActive, false);
             components.colourStyleStrength.setVisible(styleActive);
+
+            components.placeholder.setVisible(vis.showAdvancedPlaceholder);
 
             components.materialFilter.setEnabled(groupEnabled && hasColourAssignment, false);
             components.materialFilter.setVisible(hasColourAssignment);
@@ -2476,21 +2564,21 @@ export class UI {
             components.errorWeight.setEnabled(groupEnabled && hasColourAssignment, false);
             components.errorWeight.setVisible(hasColourAssignment);
 
-            components.brightnessOffset.setEnabled(groupEnabled, false);
-            components.brightnessOffset.setVisible(true);
+            components.brightnessOffset.setEnabled(groupEnabled && vis.showColourGrading, false);
+            components.brightnessOffset.setVisible(vis.showColourGrading);
             components.saturationOffset.setEnabled(groupEnabled && hasColourAssignment, false);
             components.saturationOffset.setVisible(hasColourAssignment);
-            components.contrastOffset.setEnabled(groupEnabled, false);
-            components.contrastOffset.setVisible(true);
+            components.contrastOffset.setEnabled(groupEnabled && vis.showColourGrading, false);
+            components.contrastOffset.setVisible(vis.showColourGrading);
             components.temperatureOffset.setEnabled(groupEnabled && hasColourAssignment, false);
             components.temperatureOffset.setVisible(hasColourAssignment);
             components.maxBlockTypes.setEnabled(groupEnabled && hasColourAssignment, false);
             components.maxBlockTypes.setVisible(hasColourAssignment);
 
-            components.textureAtlas.setEnabled(groupEnabled && !isDichrome, false);
-            components.textureAtlas.setVisible(!isDichrome);
-            components.fallable.setEnabled(groupEnabled && !isDichrome, false);
-            components.fallable.setVisible(!isDichrome);
+            components.textureAtlas.setEnabled(groupEnabled && hasColourAssignment, false);
+            components.textureAtlas.setVisible(hasColourAssignment);
+            components.fallable.setEnabled(groupEnabled && hasColourAssignment, false);
+            components.fallable.setVisible(hasColourAssignment);
 
             components.calculateLighting.setEnabled(controlState.calculateLightingEnabled, false);
 
@@ -2891,8 +2979,17 @@ export class UI {
         );
     }
 
-    private _getMonochromePatternLabel(id: TMonochromePatternId): string {
-        switch (id) {
+    private _getMonochromePatternLabel(
+        id: TMonochromePatternId,
+        customPatterns?: readonly ICustomMonochromePattern[],
+    ): string {
+        if (!isBuiltinMonochromePatternId(id)) {
+            const custom = (customPatterns ?? loadCustomMonochromePatterns()).find((p) => p.id === id);
+            if (custom) {
+                return custom.name;
+            }
+        }
+        switch (id as TBuiltinMonochromePatternId) {
             case 'circles': return LOC('toolbar.monochrome_pattern_circles');
             case 'dots': return LOC('toolbar.monochrome_pattern_dots');
             case 'stripes': return LOC('toolbar.monochrome_pattern_stripes');
@@ -2909,22 +3006,78 @@ export class UI {
             case 'rings': return LOC('toolbar.monochrome_pattern_rings');
             case 'plus': return LOC('toolbar.monochrome_pattern_plus');
             case 'noise': return LOC('toolbar.monochrome_pattern_noise');
+            case 'bayer4': return LOC('toolbar.monochrome_pattern_bayer4');
+            case 'spiral': return LOC('toolbar.monochrome_pattern_spiral');
+            case 'weave': return LOC('toolbar.monochrome_pattern_weave');
+            case 'scales': return LOC('toolbar.monochrome_pattern_scales');
+            case 'triangles': return LOC('toolbar.monochrome_pattern_triangles');
+            case 'starburst': return LOC('toolbar.monochrome_pattern_starburst');
+            case 'plaid': return LOC('toolbar.monochrome_pattern_plaid');
+            case 'woodgrain': return LOC('toolbar.monochrome_pattern_woodgrain');
+            case 'stipple': return LOC('toolbar.monochrome_pattern_stipple');
+            case 'zigzag_v': return LOC('toolbar.monochrome_pattern_zigzag_v');
+            case 'concentric_sq': return LOC('toolbar.monochrome_pattern_concentric_sq');
+            case 'radial_rays': return LOC('toolbar.monochrome_pattern_radial_rays');
+            case 'polka_inv': return LOC('toolbar.monochrome_pattern_polka_inv');
+            case 'ripple_xy': return LOC('toolbar.monochrome_pattern_ripple_xy');
+            case 'truchet': return LOC('toolbar.monochrome_pattern_truchet');
+            case 'halftone_soft': return LOC('toolbar.monochrome_pattern_halftone_soft');
+            default: return String(id);
         }
     }
 
-    private _getMonochromePopoverHTML(): string {
+    private _escapeMonoHTML(val: string): string {
+        return val
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    private _renderMonoPatternGridHTML(customPatterns: readonly ICustomMonochromePattern[]): string {
         const activePattern = Renderer.Get.getMonochromePattern();
+        const saveTitle = this._escapeMonoHTML(LOC('toolbar.monochrome_save_card_tooltip'));
+        const delTitle = this._escapeMonoHTML(LOC('toolbar.monochrome_delete_card_tooltip'));
+
+        const builtinHTML = MONOCHROME_PATTERN_SPECS.map((spec) => {
+            const label = this._escapeMonoHTML(this._getMonochromePatternLabel(spec.id, customPatterns));
+            return `
+                <div class="mono-pattern-card-wrap">
+                    <button type="button" class="mono-pattern-card ${spec.id === activePattern ? 'active' : ''}" data-mono-pattern="${spec.id}">
+                        <canvas class="mono-pattern-preview" data-mono-preview="${spec.id}" width="64" height="22"></canvas>
+                        <span class="mono-pattern-label">${label}</span>
+                    </button>
+                    <button type="button" class="mono-card-action mono-card-save" data-mono-save-builtin="${spec.id}" title="${saveTitle}" aria-label="${saveTitle}">+</button>
+                </div>
+            `;
+        }).join('');
+
+        const customHTML = customPatterns.map((custom) => {
+            const safeId = this._escapeMonoHTML(custom.id);
+            const label = this._escapeMonoHTML(custom.name);
+            return `
+                <div class="mono-pattern-card-wrap is-custom">
+                    <button type="button" class="mono-pattern-card ${custom.id === activePattern ? 'active' : ''}" data-mono-pattern="${safeId}">
+                        <canvas class="mono-pattern-preview" data-mono-preview="${safeId}" width="64" height="22"></canvas>
+                        <span class="mono-pattern-label">${label}</span>
+                    </button>
+                    <button type="button" class="mono-card-action mono-card-delete" data-mono-delete="${safeId}" title="${delTitle}" aria-label="${delTitle}">×</button>
+                </div>
+            `;
+        }).join('');
+
+        return builtinHTML + customHTML;
+    }
+
+    private _getMonochromePopoverHTML(): string {
+        const customPatterns = loadCustomMonochromePatterns();
         const activeScale = Renderer.Get.getMonochromeScale();
         const activeAngle = Renderer.Get.getMonochromeRotation();
         const activeContrast = Renderer.Get.getMonochromeContrast();
         const activeBrightness = Renderer.Get.getMonochromeBrightness();
         const activeProj = Renderer.Get.getMonochromeProjection();
-        const patternCardsHTML = MONOCHROME_PATTERN_SPECS.map((spec) => `
-            <button type="button" class="mono-pattern-card ${spec.id === activePattern ? 'active' : ''}" data-mono-pattern="${spec.id}">
-                <canvas class="mono-pattern-preview" data-mono-preview="${spec.id}" width="64" height="22"></canvas>
-                <span class="mono-pattern-label">${this._getMonochromePatternLabel(spec.id)}</span>
-            </button>
-        `).join('');
+        const patternCardsHTML = this._renderMonoPatternGridHTML(customPatterns);
 
         const projButtons: Array<{ id: TMonochromeProjection; key: 'monochrome_proj_auto' | 'monochrome_proj_xy' | 'monochrome_proj_xz' | 'monochrome_proj_zy' }> = [
             { id: 'auto', key: 'monochrome_proj_auto' },
@@ -2937,6 +3090,10 @@ export class UI {
         `).join('');
 
         const brightnessPrefix = activeBrightness > 0.001 ? '+' : '';
+        const countText = LOC('toolbar.monochrome_patterns_count', {
+            builtin: MONOCHROME_PATTERN_SPECS.length,
+            custom: customPatterns.length,
+        });
 
         return `
             <div id="monochrome-pattern-popover" class="camera-settings-popover monochrome-pattern-popover hide">
@@ -2946,8 +3103,76 @@ export class UI {
                 </div>
                 <div class="camera-settings-body monochrome-popover-body">
                     <div class="mono-voxel-note hide" id="monochrome-voxel-note">${LOC('toolbar.monochrome_voxel_note')}</div>
+                    <div class="mono-list-toolbar">
+                        <span class="mono-patterns-count" id="mono-patterns-count">${this._escapeMonoHTML(countText)}</span>
+                        <div class="mono-list-toolbar-actions">
+                            <button type="button" class="mono-toolbar-btn" id="mono-save-current-btn" title="${this._escapeMonoHTML(LOC('toolbar.monochrome_save_current_tooltip'))}">${this._escapeMonoHTML(LOC('toolbar.monochrome_save_current_btn'))}</button>
+                            <button type="button" class="mono-toolbar-btn mono-toolbar-btn-primary" id="mono-custom-toggle-btn" title="${this._escapeMonoHTML(LOC('toolbar.monochrome_new_custom_tooltip'))}">${this._escapeMonoHTML(LOC('toolbar.monochrome_new_custom_btn'))}</button>
+                        </div>
+                    </div>
+                    <div class="mono-save-bar hide" id="mono-save-bar">
+                        <input type="text" class="struct-prop mono-save-name-input" id="mono-save-name-input" maxlength="40" placeholder="${this._escapeMonoHTML(LOC('toolbar.monochrome_save_name_placeholder'))}" />
+                        <button type="button" class="mono-toolbar-btn mono-toolbar-btn-primary" id="mono-save-confirm-btn">${this._escapeMonoHTML(LOC('toolbar.monochrome_save_confirm'))}</button>
+                        <button type="button" class="mono-toolbar-btn" id="mono-save-cancel-btn">${this._escapeMonoHTML(LOC('toolbar.monochrome_save_cancel'))}</button>
+                    </div>
                     <div class="mono-pattern-grid" id="mono-pattern-grid">
                         ${patternCardsHTML}
+                    </div>
+                    <div class="mono-custom-editor hide" id="mono-custom-editor">
+                        <div class="mono-custom-header">
+                            <span class="mono-custom-title" id="mono-custom-title">${this._escapeMonoHTML(LOC('toolbar.monochrome_custom_title'))}</span>
+                        </div>
+                        <div class="mono-custom-top-row">
+                            <input type="text" class="struct-prop mono-custom-name-input" id="mono-custom-name-input" maxlength="40" placeholder="${this._escapeMonoHTML(LOC('toolbar.monochrome_custom_name_placeholder'))}" />
+                            <div class="mono-grid-size-group">
+                                <button type="button" class="mono-toolbar-btn active" data-mono-grid-size="8">8×8</button>
+                                <button type="button" class="mono-toolbar-btn" data-mono-grid-size="16">16×16</button>
+                            </div>
+                            <label class="mono-custom-nearest-label">
+                                <input type="checkbox" id="mono-custom-nearest-cb" checked />
+                                <span id="mono-custom-nearest-text">${this._escapeMonoHTML(LOC('toolbar.monochrome_custom_nearest'))}</span>
+                            </label>
+                        </div>
+                        <div class="mono-custom-tpl-row">
+                            <button type="button" class="mono-toolbar-btn" id="mono-tpl-active">${this._escapeMonoHTML(LOC('toolbar.monochrome_custom_from_active'))}</button>
+                            <button type="button" class="mono-toolbar-btn" data-mono-tpl="checker">${this._escapeMonoHTML(LOC('toolbar.monochrome_custom_tpl_checker'))}</button>
+                            <button type="button" class="mono-toolbar-btn" data-mono-tpl="gradient">${this._escapeMonoHTML(LOC('toolbar.monochrome_custom_tpl_gradient'))}</button>
+                            <button type="button" class="mono-toolbar-btn" data-mono-tpl="bayer">${this._escapeMonoHTML(LOC('toolbar.monochrome_custom_tpl_bayer'))}</button>
+                            <button type="button" class="mono-toolbar-btn" data-mono-tpl="noise">${this._escapeMonoHTML(LOC('toolbar.monochrome_custom_tpl_noise'))}</button>
+                            <button type="button" class="mono-toolbar-btn" id="mono-tpl-invert">${this._escapeMonoHTML(LOC('toolbar.monochrome_custom_invert'))}</button>
+                        </div>
+                        <div class="mono-custom-workspace">
+                            <canvas class="mono-custom-grid-canvas" id="mono-custom-grid-canvas" width="136" height="136"></canvas>
+                            <div class="mono-custom-side">
+                                <div class="mono-scale-row">
+                                    <div class="mono-control-head">
+                                        <label for="mono-custom-brush-range" id="mono-custom-brush-label">${this._escapeMonoHTML(LOC('toolbar.monochrome_custom_brush'))}</label>
+                                        <span class="mono-scale-val" id="mono-custom-brush-val">78%</span>
+                                    </div>
+                                    <div class="mono-scale-input-wrap">
+                                        <input type="range" id="mono-custom-brush-range" min="2" max="253" step="1" value="${this._monoCustomBrushByte}" />
+                                    </div>
+                                </div>
+                                <div class="mono-scale-row">
+                                    <div class="mono-control-head">
+                                        <label for="mono-custom-tile-range" id="mono-custom-tile-label">${this._escapeMonoHTML(LOC('toolbar.monochrome_custom_tile_px'))}</label>
+                                        <span class="mono-scale-val" id="mono-custom-tile-val">${this._monoCustomTilePx}px</span>
+                                    </div>
+                                    <div class="mono-scale-input-wrap">
+                                        <input type="range" id="mono-custom-tile-range" min="8" max="40" step="1" value="${this._monoCustomTilePx}" />
+                                    </div>
+                                </div>
+                                <div class="mono-custom-preview-label" id="mono-custom-preview-label">${this._escapeMonoHTML(LOC('toolbar.monochrome_custom_preview'))}</div>
+                                <canvas class="mono-custom-preview-canvas" id="mono-custom-preview-canvas" width="144" height="28"></canvas>
+                            </div>
+                        </div>
+                        <div class="mono-custom-footer">
+                            <span class="mono-custom-hint" id="mono-custom-hint">${this._escapeMonoHTML(LOC('toolbar.monochrome_custom_hint'))}</span>
+                            <div class="mono-custom-footer-actions">
+                                <button type="button" class="mono-toolbar-btn mono-toolbar-btn-primary" id="mono-custom-add-btn">${this._escapeMonoHTML(LOC('toolbar.monochrome_custom_add_save'))}</button>
+                                <button type="button" class="mono-toolbar-btn" id="mono-custom-cancel-btn">${this._escapeMonoHTML(LOC('toolbar.monochrome_save_cancel'))}</button>
+                            </div>
+                        </div>
                     </div>
                     <div class="mono-controls-grid">
                         <div class="mono-scale-row">
@@ -2999,19 +3224,154 @@ export class UI {
         `;
     }
 
-    private _renderMonochromePatternPreviews(): void {
+    private _renderMonochromePatternPreviews(customPatterns?: readonly ICustomMonochromePattern[]): void {
         if (typeof document === 'undefined') {
             return;
         }
+        const patterns = customPatterns ?? loadCustomMonochromePatterns();
         document.querySelectorAll<HTMLCanvasElement>('canvas[data-mono-preview]').forEach((canvas) => {
             const patternId = canvas.dataset.monoPreview as TMonochromePatternId | undefined;
             if (!patternId) return;
             const ctx = canvas.getContext('2d');
             if (!ctx) return;
-            const rgba = renderPatternPreviewPixels(patternId, canvas.width, canvas.height);
+            const rgba = renderPatternPreviewPixels(patternId, canvas.width, canvas.height, patterns);
             const imgData = new ImageData(new Uint8ClampedArray(rgba), canvas.width, canvas.height);
             ctx.putImageData(imgData, 0, 0);
         });
+    }
+
+    private _renderCustomMonoEditorCanvases(): void {
+        if (typeof document === 'undefined') return;
+        const gridCanvas = document.getElementById('mono-custom-grid-canvas') as HTMLCanvasElement | null;
+        const size = this._monoCustomGridSize;
+        if (gridCanvas) {
+            const ctx = gridCanvas.getContext('2d');
+            if (ctx) {
+                const w = gridCanvas.width;
+                const h = gridCanvas.height;
+                const cellW = w / size;
+                const cellH = h / size;
+                ctx.clearRect(0, 0, w, h);
+                for (let y = 0; y < size; ++y) {
+                    for (let x = 0; x < size; ++x) {
+                        const v = clampThresholdByte(this._monoCustomGrid[y * size + x] ?? 128);
+                        ctx.fillStyle = `rgb(${v},${v},${v})`;
+                        ctx.fillRect(Math.floor(x * cellW), Math.floor(y * cellH), Math.ceil(cellW), Math.ceil(cellH));
+                    }
+                }
+                ctx.strokeStyle = 'rgba(120, 140, 170, 0.35)';
+                ctx.lineWidth = 1;
+                for (let i = 1; i < size; ++i) {
+                    const gx = Math.round(i * cellW) + 0.5;
+                    const gy = Math.round(i * cellH) + 0.5;
+                    ctx.beginPath();
+                    ctx.moveTo(gx, 0);
+                    ctx.lineTo(gx, h);
+                    ctx.stroke();
+                    ctx.beginPath();
+                    ctx.moveTo(0, gy);
+                    ctx.lineTo(w, gy);
+                    ctx.stroke();
+                }
+            }
+        }
+
+        const prevCanvas = document.getElementById('mono-custom-preview-canvas') as HTMLCanvasElement | null;
+        if (prevCanvas) {
+            const ctx = prevCanvas.getContext('2d');
+            if (ctx) {
+                const pw = prevCanvas.width;
+                const ph = prevCanvas.height;
+                const out = new Uint8ClampedArray(pw * ph * 4);
+                const tilePx = Math.max(8, Math.min(28, Math.round(this._monoCustomTilePx * 0.7)));
+                for (let py = 0; py < ph; ++py) {
+                    const ty = Math.floor(((py / tilePx) - Math.floor(py / tilePx)) * size) % size;
+                    for (let px = 0; px < pw; ++px) {
+                        const tx = Math.floor(((px / tilePx) - Math.floor(px / tilePx)) * size) % size;
+                        const luma = pw > 1 ? px / (pw - 1) : 0.5;
+                        const thresh = (this._monoCustomGrid[ty * size + tx] ?? 128) / 255;
+                        const bw = luma <= 0.01 ? 0 : (luma >= 0.99 ? 255 : (luma > thresh ? 255 : 0));
+                        const o = (py * pw + px) * 4;
+                        out[o] = bw;
+                        out[o + 1] = bw;
+                        out[o + 2] = bw;
+                        out[o + 3] = 255;
+                    }
+                }
+                ctx.putImageData(new ImageData(out, pw, ph), 0, 0);
+            }
+        }
+    }
+
+    private _refreshMonoPatternGrid(): void {
+        if (typeof document === 'undefined') return;
+        const gridEl = document.getElementById('mono-pattern-grid');
+        const customPatterns = loadCustomMonochromePatterns();
+        if (gridEl) {
+            gridEl.innerHTML = this._renderMonoPatternGridHTML(customPatterns);
+            this._renderMonochromePatternPreviews(customPatterns);
+        }
+        const countEl = document.getElementById('mono-patterns-count');
+        if (countEl) {
+            countEl.textContent = LOC('toolbar.monochrome_patterns_count', {
+                builtin: MONOCHROME_PATTERN_SPECS.length,
+                custom: customPatterns.length,
+            });
+        }
+        this._syncMonochromeToolbarState(true);
+    }
+
+    private _openMonoSaveBar(sourceId: TMonochromePatternId): void {
+        this._monoSaveSourceId = sourceId;
+        const bar = document.getElementById('mono-save-bar');
+        const input = document.getElementById('mono-save-name-input') as HTMLInputElement | null;
+        if (bar) {
+            bar.classList.remove('hide');
+        }
+        if (input) {
+            const customPatterns = loadCustomMonochromePatterns();
+            const baseLabel = this._getMonochromePatternLabel(sourceId, customPatterns);
+            input.value = `${baseLabel} (${customPatterns.length + 1})`;
+            input.focus();
+            input.select();
+        }
+    }
+
+    private _closeMonoSaveBar(): void {
+        this._monoSaveSourceId = null;
+        const bar = document.getElementById('mono-save-bar');
+        const input = document.getElementById('mono-save-name-input') as HTMLInputElement | null;
+        if (bar) bar.classList.add('hide');
+        if (input) input.value = '';
+    }
+
+    private _setMonoCustomEditorOpen(open: boolean): void {
+        this._monoCustomEditorOpen = open;
+        const editorEl = document.getElementById('mono-custom-editor');
+        const toggleBtn = document.getElementById('mono-custom-toggle-btn');
+        if (editorEl) {
+            editorEl.classList.toggle('hide', !open);
+        }
+        if (toggleBtn) {
+            toggleBtn.classList.toggle('active', open);
+        }
+        if (open) {
+            const nameInput = document.getElementById('mono-custom-name-input') as HTMLInputElement | null;
+            if (nameInput && !nameInput.value.trim()) {
+                const existing = loadCustomMonochromePatterns();
+                nameInput.value = `Custom ${existing.length + 1}`;
+            }
+            this._renderCustomMonoEditorCanvases();
+        }
+    }
+
+    private _onMonochromeSettingsChanged(): void {
+        if (
+            this._ui.assign.components.blockSelectionAlgorithm.getValue() === 'dichrome' &&
+            this._ui.assign.components.dichromeMonochromeMode.getValue()
+        ) {
+            this._scheduleAutoAssignIfActive();
+        }
     }
 
     private _setMonochromePanelOpen(isOpen: boolean): void {
@@ -3041,8 +3401,8 @@ export class UI {
     private _positionMonochromePopoverDefault(panel: HTMLElement): void {
         if (typeof window === 'undefined') return;
         const groupEl = document.getElementById('toolbar-monochrome-group');
-        const panelWidth = panel.offsetWidth || 388;
-        const panelHeight = panel.offsetHeight || 360;
+        const panelWidth = panel.offsetWidth || 412;
+        const panelHeight = panel.offsetHeight || 420;
 
         let left = 440;
         let top = 120;
@@ -3127,6 +3487,7 @@ export class UI {
 
     private _refreshMonochromePopoverTranslations(): void {
         if (typeof document === 'undefined') return;
+        const customPatterns = loadCustomMonochromePatterns();
         const setText = (id: string, text: string) => {
             const el = document.getElementById(id);
             if (el) el.textContent = text;
@@ -3143,11 +3504,46 @@ export class UI {
         setText('mono-proj-zy', LOC('toolbar.monochrome_proj_zy'));
         setText('mono-reset-btn', LOC('toolbar.monochrome_reset'));
         setText('monochrome-voxel-note', LOC('toolbar.monochrome_voxel_note'));
+        setText('mono-patterns-count', LOC('toolbar.monochrome_patterns_count', {
+            builtin: MONOCHROME_PATTERN_SPECS.length,
+            custom: customPatterns.length,
+        }));
+        setText('mono-save-current-btn', LOC('toolbar.monochrome_save_current_btn'));
+        setText('mono-custom-toggle-btn', LOC('toolbar.monochrome_new_custom_btn'));
+        setText('mono-save-confirm-btn', LOC('toolbar.monochrome_save_confirm'));
+        setText('mono-save-cancel-btn', LOC('toolbar.monochrome_save_cancel'));
+        setText('mono-custom-title', LOC('toolbar.monochrome_custom_title'));
+        setText('mono-custom-nearest-text', LOC('toolbar.monochrome_custom_nearest'));
+        setText('mono-tpl-active', LOC('toolbar.monochrome_custom_from_active'));
+        setText('mono-tpl-invert', LOC('toolbar.monochrome_custom_invert'));
+        setText('mono-custom-brush-label', LOC('toolbar.monochrome_custom_brush'));
+        setText('mono-custom-tile-label', LOC('toolbar.monochrome_custom_tile_px'));
+        setText('mono-custom-preview-label', LOC('toolbar.monochrome_custom_preview'));
+        setText('mono-custom-hint', LOC('toolbar.monochrome_custom_hint'));
+        setText('mono-custom-add-btn', LOC('toolbar.monochrome_custom_add_save'));
+        setText('mono-custom-cancel-btn', LOC('toolbar.monochrome_save_cancel'));
+
+        const saveNameInput = document.getElementById('mono-save-name-input') as HTMLInputElement | null;
+        if (saveNameInput) saveNameInput.placeholder = LOC('toolbar.monochrome_save_name_placeholder');
+        const customNameInput = document.getElementById('mono-custom-name-input') as HTMLInputElement | null;
+        if (customNameInput) customNameInput.placeholder = LOC('toolbar.monochrome_custom_name_placeholder');
+
+        const tplKeys: Record<string, 'monochrome_custom_tpl_checker' | 'monochrome_custom_tpl_gradient' | 'monochrome_custom_tpl_bayer' | 'monochrome_custom_tpl_noise'> = {
+            checker: 'monochrome_custom_tpl_checker',
+            gradient: 'monochrome_custom_tpl_gradient',
+            bayer: 'monochrome_custom_tpl_bayer',
+            noise: 'monochrome_custom_tpl_noise',
+        };
+        document.querySelectorAll<HTMLButtonElement>('[data-mono-tpl]').forEach((btn) => {
+            const key = btn.dataset.monoTpl ? tplKeys[btn.dataset.monoTpl] : undefined;
+            if (key) btn.textContent = LOC(`toolbar.${key}`);
+        });
+
         document.querySelectorAll<HTMLButtonElement>('[data-mono-pattern]').forEach((btn) => {
             const id = btn.dataset.monoPattern as TMonochromePatternId | undefined;
             const labelEl = btn.querySelector('.mono-pattern-label');
             if (id && labelEl) {
-                labelEl.textContent = this._getMonochromePatternLabel(id);
+                labelEl.textContent = this._getMonochromePatternLabel(id, customPatterns);
             }
         });
     }
@@ -3159,6 +3555,7 @@ export class UI {
         const panel = document.getElementById('monochrome-pattern-popover');
         const header = document.getElementById('monochrome-popover-header');
         const closeBtn = document.getElementById('monochrome-popover-close');
+        const gridEl = document.getElementById('mono-pattern-grid');
 
         closeBtn?.addEventListener('click', (e) => {
             e.stopPropagation();
@@ -3166,13 +3563,239 @@ export class UI {
             this._syncMonochromeToolbarState(true);
         });
 
-        document.querySelectorAll<HTMLButtonElement>('[data-mono-pattern]').forEach((btn) => {
-            btn.addEventListener('click', () => {
-                const patternId = btn.dataset.monoPattern as TMonochromePatternId | undefined;
-                if (!patternId) return;
-                Renderer.Get.setMonochromePattern(patternId);
-                this._syncMonochromeToolbarState(true);
+        // Delegate clicks on pattern cards, save-copy buttons on built-in cards, and delete buttons on saved cards
+        gridEl?.addEventListener('click', (e: MouseEvent) => {
+            const target = e.target as HTMLElement | null;
+            if (!target) return;
+
+            const saveBuiltinBtn = target.closest<HTMLButtonElement>('[data-mono-save-builtin]');
+            if (saveBuiltinBtn) {
+                e.stopPropagation();
+                const sourceId = saveBuiltinBtn.dataset.monoSaveBuiltin;
+                if (sourceId) {
+                    this._openMonoSaveBar(sourceId);
+                }
+                return;
+            }
+
+            const deleteBtn = target.closest<HTMLButtonElement>('[data-mono-delete]');
+            if (deleteBtn) {
+                e.stopPropagation();
+                const delId = deleteBtn.dataset.monoDelete;
+                if (!delId) return;
+                const existing = loadCustomMonochromePatterns().find((p) => p.id === delId);
+                deleteCustomMonochromePattern(delId);
+                Renderer.Get.invalidateCustomMonochromeTexture(delId);
+                this._refreshMonoPatternGrid();
+                this._onMonochromeSettingsChanged();
+                if (existing) {
+                    AppConsole.info(LOC('toolbar.monochrome_deleted_toast', { name: existing.name }));
+                }
+                return;
+            }
+
+            const card = target.closest<HTMLButtonElement>('[data-mono-pattern]');
+            const patternId = card?.dataset.monoPattern;
+            if (!patternId) return;
+            Renderer.Get.setMonochromePattern(patternId);
+            this._syncMonochromeToolbarState(true);
+            this._onMonochromeSettingsChanged();
+        });
+
+        document.getElementById('mono-save-current-btn')?.addEventListener('click', () => {
+            const bar = document.getElementById('mono-save-bar');
+            if (bar && !bar.classList.contains('hide')) {
+                this._closeMonoSaveBar();
+            } else {
+                this._openMonoSaveBar(Renderer.Get.getMonochromePattern());
+            }
+        });
+
+        const confirmSaveCurrent = () => {
+            const nameInput = document.getElementById('mono-save-name-input') as HTMLInputElement | null;
+            const rawName = nameInput?.value.trim() ?? '';
+            if (!rawName) {
+                AppConsole.warning(LOC('toolbar.monochrome_save_empty_name'));
+                return;
+            }
+            const sourceId = this._monoSaveSourceId ?? Renderer.Get.getMonochromePattern();
+            const customPatterns = loadCustomMonochromePatterns();
+            const existingCustom = customPatterns.find((p) => p.id === sourceId);
+
+            const res = saveCustomMonochromePattern({
+                name: rawName,
+                sourceBuiltinId: isBuiltinMonochromePatternId(sourceId) ? sourceId : existingCustom?.sourceBuiltinId,
+                customGrid: existingCustom?.customGrid ? [...existingCustom.customGrid] : undefined,
+                size: existingCustom?.size ?? 128,
+                nearest: existingCustom?.nearest ?? (sourceId === 'dots' || sourceId === 'bayer4' || sourceId === 'stipple' || sourceId === 'noise'),
+                defaultTilePx: existingCustom?.defaultTilePx ?? 18,
+                inverted: existingCustom?.inverted ?? false,
+                scale: Renderer.Get.getMonochromeScale(),
+                rotationDeg: Renderer.Get.getMonochromeRotation(),
+                contrast: Renderer.Get.getMonochromeContrast(),
+                brightness: Renderer.Get.getMonochromeBrightness(),
+                projection: Renderer.Get.getMonochromeProjection(),
             });
+            if (res.ok) {
+                this._closeMonoSaveBar();
+                Renderer.Get.invalidateCustomMonochromeTexture(res.pattern.id);
+                Renderer.Get.setMonochromePattern(res.pattern.id);
+                this._refreshMonoPatternGrid();
+                this._onMonochromeSettingsChanged();
+                AppConsole.success(LOC('toolbar.monochrome_saved_toast', { name: res.pattern.name }));
+            }
+        };
+
+        document.getElementById('mono-save-confirm-btn')?.addEventListener('click', confirmSaveCurrent);
+        document.getElementById('mono-save-cancel-btn')?.addEventListener('click', () => {
+            this._closeMonoSaveBar();
+        });
+        document.getElementById('mono-save-name-input')?.addEventListener('keydown', (e: KeyboardEvent) => {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                confirmSaveCurrent();
+            } else if (e.key === 'Escape') {
+                e.preventDefault();
+                this._closeMonoSaveBar();
+            }
+        });
+
+        // Custom pattern creator events
+        document.getElementById('mono-custom-toggle-btn')?.addEventListener('click', () => {
+            this._setMonoCustomEditorOpen(!this._monoCustomEditorOpen);
+        });
+        document.getElementById('mono-custom-cancel-btn')?.addEventListener('click', () => {
+            this._setMonoCustomEditorOpen(false);
+        });
+
+        document.querySelectorAll<HTMLButtonElement>('[data-mono-grid-size]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const nextSize = parseInt(btn.dataset.monoGridSize ?? '8', 10);
+                if (nextSize !== 8 && nextSize !== 16) return;
+                if (nextSize === this._monoCustomGridSize) return;
+                const oldSize = this._monoCustomGridSize;
+                const oldGrid = this._monoCustomGrid;
+                const nextGrid = new Array<number>(nextSize * nextSize);
+                for (let y = 0; y < nextSize; ++y) {
+                    const sy = Math.min(oldSize - 1, Math.floor((y / nextSize) * oldSize));
+                    for (let x = 0; x < nextSize; ++x) {
+                        const sx = Math.min(oldSize - 1, Math.floor((x / nextSize) * oldSize));
+                        nextGrid[y * nextSize + x] = oldGrid[sy * oldSize + sx] ?? 128;
+                    }
+                }
+                this._monoCustomGridSize = nextSize;
+                this._monoCustomGrid = nextGrid;
+                document.querySelectorAll<HTMLButtonElement>('[data-mono-grid-size]').forEach((b) => {
+                    b.classList.toggle('active', b === btn);
+                });
+                this._renderCustomMonoEditorCanvases();
+            });
+        });
+
+        const nearestCb = document.getElementById('mono-custom-nearest-cb') as HTMLInputElement | null;
+        nearestCb?.addEventListener('change', () => {
+            this._monoCustomNearest = Boolean(nearestCb.checked);
+        });
+
+        document.getElementById('mono-tpl-active')?.addEventListener('click', () => {
+            const patterns = loadCustomMonochromePatterns();
+            this._monoCustomGrid = resamplePatternToGrid(
+                Renderer.Get.getMonochromePattern(),
+                this._monoCustomGridSize,
+                patterns,
+            );
+            this._renderCustomMonoEditorCanvases();
+        });
+
+        document.querySelectorAll<HTMLButtonElement>('[data-mono-tpl]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const kind = btn.dataset.monoTpl as 'checker' | 'gradient' | 'bayer' | 'noise' | undefined;
+                if (!kind) return;
+                this._monoCustomGrid = generatePresetCustomGrid(kind, this._monoCustomGridSize, Date.now() & 0xffff);
+                this._renderCustomMonoEditorCanvases();
+            });
+        });
+
+        document.getElementById('mono-tpl-invert')?.addEventListener('click', () => {
+            this._monoCustomGrid = this._monoCustomGrid.map((v) => clampThresholdByte(255 - v));
+            this._renderCustomMonoEditorCanvases();
+        });
+
+        const brushRange = document.getElementById('mono-custom-brush-range') as HTMLInputElement | null;
+        const brushVal = document.getElementById('mono-custom-brush-val');
+        brushRange?.addEventListener('input', () => {
+            const v = clampThresholdByte(parseInt(brushRange.value, 10));
+            this._monoCustomBrushByte = v;
+            if (brushVal) brushVal.textContent = `${Math.round((v / 255) * 100)}%`;
+        });
+
+        const tileRange = document.getElementById('mono-custom-tile-range') as HTMLInputElement | null;
+        const tileVal = document.getElementById('mono-custom-tile-val');
+        tileRange?.addEventListener('input', () => {
+            const v = Math.max(8, Math.min(40, parseInt(tileRange.value, 10) || 18));
+            this._monoCustomTilePx = v;
+            if (tileVal) tileVal.textContent = `${v}px`;
+            this._renderCustomMonoEditorCanvases();
+        });
+
+        const gridCanvas = document.getElementById('mono-custom-grid-canvas') as HTMLCanvasElement | null;
+        if (gridCanvas) {
+            let paintMode: 'brush' | 'darken' | null = null;
+            const paintAtEvent = (ev: MouseEvent) => {
+                if (!paintMode) return;
+                const rect = gridCanvas.getBoundingClientRect();
+                if (rect.width <= 0 || rect.height <= 0) return;
+                const nx = Math.max(0, Math.min(0.9999, (ev.clientX - rect.left) / rect.width));
+                const ny = Math.max(0, Math.min(0.9999, (ev.clientY - rect.top) / rect.height));
+                const gx = Math.floor(nx * this._monoCustomGridSize);
+                const gy = Math.floor(ny * this._monoCustomGridSize);
+                const val = paintMode === 'darken' ? 24 : clampThresholdByte(this._monoCustomBrushByte);
+                const idx = gy * this._monoCustomGridSize + gx;
+                if (this._monoCustomGrid[idx] !== val) {
+                    this._monoCustomGrid[idx] = val;
+                    this._renderCustomMonoEditorCanvases();
+                }
+            };
+            gridCanvas.addEventListener('contextmenu', (ev) => ev.preventDefault());
+            gridCanvas.addEventListener('mousedown', (ev: MouseEvent) => {
+                ev.preventDefault();
+                paintMode = ev.button === 2 || ev.altKey ? 'darken' : 'brush';
+                paintAtEvent(ev);
+            });
+            window.addEventListener('mousemove', (ev: MouseEvent) => {
+                if (paintMode) {
+                    paintAtEvent(ev);
+                }
+            });
+            window.addEventListener('mouseup', () => {
+                paintMode = null;
+            });
+        }
+
+        document.getElementById('mono-custom-add-btn')?.addEventListener('click', () => {
+            const nameInput = document.getElementById('mono-custom-name-input') as HTMLInputElement | null;
+            const rawName = nameInput?.value.trim() ?? '';
+            if (!rawName) {
+                AppConsole.warning(LOC('toolbar.monochrome_save_empty_name'));
+                nameInput?.focus();
+                return;
+            }
+            const res = saveCustomMonochromePattern({
+                name: rawName,
+                customGrid: [...this._monoCustomGrid],
+                size: this._monoCustomGridSize,
+                nearest: this._monoCustomNearest,
+                defaultTilePx: this._monoCustomTilePx,
+            });
+            if (res.ok) {
+                Renderer.Get.invalidateCustomMonochromeTexture(res.pattern.id);
+                Renderer.Get.setMonochromePattern(res.pattern.id, false);
+                this._setMonoCustomEditorOpen(false);
+                if (nameInput) nameInput.value = '';
+                this._refreshMonoPatternGrid();
+                this._onMonochromeSettingsChanged();
+                AppConsole.success(LOC('toolbar.monochrome_saved_toast', { name: res.pattern.name }));
+            }
         });
 
         document.querySelectorAll<HTMLButtonElement>('[data-mono-proj]').forEach((btn) => {
@@ -3181,12 +3804,14 @@ export class UI {
                 if (!proj) return;
                 Renderer.Get.setMonochromeProjection(proj);
                 this._syncMonochromeToolbarState(true);
+                this._onMonochromeSettingsChanged();
             });
         });
 
         document.getElementById('mono-reset-btn')?.addEventListener('click', () => {
             Renderer.Get.resetMonochromeSettings();
             this._syncMonochromeToolbarState(true);
+            this._onMonochromeSettingsChanged();
         });
 
         const scaleRange = document.getElementById('mono-pattern-scale-range') as HTMLInputElement | null;
@@ -3195,6 +3820,7 @@ export class UI {
             if (!isNaN(v)) {
                 Renderer.Get.setMonochromeScale(v);
                 this._syncMonochromeSliderDisplays();
+                this._onMonochromeSettingsChanged();
             }
         });
 
@@ -3204,6 +3830,7 @@ export class UI {
             if (!isNaN(v)) {
                 Renderer.Get.setMonochromeRotation(v);
                 this._syncMonochromeSliderDisplays();
+                this._onMonochromeSettingsChanged();
             }
         });
 
@@ -3213,6 +3840,7 @@ export class UI {
             if (!isNaN(v)) {
                 Renderer.Get.setMonochromeContrast(v);
                 this._syncMonochromeSliderDisplays();
+                this._onMonochromeSettingsChanged();
             }
         });
 
@@ -3222,6 +3850,7 @@ export class UI {
             if (!isNaN(v)) {
                 Renderer.Get.setMonochromeBrightness(v);
                 this._syncMonochromeSliderDisplays();
+                this._onMonochromeSettingsChanged();
             }
         });
 
@@ -3322,13 +3951,15 @@ export class UI {
 
         const atlas = Atlas.getVanillaAtlas();
         const atlasBlocks = atlas?.getBlocks();
+        const assignMeta = Renderer.Get.getAssignInspectMeta();
         const paletteEntries: IColorChartBlockEntry[] = [];
         if (atlasBlocks) {
-            const materialFilter = this._ui.assign.components.materialFilter.getValue();
-            const activePalette = filterBlockNamesByMaterialStyle(
-                this.getActivePaletteBlocks(),
-                materialFilter,
-            );
+            const activePalette = assignMeta?.activePalette && assignMeta.activePalette.length > 0 ?
+                assignMeta.activePalette :
+                filterBlockNamesByMaterialStyle(
+                    this.getActivePaletteBlocks(),
+                    this._ui.assign.components.materialFilter.getValue(),
+                );
             for (let i = 0; i < activePalette.length; ++i) {
                 const block = atlasBlocks.get(activePalette[i]);
                 if (block) {
@@ -3350,7 +3981,17 @@ export class UI {
             }
         }
 
-        const useContextual = this._ui.assign.components.contextualAveraging.getValue();
+        const excludedBlockNames = new Set<string>();
+        if (inspect.isFallableBlocked) {
+            AppRuntimeConstants.Get.FALLABLE_BLOCKS.forEach((name) => excludedBlockNames.add(name));
+        }
+        if (inspect.isGrassBlocked) {
+            AppRuntimeConstants.Get.GRASS_LIKE_BLOCKS.forEach((name) => excludedBlockNames.add(name));
+        }
+
+        const useContextual = assignMeta ?
+            assignMeta.contextualAveraging :
+            this._ui.assign.components.contextualAveraging.getValue();
         const faceVisibility = useContextual ? inspect.faceVisibility : 0;
         const currentInfo = atlasBlocks?.get(inspect.blockName);
         const currentColour = currentInfo?.colour ?? { r: 0.5, g: 0.5, b: 0.5, a: 1 };
@@ -3362,10 +4003,42 @@ export class UI {
             5,
             faceVisibility,
             currentInfo?.faces,
+            {
+                contextualAveraging: useContextual,
+                excludedBlockNames,
+            },
         );
 
         const comp = ranking.current.comparison;
         const signed = (v: number) => (v > 0 ? `+${v}` : `${v}`);
+        const constraintReasons: string[] = [];
+        if (ranking.better.length > 0 && assignMeta) {
+            if (assignMeta.algorithm !== 'ciede2000') {
+                constraintReasons.push(assignMeta.algorithm);
+            }
+            if (assignMeta.dithering !== 'off') {
+                constraintReasons.push(`dithering=${assignMeta.dithering}`);
+            }
+            if (assignMeta.errorWeight > 0) {
+                constraintReasons.push(`smoothness=${(assignMeta.errorWeight * 10).toFixed(2)}`);
+            }
+            if (assignMeta.blockFilter) {
+                constraintReasons.push('block filter');
+            }
+            if (assignMeta.resolution < 255) {
+                constraintReasons.push('colour accuracy');
+            }
+            if (assignMeta.maxBlockTypes >= 2) {
+                constraintReasons.push(`max blocks=${assignMeta.maxBlockTypes}`);
+            }
+            if (assignMeta.hasColourGrading) {
+                constraintReasons.push('colour grading');
+            }
+            if (assignMeta.calculateLighting) {
+                constraintReasons.push('lighting');
+            }
+        }
+
         const renderCandidateRows = (items: IColorChartBlockCandidate[], emptyLocKey: string) => {
             if (items.length === 0) {
                 return `<div class="cc-empty-note">${emptyLocKey}</div>`;
@@ -3400,7 +4073,7 @@ export class UI {
                         <span class="cc-swatch" style="background-color: ${comp.candidateHex};"></span>
                         <div class="cc-colour-values">
                             <span class="cc-hex">${comp.candidateHex.toUpperCase()}</span>
-                            <span class="cc-rgb">RGB(${this._formatRgbText(currentColour)})</span>
+                            <span class="cc-rgb">RGB(${this._formatRgbText(ranking.current.colour)})</span>
                         </div>
                     </div>
                 </div>
@@ -3425,6 +4098,8 @@ export class UI {
                     <span class="cc-diff-pill">|Δ| <strong>${comp.rgbDistance}</strong></span>
                 </div>
             </div>
+
+            ${constraintReasons.length > 0 ? `<div class="cc-constraint-note">${LOC('toolbar.color_chart_constraint_note', { reasons: constraintReasons.join(', ') })}</div>` : ''}
 
             <div class="cc-candidates-section">
                 <div class="cc-section-label">${LOC('toolbar.color_chart_better_blocks')}</div>

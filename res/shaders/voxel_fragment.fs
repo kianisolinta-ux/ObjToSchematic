@@ -3,27 +3,13 @@ precision mediump float;
 uniform bool u_ambientOcclusion;
 uniform float u_globalAlpha;
 uniform int u_colourFilterMode;
-uniform sampler2D u_monoPatternTex;
-uniform highp float u_monoTileSize;
-uniform highp vec3 u_monoModelCenter;
-uniform highp float u_monoModelScale;
-uniform highp vec2 u_monoCosSin;
-uniform float u_monoContrast;
-uniform float u_monoBrightness;
-uniform int u_monoProjection;
-uniform bool u_monoUse3DNoise;
 
 varying float v_lighting;
 varying vec4 v_occlusion;
 varying vec2 v_texcoord;
 varying vec4 v_colour;
 varying highp vec3 v_voxelCentre;
-
-highp float voxelHash3(highp vec3 p) {
-  highp vec3 q = fract(p * vec3(0.1031, 0.1030, 0.0973));
-  q += dot(q, q.yxz + 33.33);
-  return fract((q.x + q.y) * q.z);
-}
+varying float v_monoWhite;
 
 float dither8x8(vec2 position, float alpha) {
   int x = int(mod(position.x, 8.0));
@@ -127,31 +113,9 @@ void main() {
     float luma = dot(litColour, vec3(0.2126, 0.7152, 0.0722));
     finalColour = vec3(luma);
   } else if (u_colourFilterMode == 2) {
-    highp vec3 voxelCoord = floor(v_voxelCentre + 0.5);
-    float rawLuma = clamp(dot(v_colour.rgb, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
-    float luma = clamp((rawLuma - 0.5) * u_monoContrast + 0.5 + u_monoBrightness, 0.0, 1.0);
-    float thresh = 0.5;
-    if (u_monoUse3DNoise) {
-      thresh = 0.02 + 0.96 * voxelHash3(voxelCoord + vec3(17.0, 31.0, 53.0));
-    } else {
-      highp vec3 p = (voxelCoord - u_monoModelCenter) / max(u_monoModelScale, 1.0);
-      highp vec2 projUv = vec2(p.x, p.y);
-      if (u_monoProjection == 0) {
-        projUv = vec2(0.70710678 * (p.x - p.z), p.y + 0.40824829 * (p.x + p.z));
-      } else if (u_monoProjection == 2) {
-        projUv = vec2(p.x, p.z);
-      } else if (u_monoProjection == 3) {
-        projUv = vec2(p.z, p.y);
-      }
-      highp vec2 rotatedUv = vec2(
-        projUv.x * u_monoCosSin.x - projUv.y * u_monoCosSin.y,
-        projUv.x * u_monoCosSin.y + projUv.y * u_monoCosSin.x
-      );
-      highp vec2 patternUv = fract(rotatedUv / max(u_monoTileSize, 0.002) + 0.5);
-      thresh = texture2D(u_monoPatternTex, patternUv).r;
-    }
-    float bw = luma <= 0.002 ? 0.0 : (luma >= 0.998 ? 1.0 : (luma > thresh ? 1.0 : 0.0));
-    finalColour = vec3(bw);
+    float bw = v_monoWhite >= 0.5 ? 1.0 : 0.0;
+    vec3 monoAlbedo = mix(vec3(0.125), vec3(1.0), bw);
+    finalColour = monoAlbedo * (v_lighting * g);
   }
 
   gl_FragColor = vec4(finalColour, 1.0);
