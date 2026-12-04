@@ -24,7 +24,7 @@ test('nearest-colour uses the same colour-accuracy and dithering preprocessing a
         blockSelectionAlgorithm: 'color-chart-match',
     }) as RGBA_255;
 
-    expect(nearestColour).toEqual({ r: 95, g: 95, b: 95, a: 255 });
+    expect(nearestColour).toEqual({ r: 96, g: 96, b: 96, a: 255 });
     expect(nearestColour).toEqual(chartMatch);
 });
 

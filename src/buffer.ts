@@ -318,7 +318,7 @@ export class ChunkedBufferGenerator {
         let insertIndex = 0;
         let lightingInsertIndex = 0;
         let colourErrorInsertIndex = 0;
-        const assignMeta = blockMesh.getAssignMeta();
+        const assignMeta = blockMesh.getAssignMeta?.();
         const contextualAveraging = assignMeta?.contextualAveraging ?? true;
         const inspectEntries: TBlockInspectChunkEntry[] = [];
 
@@ -328,9 +328,9 @@ export class ChunkedBufferGenerator {
             const blockLighting = blockMesh.getBlockLighting(blockPos);
             const voxelColour = blocks[blockIndex].voxel.colour;
             const blockData = blocks[blockIndex].blockInfo;
-            const assignEntryMeta = blockMesh.getBlockInspectMeta(blockPos.hash());
+            const assignEntryMeta = blockMesh.getBlockInspectMeta?.(blockPos.hash());
             const faceVisibility = assignEntryMeta?.faceVisibility ?? (
-                contextualAveraging ? blockMesh.getVoxelMesh().getFaceVisibility(blockPos) : 0
+                contextualAveraging ? (blockMesh.getVoxelMesh?.()?.getFaceVisibility?.(blockPos) ?? 0) : 0
             );
             const evalMatch = evaluateBlockColorChartMatch(
                 voxelColour,

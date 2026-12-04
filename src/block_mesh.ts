@@ -112,7 +112,7 @@ export class BlockMesh {
             colourStyle: blockMeshParams.colourStyle,
             colourStyleStrength: blockMeshParams.colourStyleStrength,
         });
-        if (this._luminanceRemap !== null) {
+        if (this._luminanceRemap) {
             return remapVoxelLuminance(adjusted, this._luminanceRemap);
         }
         return adjusted;
