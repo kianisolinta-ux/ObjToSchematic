@@ -66,6 +66,11 @@ import {
     VoxelEditInput,
     VoxelMaskSet,
 } from './voxel_edit_engine';
+import {
+    disableAllVertexAttribArrays,
+    normalizeMaxVertexAttribs,
+    resolveMeshTypeAfterClearBlockMesh,
+} from './webgl_state';
 import { RenderMeshParams, RenderNextBlockMeshChunkParams, RenderNextVoxelMeshChunkParams, TAssignInspectMeta, TVoxelDeltaRecord } from './worker_types';
 
 export interface IBlockInspectData {
@@ -123,6 +128,7 @@ type InternalTextureMaterial = {
 
 export class Renderer {
     public _gl: WebGL2RenderingContext;
+    private _maxVertexAttribs: number = 16;
 
     private _backgroundColour: RGBA = { r: 0.125, g: 0.125, b: 0.125, a: 1.0 };
     private _atlasTexture?: WebGLTexture;
@@ -271,6 +277,9 @@ export class Renderer {
         }
 
         this._gl = webgl2Context;
+        this._maxVertexAttribs = normalizeMaxVertexAttribs(
+            this._gl.getParameter(this._gl.MAX_VERTEX_ATTRIBS),
+        );
         twgl.addExtensionsToContext(this._gl);
 
         this._backgroundColour = AppConfig.Get.VIEWPORT_BACKGROUND_COLOUR;
@@ -520,8 +529,11 @@ export class Renderer {
         this.forceRedraw();
     }
 
-    private _disposeBufferInfo(bufferInfo?: twgl.BufferInfo): void {
+    public disposeBufferInfo(bufferInfo?: twgl.BufferInfo): void {
         if (!bufferInfo) return;
+        // Clear any enabled vertex attribute bindings in the active VAO before
+        // deleting buffers so subsequent shaders never inherit dangling/null slots.
+        disableAllVertexAttribArrays(this._gl, this._maxVertexAttribs);
         if (bufferInfo.attribs) {
             for (const key of Object.keys(bufferInfo.attribs)) {
                 const attrib = bufferInfo.attribs[key];
@@ -533,6 +545,26 @@ export class Renderer {
         if (bufferInfo.indices) {
             this._gl.deleteBuffer(bufferInfo.indices);
         }
+    }
+
+    private _disposeBufferInfo(bufferInfo?: twgl.BufferInfo): void {
+        this.disposeBufferInfo(bufferInfo);
+    }
+
+    private _disposeMaterialBuffers(): void {
+        this._materialBuffers.forEach((entry) => {
+            this.disposeBufferInfo(entry.buffer);
+        });
+        this._materialBuffers.clear();
+    }
+
+    private _disposeGizmoRingBuffers(): void {
+        if (!this._gizmoRingBuffers) return;
+        (['x', 'y', 'z'] as TRotationAxis[]).forEach((axis) => {
+            this._gizmoRingBuffers?.[axis].normal.dispose();
+            this._gizmoRingBuffers?.[axis].highlight.dispose();
+        });
+        this._gizmoRingBuffers = undefined;
     }
 
     private _disposeRawVoxelBuffers(): void {
@@ -563,28 +595,32 @@ export class Renderer {
     }
 
     public clearMesh() {
-        this._materialBuffers = new Map();
+        this._disposeMaterialBuffers();
         this._meshBuffersData = [];
+        this._meshWireframeBuffer?.dispose();
         this._meshWireframeBuffer = undefined;
         this._disposeRawVoxelBuffers();
         this._disposeSpatialVoxelChunks();
         this._voxelEditGrid.clear();
         this._voxelEditHistory.clear();
         this._voxelMaskSet.clear();
+        this._maskOverlayBuffer?.dispose();
         this._maskOverlayBuffer = undefined;
         this._maskOverlayVersion = -1;
         this._editPreviewVoxels = [];
+        this._editPreviewBuffer?.dispose();
         this._editPreviewBuffer = undefined;
         this._voxelDataCache = null;
         this._invalidateVoxelMonoCache();
         this._disposeBlockBuffers();
         this._blockSelectionData = [];
         this._blockEditGrid.clear();
+        this._selectionOutlineBuffer.dispose();
         this._appliedVoxelRotation = { x: 0, y: 0, z: 0 };
         this._previewVoxelRotation = { x: 0, y: 0, z: 0 };
         this._hoveredGizmoAxis = null;
         this._activeGizmoDragAxis = null;
-        this._gizmoRingBuffers = undefined;
+        this._disposeGizmoRingBuffers();
 
         this._modelsAvailable = 0;
         this.setModelToUse(MeshType.None);
@@ -684,7 +720,9 @@ export class Renderer {
     }
 
     public useMesh(params: RenderMeshParams.Output) {
-        this._materialBuffers = new Map();
+        this._disposeMaterialBuffers();
+        this._meshWireframeBuffer?.dispose();
+        this._meshWireframeBuffer = undefined;
         this._meshBuffersData = params.buffers.map((b) => ({
             positions: b.buffer.position.data,
             indices: b.buffer.indices.data,
@@ -869,13 +907,25 @@ export class Renderer {
         this._blockYs = [];
         this._selectedBlockNames.clear();
         this._selectionOutlineCount = 0;
+        this._selectionOutlineBuffer.dispose();
         this._selectionOutlineBuffer = new RenderBuffer([
             { name: 'position', numComponents: 3 },
             { name: 'colour', numComponents: 4 },
         ]);
-        this._modelsAvailable = Math.min(this._modelsAvailable, MeshType.VoxelMesh);
+        this._blockBounds = new Bounds(new Vector3(0, 0, 0), new Vector3(0, 0, 0));
+
+        const meshState = resolveMeshTypeAfterClearBlockMesh(
+            this._meshToUse,
+            this._modelsAvailable,
+            MeshType.VoxelMesh,
+        );
+        this._modelsAvailable = meshState.nextModelsAvailable;
         this._sliceViewEnabled = false;
         this._sliceHeight = 0.0;
+        this._colorChartEnabled = false;
+        if (meshState.changedMeshToUse) {
+            this.setModelToUse(meshState.nextMeshToUse as MeshType);
+        }
         this.forceRedraw();
     }
 
@@ -1284,6 +1334,7 @@ export class Renderer {
         if (this._spatialVoxelChunks.size > 0) {
             this._gl.useProgram(shader.program);
             this._spatialVoxelChunks.forEach((chunk) => {
+                disableAllVertexAttribArrays(this._gl, this._maxVertexAttribs);
                 twgl.setBuffersAndAttributes(this._gl, shader, chunk.bufferInfo);
                 twgl.setUniforms(shader, uniforms);
                 this._gl.drawElements(this._gl.TRIANGLES, chunk.numElements, this._gl.UNSIGNED_INT, 0);
@@ -1291,6 +1342,7 @@ export class Renderer {
         } else {
             this._voxelBuffer?.forEach((buffer) => {
                 this._gl.useProgram(shader.program);
+                disableAllVertexAttribArrays(this._gl, this._maxVertexAttribs);
                 twgl.setBuffersAndAttributes(this._gl, shader, buffer);
                 twgl.setUniforms(shader, uniforms);
                 this._gl.drawElements(this._gl.TRIANGLES, buffer.numElements, this._gl.UNSIGNED_INT, 0);
@@ -1327,6 +1379,7 @@ export class Renderer {
             const uniforms = { ...baseUniforms, u_renderPass: passNumber };
             this._blockBuffer?.forEach((buffer) => {
                 this._gl.useProgram(shader.program);
+                disableAllVertexAttribArrays(this._gl, this._maxVertexAttribs);
                 twgl.setBuffersAndAttributes(this._gl, shader, buffer);
                 twgl.setUniforms(shader, uniforms);
                 this._gl.drawElements(this._gl.TRIANGLES, buffer.numElements, this._gl.UNSIGNED_INT, 0);
@@ -1407,6 +1460,7 @@ export class Renderer {
             }
         }
 
+        this._selectionOutlineBuffer.dispose();
         this._selectionOutlineBuffer = buffer;
         this._selectionOutlineCount = outlineCount;
     }
@@ -1450,6 +1504,7 @@ export class Renderer {
 
     private _drawBuffer(drawMode: number, buffer: { numElements: number, buffer: twgl.BufferInfo }, shader: twgl.ProgramInfo, uniforms: any) {
         this._gl.useProgram(shader.program);
+        disableAllVertexAttribArrays(this._gl, this._maxVertexAttribs);
         twgl.setBuffersAndAttributes(this._gl, shader, buffer.buffer);
         twgl.setUniforms(shader, uniforms);
         this._gl.drawElements(drawMode, buffer.numElements, this._gl.UNSIGNED_INT, 0);
@@ -1797,6 +1852,7 @@ export class Renderer {
             });
 
             gl.useProgram(shader.program);
+            disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
             twgl.setBuffersAndAttributes(gl, shader, quadBuf);
             twgl.setUniforms(shader, {
                 u_worldViewProjection: wvp,
@@ -2297,6 +2353,9 @@ export class Renderer {
             this._gl.depthMask(true);
             this._gl.depthFunc(this._gl.LESS);
         }
+
+        triBuffer.dispose();
+        lineBuffer.dispose();
     }
 
     // /////////////////////////////////////////////////////////////////////////

@@ -523,11 +523,11 @@ export class AppContext {
 
         UI.Get.clearPreview();
         Renderer.Get.clearBlockMesh();
-        this._hasVoxelMesh = true;
+        this._hasVoxelMesh = resultPost.result.voxelCount > 0;
         this._hasBlockMesh = false;
 
-        AppConsole.info(LOC('voxelise.rendering_voxel_mesh'));
-        {
+        if (resultPost.result.voxelCount > 0) {
+            AppConsole.info(LOC('voxelise.rendering_voxel_mesh'));
             let moreVoxelsToBuffer = false;
             do {
                 const resultRender = await this._workerController.execute({

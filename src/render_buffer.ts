@@ -148,9 +148,22 @@ export class RenderBuffer {
         return this._WebGLBuffer;
     }
 
+    public dispose(): void {
+        if (this._WebGLBuffer) {
+            Renderer.Get.disposeBufferInfo(this._WebGLBuffer.buffer);
+            this._WebGLBuffer = undefined;
+        }
+        this._compiled = false;
+    }
+
     private _compile() {
         if (this._compiled && !this._needsCompiling) {
             return;
+        }
+
+        if (this._WebGLBuffer) {
+            Renderer.Get.disposeBufferInfo(this._WebGLBuffer.buffer);
+            this._WebGLBuffer = undefined;
         }
 
         const newBuffer: { indices: { data: Uint32Array, numComponents: number }, [arr: string]: { data: (Float32Array | Uint32Array), numComponents: number }} = {
