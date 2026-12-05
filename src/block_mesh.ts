@@ -23,6 +23,11 @@ import {
     selectPolychromeBlockIndex,
 } from './polychrome_assigner';
 import { ProgressManager } from './progress';
+import {
+    computeVoxelOutwardNormalFromVisibility,
+    delightRgb,
+    evaluateCpuSceneLightingForVoxel,
+} from './scene_lights';
 import { canReplaceInFilterPass, computeEdgeAwareDiffusionFactor, pickBestRetainedBlock, selectRetainedBlockNamesForCap } from './smart_replace';
 import { StatusHandler } from './status';
 import { AppUtil, ColourSpace, TOptional } from './util';
@@ -30,7 +35,7 @@ import { ASSERT } from './util/error_util';
 import { LOGF } from './util/log_util';
 import { TBlockSelectionAlgorithm } from './util/type_util';
 import { Vector3 } from './vector';
-import { encodeVoxelKey } from './voxel_edit_engine';
+import { encodeVoxelKey, raycastVoxelGrid, VoxelEditGrid } from './voxel_edit_engine';
 import { Voxel, VoxelMesh } from './voxel_mesh';
 import { AssignParams, ReplaceBlockParams, TAssignInspectMeta, TBlockInspectChunkEntry, TReplaceScope } from './worker_types';
 
@@ -66,6 +71,7 @@ export class BlockMesh {
     private _lighting: BlockMeshLighting;
     private _undoHistory: Array<Map<number, BlockInfo>> = [];
     private _luminanceRemap: PaletteLuminanceRemap | null = null;
+    private _litVoxelColours: Map<number, RGBA> | null = null;
     private _assignMeta?: TAssignInspectMeta;
     private _blockAssignMeta: Map<number, {
         faceVisibility: number;
@@ -103,8 +109,85 @@ export class BlockMesh {
         this._undoHistory = [];
     }
 
+    private _precomputeLitVoxelColours(blockMeshParams: AssignParams.Input): void {
+        const sl = blockMeshParams.sceneLighting;
+        if (!sl) {
+            this._litVoxelColours = null;
+            return;
+        }
+        const activeLights = (sl.lights ?? []).filter((l) => l.enabled && l.intensity > 0.001);
+        if (!sl.delightMode && activeLights.length === 0) {
+            this._litVoxelColours = null;
+            return;
+        }
+
+        const voxels = this._voxelMesh.getVoxels();
+        const litMap = new Map<number, RGBA>();
+        if (activeLights.length === 0) {
+            for (let i = 0; i < voxels.length; ++i) {
+                const v = voxels[i];
+                const [dr, dg, db] = delightRgb(v.colour.r, v.colour.g, v.colour.b);
+                litMap.set(v.position.hash(), { r: dr, g: dg, b: db, a: v.colour.a });
+            }
+            this._litVoxelColours = litMap;
+            return;
+        }
+
+        const needsShadows = activeLights.some((l) => l.castShadows !== false && (l.shadowStrength ?? 0.92) > 0.001);
+        let grid: VoxelEditGrid | null = null;
+        if (needsShadows) {
+            grid = new VoxelEditGrid();
+            for (let i = 0; i < voxels.length; ++i) {
+                const v = voxels[i];
+                grid.setVoxel(v.position.x, v.position.y, v.position.z, v.colour, false);
+            }
+        }
+
+        const gridOffset = sl.gridOffset;
+        const voxelSize = Math.max(1e-5, sl.voxelSize);
+        for (let i = 0; i < voxels.length; ++i) {
+            const v = voxels[i];
+            const faceVis = this._voxelMesh.getFaceVisibility(v.position);
+            const outwardNormal = computeVoxelOutwardNormalFromVisibility(faceVis);
+            const lit = evaluateCpuSceneLightingForVoxel({
+                voxelPos: { x: v.position.x, y: v.position.y, z: v.position.z },
+                rawColour: v.colour,
+                outwardNormal,
+                delightMode: sl.delightMode,
+                lights: activeLights,
+                gridOffset,
+                voxelSize,
+                isShadowRayBlocked: grid ?
+                    (originWorld, dirUnit, maxDistWorld, originVoxel) => {
+                        const hit = raycastVoxelGrid({
+                            grid: grid!,
+                            rayOrigin: originWorld,
+                            rayDir: dirUnit,
+                            voxelSize,
+                            gridOffset,
+                            maxDistance: maxDistWorld,
+                            predicate: (c) => !(c.x === originVoxel.x && c.y === originVoxel.y && c.z === originVoxel.z),
+                        });
+                        return hit !== null && hit.distance < maxDistWorld;
+                    } :
+                    undefined,
+            });
+            litMap.set(v.position.hash(), lit);
+        }
+        this._litVoxelColours = litMap;
+    }
+
+    private _getEffectiveVoxelColour(voxel: Voxel): RGBA {
+        return this._litVoxelColours?.get(voxel.position.hash()) ?? voxel.colour;
+    }
+
+    public getTargetVoxelColour(voxel: Voxel): RGBA {
+        return this._getEffectiveVoxelColour(voxel);
+    }
+
     private _getAdjustedVoxelColour(voxel: Voxel, blockMeshParams: AssignParams.Input): RGBA {
-        const adjusted = applyColourGrading(voxel.colour, {
+        const baseColour = this._getEffectiveVoxelColour(voxel);
+        const adjusted = applyColourGrading(baseColour, {
             brightnessOffset: blockMeshParams.brightnessOffset,
             saturationOffset: blockMeshParams.saturationOffset,
             contrastOffset: blockMeshParams.contrastOffset,
@@ -194,13 +277,14 @@ export class BlockMesh {
                 if (precomputedState !== undefined) {
                     isWhite = precomputedState === 1;
                 } else if (monoSnapshot) {
+                    const effCol = this._getEffectiveVoxelColour(voxel);
                     isWhite = evaluateVoxelMonochromeWhite(
                         voxel.position.x,
                         voxel.position.y,
                         voxel.position.z,
-                        voxel.colour.r,
-                        voxel.colour.g,
-                        voxel.colour.b,
+                        effCol.r,
+                        effCol.g,
+                        effCol.b,
                         voxelBounds,
                         monoSnapshot,
                     );
@@ -223,15 +307,19 @@ export class BlockMesh {
             const hasGrading = (blockMeshParams.brightnessOffset ?? 0) !== 0 ||
                 (blockMeshParams.contrastOffset ?? 0) !== 0 ||
                 (blockMeshParams.colourStyle && blockMeshParams.colourStyle !== 'none');
-            if (!hasGrading) {
+            const hasSceneLight = this._litVoxelColours !== null;
+            if (!hasGrading && !hasSceneLight) {
                 return voxel.dichromeValue;
             }
-            const adj = applyColourGrading(voxel.colour, {
-                brightnessOffset: blockMeshParams.brightnessOffset,
-                contrastOffset: blockMeshParams.contrastOffset,
-                colourStyle: blockMeshParams.colourStyle,
-                colourStyleStrength: blockMeshParams.colourStyleStrength,
-            });
+            const effCol = this._getEffectiveVoxelColour(voxel);
+            const adj = hasGrading ?
+                applyColourGrading(effCol, {
+                    brightnessOffset: blockMeshParams.brightnessOffset,
+                    contrastOffset: blockMeshParams.contrastOffset,
+                    colourStyle: blockMeshParams.colourStyle,
+                    colourStyleStrength: blockMeshParams.colourStyleStrength,
+                }) :
+                effCol;
             return Math.max(0.0, Math.min(1.0, RGBAUtil.toLab(adj)[0] / 100.0));
         };
 
@@ -336,8 +424,9 @@ export class BlockMesh {
         for (let voxelIndex = 0; voxelIndex < voxels.length; ++voxelIndex) {
             ProgressManager.Get.progress(taskHandle, voxelIndex / Math.max(1, voxels.length));
             const voxel = voxels[voxelIndex];
+            const effectiveColour = this._getEffectiveVoxelColour(voxel);
             const voxelColour = hasGrading ?
-                applyColourGrading(voxel.colour, {
+                applyColourGrading(effectiveColour, {
                     brightnessOffset: blockMeshParams.brightnessOffset,
                     saturationOffset: blockMeshParams.saturationOffset,
                     contrastOffset: blockMeshParams.contrastOffset,
@@ -345,7 +434,7 @@ export class BlockMesh {
                     colourStyle: blockMeshParams.colourStyle,
                     colourStyleStrength: blockMeshParams.colourStyleStrength,
                 }) :
-                voxel.colour;
+                effectiveColour;
 
             const voxelOklab = colourToOklabTriple(voxelColour);
             const faceVisibility = this._voxelMesh.getFaceVisibility(voxel.position);
@@ -465,6 +554,7 @@ export class BlockMesh {
     }
 
     private _assignBlocks(blockMeshParams: AssignParams.Input) {
+        this._precomputeLitVoxelColours(blockMeshParams);
         const isMultiBlockWeighted =
             blockMeshParams.blockSelectionAlgorithm === 'dichrome' ||
             blockMeshParams.blockSelectionAlgorithm === 'polychrome';
@@ -553,7 +643,7 @@ export class BlockMesh {
 
         this._luminanceRemap = null;
         if (blockMeshParams.blockSelectionAlgorithm === 'palette-quantized') {
-            const rawColours = voxels.map((v) => applyColourGrading(v.colour, {
+            const rawColours = voxels.map((v) => applyColourGrading(this._getEffectiveVoxelColour(v), {
                 brightnessOffset: blockMeshParams.brightnessOffset,
                 saturationOffset: blockMeshParams.saturationOffset,
                 contrastOffset: blockMeshParams.contrastOffset,
@@ -1151,7 +1241,7 @@ export class BlockMesh {
                 const voxelPos = blockEntry.voxel.position;
                 const voxelColour = blockMeshParams ?
                     this._getAdjustedVoxelColour(blockEntry.voxel, blockMeshParams as AssignParams.Input) :
-                    blockEntry.voxel.colour;
+                    this._getEffectiveVoxelColour(blockEntry.voxel);
 
                 // Check neighbor dominant blocks to reward local contour cohesion
                 const neighborDominantCounts = new Map<string, number>();
@@ -1915,7 +2005,7 @@ export class BlockMesh {
                         if (sourceSet.has(nNs) || rawSourceSet.has(nBlock.blockInfo.name)) continue;
                         neighborCounts.set(nBlock.blockInfo.name, (neighborCounts.get(nBlock.blockInfo.name) ?? 0) + 1);
                     }
-                    replacement = pickBestRetainedBlock(block.voxel.colour, autoCandidates, neighborCounts);
+                    replacement = pickBestRetainedBlock(this._getEffectiveVoxelColour(block.voxel), autoCandidates, neighborCounts);
                 } else {
                     replacement = targetData!;
                 }

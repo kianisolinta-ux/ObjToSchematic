@@ -25,6 +25,8 @@ varying float v_blockLighting;
 varying float v_sliced;
 varying highp float v_blockTypeId;
 varying float v_colourError;
+varying highp vec3 v_worldPos;
+varying vec3 v_worldNormal;
 
 vec3 light = vec3(0.78, 0.98, 0.59);
 
@@ -54,5 +56,8 @@ void main() {
         }
     }
 
-    gl_Position = u_worldViewProjection * vec4((position + u_gridOffset) * u_voxelSize, 1.0);
+    highp vec3 worldPos = (position + u_gridOffset) * u_voxelSize;
+    v_worldPos = worldPos;
+    v_worldNormal = normal;
+    gl_Position = u_worldViewProjection * vec4(worldPos, 1.0);
 }

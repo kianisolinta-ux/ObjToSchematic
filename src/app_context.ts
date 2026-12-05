@@ -13,6 +13,7 @@ import { MouseManager } from './mouse';
 import { MeshType, Renderer } from './renderer';
 import { AppConsole, TMessage } from './ui/console';
 import { UI } from './ui/layout';
+import { PaintingPanel } from './ui/painting_panel';
 import { ColourSpace, EAction } from './util';
 import { ASSERT } from './util/error_util';
 import { download, downloadAsZip } from './util/file_util';
@@ -117,6 +118,10 @@ export class AppContext {
 
         Renderer.Get.setOnVoxelEditsCommitted(({ deltas }) => {
             this.Get._onRendererVoxelEditsCommitted(deltas);
+        });
+
+        Renderer.Get.initSceneLightInteraction({
+            canInteract: () => !PaintingPanel.Get.isCanvasEditorOpen() && PaintingPanel.Get.getVoxelTool() === 'none',
         });
 
         ArcballCamera.Get.init();
@@ -838,6 +843,35 @@ export class AppContext {
             Renderer.Get.getPrecomputedVoxelMonochromeData() :
             undefined;
 
+        const activeSceneLights = Renderer.Get.getSceneLights().filter((l) => l.enabled && l.intensity > 0.001);
+        const delightMode = Renderer.Get.isUnlitFlatMode();
+        const gridOffsetVec = Renderer.Get.getGridOffset();
+        const sceneLighting = (delightMode || activeSceneLights.length > 0) ? {
+            delightMode,
+            lights: activeSceneLights.map((l) => ({
+                id: l.id,
+                name: l.name,
+                enabled: l.enabled,
+                type: l.type,
+                transformMode: l.transformMode,
+                position: { x: l.position.x, y: l.position.y, z: l.position.z },
+                rotationDeg: { x: l.rotationDeg.x, y: l.rotationDeg.y, z: l.rotationDeg.z },
+                lockedTarget: l.lockedTarget ?
+                    { x: l.lockedTarget.x, y: l.lockedTarget.y, z: l.lockedTarget.z } :
+                    null,
+                colorHex: l.colorHex,
+                intensity: l.intensity,
+                range: l.range,
+                spotAngleDeg: l.spotAngleDeg,
+                castShadows: l.castShadows,
+                shadowStrength: l.shadowStrength,
+                shadowSoftness: l.shadowSoftness,
+                shadowBias: l.shadowBias,
+            })),
+            gridOffset: { x: gridOffsetVec.x, y: gridOffsetVec.y, z: gridOffsetVec.z },
+            voxelSize: Renderer.Get.getVoxelSize(),
+        } : undefined;
+
         AppConsole.info(LOC('assign.loading_block_mesh'));
         {
             // Instruct the worker to perform the job and await the result
@@ -855,6 +889,7 @@ export class AppContext {
                     dichromeMonochromeData: precomputedMono ?
                         { coords: precomputedMono.coords, states: precomputedMono.states } :
                         undefined,
+                    sceneLighting,
                     dithering: components.dithering.getValue(),
                     ditheringMagnitude: components.ditheringMagnitude.getValue(),
                     blockFilter: components.blockFilter.getValue(),

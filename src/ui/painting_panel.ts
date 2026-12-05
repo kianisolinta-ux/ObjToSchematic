@@ -1365,7 +1365,12 @@ export class PaintingPanel {
             if (e.button !== 0 || this._canvasEditor.isOpen()) {
                 return;
             }
-            if (Renderer.Get.isGizmoDragging() || Renderer.Get.getHoveredGizmoAxis() !== null) {
+            if (
+                Renderer.Get.isGizmoDragging() ||
+                Renderer.Get.getHoveredGizmoAxis() !== null ||
+                Renderer.Get.isSceneLightInteracting() ||
+                Renderer.Get.getHoveredSceneLightHit() !== null
+            ) {
                 return;
             }
 

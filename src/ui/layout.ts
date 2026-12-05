@@ -51,6 +51,12 @@ import {
 } from '../monochrome_patterns';
 import { MeshType, Renderer } from '../renderer';
 import {
+    computeMonotoneLightButtonState,
+    ISceneLight,
+    MAX_SCENE_LIGHTS,
+    TSceneLightType,
+} from '../scene_lights';
+import {
     computeVisibleSidebarSections,
     SIDEBAR_FILTER_SECTIONS,
     toggleSidebarSection,
@@ -1164,6 +1170,8 @@ export class UI {
     private _monoCustomNearest = true;
     private _colorChartInspectorPos: { x: number, y: number } | null = null;
     private _lastColorChartInspectKey: { gridPos: [number, number, number]; clientPos?: { x: number; y: number } } | null = null;
+    private _editingLightId: string | null = null;
+    private _lightModalPos: { x: number, y: number } | null = null;
     private _unscaledScrollTop = 0;
     private _isScalingSidebar = false;
     private _autoAssignEnabled = false;
@@ -1332,6 +1340,17 @@ export class UI {
                 }
             }
         }
+        if (this._editingLightId) {
+            const panel = document.getElementById('light-settings-popover');
+            if (panel && !panel.classList.contains('hide') && this._lightModalPos) {
+                const panelWidth = panel.offsetWidth || 308;
+                const panelHeight = panel.offsetHeight || 420;
+                const clampedX = Math.max(10, Math.min(window.innerWidth - panelWidth - 10, this._lightModalPos.x));
+                const clampedY = Math.max(10, Math.min(window.innerHeight - panelHeight - 10, this._lightModalPos.y));
+                panel.style.left = `${clampedX}px`;
+                panel.style.top = `${clampedY}px`;
+            }
+        }
     }
 
     public setPreviewAvailable(isAvailable: boolean) {
@@ -1360,11 +1379,16 @@ export class UI {
         const canvasColumn = UIUtil.getElementById('col-canvas');
         if (PaintingPanel.Get.isCanvasEditorOpen()) {
             canvasColumn.style.cursor = 'default';
-        } else if (ArcballCamera.Get.isUserRotating || ArcballCamera.Get.isUserTranslating || Renderer.Get.isGizmoDragging()) {
+        } else if (
+            ArcballCamera.Get.isUserRotating ||
+            ArcballCamera.Get.isUserTranslating ||
+            Renderer.Get.isGizmoDragging() ||
+            Renderer.Get.isSceneLightInteracting()
+        ) {
             canvasColumn.style.cursor = 'grabbing';
         } else if (PaintingPanel.Get.getVoxelTool() !== 'none') {
             canvasColumn.style.cursor = 'crosshair';
-        } else if (Renderer.Get.getHoveredGizmoAxis() !== null) {
+        } else if (Renderer.Get.getHoveredGizmoAxis() !== null || Renderer.Get.getHoveredSceneLightHit() !== null) {
             canvasColumn.style.cursor = 'pointer';
         } else {
             canvasColumn.style.cursor = 'grab';
@@ -1439,6 +1463,9 @@ export class UI {
                     sidebarHTML.add(`<div class="sidebar-section-block" id="sidebar_section_${group.id}" data-section="${group.id}">`);
                     sidebarHTML.add(this._getGroupHTML(group));
                     sidebarHTML.add(`</div>`);
+                    if (groupName === 'materials') {
+                        sidebarHTML.add(this._getLightingSectionHTML());
+                    }
                 }
             }
             sidebarHTML.add(`</div>`);
@@ -1521,10 +1548,12 @@ export class UI {
                 document.getElementById('preview-panel-popover')?.remove();
                 document.getElementById('monochrome-pattern-popover')?.remove();
                 document.getElementById('color-chart-inspector-popover')?.remove();
+                document.getElementById('light-settings-popover')?.remove();
                 document.body.insertAdjacentHTML('beforeend', this._getCameraSettingsHTML());
                 document.body.insertAdjacentHTML('beforeend', this._getPreviewPanelHTML());
                 document.body.insertAdjacentHTML('beforeend', this._getMonochromePopoverHTML());
                 document.body.insertAdjacentHTML('beforeend', this._getColorChartInspectorHTML());
+                document.body.insertAdjacentHTML('beforeend', this._getLightSettingsModalHTML());
                 this.setPreviewAvailable(this._isPreviewAvailable);
             }
         }
@@ -1834,6 +1863,7 @@ export class UI {
         this._syncSliceReadout(true);
         this._refreshMonochromePopoverTranslations();
         this._refreshColorChartInspectorTranslations();
+        this._refreshLightingSectionTranslations();
 
         AppConsole.success(LOC('settings.changed_language'));
     }
@@ -1925,6 +1955,11 @@ export class UI {
                 sectionEl.classList.toggle('is-section-hidden', !visibleMap[sec]);
             }
         });
+
+        const lightingSectionEl = document.getElementById('sidebar_section_lighting');
+        if (lightingSectionEl) {
+            lightingSectionEl.classList.toggle('is-section-hidden', !visibleMap.materials);
+        }
 
         document.dispatchEvent(new CustomEvent('sidebar-resize'));
     }
@@ -2213,6 +2248,7 @@ export class UI {
         this._registerPreviewPanelEvents();
         this._registerMonochromePopoverEvents();
         this._registerColorChartInspectorEvents();
+        this._registerLightingEvents();
 
         if (typeof window !== 'undefined') {
             window.addEventListener('keydown', (e: KeyboardEvent) => {
@@ -4206,5 +4242,551 @@ export class UI {
                 window.addEventListener('mouseup', onMouseUp);
             });
         }
+    }
+
+    private _getLightingSectionHTML(): string {
+        return `
+            <div class="sidebar-section-block" id="sidebar_section_lighting" data-section="lighting">
+                <div class="container-group" id="group_lighting">
+                    <div class="group-heading" id="component_header_lighting">${MiscComponents.createGroupHeader(LOC('lighting.heading'))}</div>
+                    <div class="lighting-section-actions">
+                        <button
+                            type="button"
+                            class="lighting-action-btn"
+                            id="lighting-add-bulb-btn"
+                            title="${this._escapeMonoHTML(LOC('lighting.add_bulb_tooltip'))}"
+                            aria-label="${this._escapeMonoHTML(LOC('lighting.add_bulb_label'))}"
+                        >
+                            <span class="lighting-btn-icon">${AppIcons.LIGHT_BULB}</span>
+                            <span class="lighting-btn-count hide" id="lighting-count-badge">0</span>
+                        </button>
+                        <button
+                            type="button"
+                            class="lighting-action-btn"
+                            id="lighting-monotone-unlit-btn"
+                            title="${this._escapeMonoHTML(LOC('lighting.monotone_unlit_tooltip'))}"
+                            aria-label="${this._escapeMonoHTML(LOC('lighting.monotone_unlit_label'))}"
+                            aria-pressed="false"
+                        >
+                            <span class="lighting-btn-icon">${AppIcons.LIGHT_BULB_OFF}</span>
+                        </button>
+                    </div>
+                </div>
+            </div>
+        `;
+    }
+
+    private _getLightSettingsModalHTML(): string {
+        return `
+            <div id="light-settings-popover" class="camera-settings-popover light-settings-popover hide" role="dialog" aria-labelledby="light-settings-title">
+                <div class="camera-settings-header" id="light-settings-header">
+                    <span class="camera-settings-title" id="light-settings-title">${this._escapeMonoHTML(LOC('lighting.modal_title'))}</span>
+                    <button type="button" class="camera-settings-close-btn" id="light-settings-close" aria-label="Close">×</button>
+                </div>
+                <div class="camera-settings-body light-settings-body">
+                    <div class="light-field-row light-name-row">
+                        <label class="light-field-label" for="light-settings-name" id="light-label-name">${this._escapeMonoHTML(LOC('lighting.field_name'))}</label>
+                        <input type="text" class="light-text-input" id="light-settings-name" maxlength="48" />
+                        <label class="light-enabled-toggle" for="light-settings-enabled">
+                            <input type="checkbox" id="light-settings-enabled" />
+                            <span id="light-label-enabled">${this._escapeMonoHTML(LOC('lighting.field_enabled'))}</span>
+                        </label>
+                    </div>
+
+                    <div class="light-field-group">
+                        <span class="light-field-label" id="light-label-type">${this._escapeMonoHTML(LOC('lighting.field_type'))}</span>
+                        <div class="light-segmented-row">
+                            <button type="button" class="light-seg-btn" data-light-type="spot" id="light-type-spot">${this._escapeMonoHTML(LOC('lighting.type_spot'))}</button>
+                            <button type="button" class="light-seg-btn" data-light-type="point" id="light-type-point">${this._escapeMonoHTML(LOC('lighting.type_point'))}</button>
+                            <button type="button" class="light-seg-btn" data-light-type="directional" id="light-type-directional">${this._escapeMonoHTML(LOC('lighting.type_directional'))}</button>
+                        </div>
+                    </div>
+
+                    <div class="light-aim-lock-row hide" id="light-aim-lock-row">
+                        <div class="light-aim-lock-info">
+                            <span class="light-aim-lock-title" id="light-label-aim-lock">${this._escapeMonoHTML(LOC('lighting.field_aim_lock'))}</span>
+                            <span class="light-aim-lock-coords" id="light-aim-lock-coords">0.00, 0.00, 0.00</span>
+                        </div>
+                        <button type="button" class="light-unlock-aim-btn" id="light-unlock-aim-btn">${this._escapeMonoHTML(LOC('lighting.unlock_aim_button'))}</button>
+                    </div>
+
+                    <div class="light-field-group">
+                        <span class="light-field-label" id="light-label-position">${this._escapeMonoHTML(LOC('lighting.field_position'))}</span>
+                        <div class="light-vec3-row">
+                            <label class="light-axis-cell"><span>X</span><input type="number" step="0.05" id="light-pos-x" /></label>
+                            <label class="light-axis-cell"><span>Y</span><input type="number" step="0.05" id="light-pos-y" /></label>
+                            <label class="light-axis-cell"><span>Z</span><input type="number" step="0.05" id="light-pos-z" /></label>
+                        </div>
+                    </div>
+
+                    <div class="light-field-group" id="light-rot-group">
+                        <span class="light-field-label" id="light-label-rotation">${this._escapeMonoHTML(LOC('lighting.field_rotation'))}</span>
+                        <div class="light-vec3-row">
+                            <label class="light-axis-cell"><span>X</span><input type="number" step="1" min="-360" max="360" id="light-rot-x" /></label>
+                            <label class="light-axis-cell"><span>Y</span><input type="number" step="1" min="-360" max="360" id="light-rot-y" /></label>
+                            <label class="light-axis-cell"><span>Z</span><input type="number" step="1" min="-360" max="360" id="light-rot-z" /></label>
+                        </div>
+                    </div>
+
+                    <div class="light-field-row light-color-row">
+                        <label class="light-field-label" for="light-color-input" id="light-label-color">${this._escapeMonoHTML(LOC('lighting.field_color'))}</label>
+                        <div class="light-color-picker-wrap">
+                            <input type="color" id="light-color-input" value="#fff6e8" />
+                            <span class="light-hex-readout" id="light-color-hex">#FFF6E8</span>
+                        </div>
+                    </div>
+
+                    <div class="light-slider-row">
+                        <div class="light-slider-head">
+                            <label class="light-field-label" for="light-intensity-range" id="light-label-intensity">${this._escapeMonoHTML(LOC('lighting.field_intensity'))}</label>
+                            <span class="light-slider-val" id="light-intensity-val">1.35</span>
+                        </div>
+                        <input type="range" min="0" max="5" step="0.05" id="light-intensity-range" />
+                    </div>
+
+                    <div class="light-slider-row">
+                        <div class="light-slider-head">
+                            <label class="light-field-label" for="light-range-range" id="light-label-range">${this._escapeMonoHTML(LOC('lighting.field_range'))}</label>
+                            <span class="light-slider-val" id="light-range-val">4.0</span>
+                        </div>
+                        <input type="range" min="0.5" max="60" step="0.5" id="light-range-range" />
+                    </div>
+
+                    <div class="light-slider-row" id="light-spot-angle-row">
+                        <div class="light-slider-head">
+                            <label class="light-field-label" for="light-spot-angle-range" id="light-label-spot-angle">${this._escapeMonoHTML(LOC('lighting.field_spot_angle'))}</label>
+                            <span class="light-slider-val" id="light-spot-angle-val">45°</span>
+                        </div>
+                        <input type="range" min="8" max="85" step="1" id="light-spot-angle-range" />
+                    </div>
+
+                    <div class="light-shadow-section">
+                        <div class="light-field-row">
+                            <label class="light-enabled-toggle" for="light-cast-shadows">
+                                <input type="checkbox" id="light-cast-shadows" checked />
+                                <span id="light-label-cast-shadows">${this._escapeMonoHTML(LOC('lighting.field_cast_shadows'))}</span>
+                            </label>
+                        </div>
+
+                        <div class="light-shadow-controls" id="light-shadow-controls">
+                            <div class="light-slider-row">
+                                <div class="light-slider-head">
+                                    <label class="light-field-label" for="light-shadow-strength-range" id="light-label-shadow-strength">${this._escapeMonoHTML(LOC('lighting.field_shadow_strength'))}</label>
+                                    <span class="light-slider-val" id="light-shadow-strength-val">92%</span>
+                                </div>
+                                <input type="range" min="0" max="1" step="0.02" id="light-shadow-strength-range" />
+                            </div>
+
+                            <div class="light-slider-row">
+                                <div class="light-slider-head">
+                                    <label class="light-field-label" for="light-shadow-softness-range" id="light-label-shadow-softness">${this._escapeMonoHTML(LOC('lighting.field_shadow_softness'))}</label>
+                                    <span class="light-slider-val" id="light-shadow-softness-val">35%</span>
+                                </div>
+                                <input type="range" min="0" max="1" step="0.02" id="light-shadow-softness-range" />
+                            </div>
+
+                            <div class="light-slider-row">
+                                <div class="light-slider-head">
+                                    <label class="light-field-label" for="light-shadow-bias-range" id="light-label-shadow-bias">${this._escapeMonoHTML(LOC('lighting.field_shadow_bias'))}</label>
+                                    <span class="light-slider-val" id="light-shadow-bias-val">0.0040</span>
+                                </div>
+                                <input type="range" min="0.0005" max="0.025" step="0.0005" id="light-shadow-bias-range" />
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="light-modal-footer">
+                        <button type="button" class="light-delete-btn" id="light-settings-delete-btn">${this._escapeMonoHTML(LOC('lighting.delete_button'))}</button>
+                    </div>
+                </div>
+            </div>
+        `;
+    }
+
+    private _closeLightSettingsModal(): void {
+        this._editingLightId = null;
+        if (typeof document === 'undefined') return;
+        document.getElementById('light-settings-popover')?.classList.add('hide');
+    }
+
+    private _populateLightSettingsModal(light: ISceneLight): void {
+        if (typeof document === 'undefined') return;
+
+        const nameInput = document.getElementById('light-settings-name') as HTMLInputElement | null;
+        if (nameInput && document.activeElement !== nameInput) {
+            nameInput.value = light.name;
+        }
+
+        const enabledCb = document.getElementById('light-settings-enabled') as HTMLInputElement | null;
+        if (enabledCb) {
+            enabledCb.checked = light.enabled;
+        }
+
+        document.querySelectorAll<HTMLButtonElement>('[data-light-type]').forEach((btn) => {
+            const active = btn.dataset.lightType === light.type;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-pressed', String(active));
+        });
+
+        const isAimLocked = light.type !== 'point' && light.lockedTarget !== null;
+        const aimLockRow = document.getElementById('light-aim-lock-row');
+        if (aimLockRow) {
+            aimLockRow.classList.toggle('hide', !isAimLocked);
+        }
+        const aimLockCoords = document.getElementById('light-aim-lock-coords');
+        if (aimLockCoords && light.lockedTarget) {
+            aimLockCoords.textContent = `${light.lockedTarget.x.toFixed(2)}, ${light.lockedTarget.y.toFixed(2)}, ${light.lockedTarget.z.toFixed(2)}`;
+        }
+
+        const setNum = (id: string, val: number, decimals: number, disabled = false) => {
+            const el = document.getElementById(id) as HTMLInputElement | null;
+            if (el) {
+                el.disabled = disabled;
+                if (document.activeElement !== el) {
+                    el.value = val.toFixed(decimals);
+                }
+            }
+        };
+        setNum('light-pos-x', light.position.x, 3);
+        setNum('light-pos-y', light.position.y, 3);
+        setNum('light-pos-z', light.position.z, 3);
+
+        const rotGroup = document.getElementById('light-rot-group');
+        if (rotGroup) {
+            rotGroup.classList.toggle('hide', light.type === 'point');
+            rotGroup.classList.toggle('is-locked', isAimLocked);
+        }
+        setNum('light-rot-x', light.rotationDeg.x, 1, isAimLocked);
+        setNum('light-rot-y', light.rotationDeg.y, 1, isAimLocked);
+        setNum('light-rot-z', light.rotationDeg.z, 1, isAimLocked);
+
+        const colorInput = document.getElementById('light-color-input') as HTMLInputElement | null;
+        if (colorInput && document.activeElement !== colorInput) {
+            colorInput.value = light.colorHex;
+        }
+        const colorHexEl = document.getElementById('light-color-hex');
+        if (colorHexEl) {
+            colorHexEl.textContent = light.colorHex.toUpperCase();
+        }
+
+        const intRange = document.getElementById('light-intensity-range') as HTMLInputElement | null;
+        if (intRange) intRange.value = String(light.intensity);
+        const intVal = document.getElementById('light-intensity-val');
+        if (intVal) intVal.textContent = light.intensity.toFixed(2);
+
+        const rangeRange = document.getElementById('light-range-range') as HTMLInputElement | null;
+        if (rangeRange) rangeRange.value = String(light.range);
+        const rangeVal = document.getElementById('light-range-val');
+        if (rangeVal) rangeVal.textContent = light.range.toFixed(1);
+
+        const spotRow = document.getElementById('light-spot-angle-row');
+        if (spotRow) {
+            spotRow.classList.toggle('hide', light.type !== 'spot');
+        }
+        const spotRange = document.getElementById('light-spot-angle-range') as HTMLInputElement | null;
+        if (spotRange) spotRange.value = String(light.spotAngleDeg);
+        const spotVal = document.getElementById('light-spot-angle-val');
+        if (spotVal) spotVal.textContent = `${Math.round(light.spotAngleDeg)}°`;
+
+        const castShadows = light.castShadows !== false;
+        const castCb = document.getElementById('light-cast-shadows') as HTMLInputElement | null;
+        if (castCb) castCb.checked = castShadows;
+        const shadowControls = document.getElementById('light-shadow-controls');
+        if (shadowControls) shadowControls.classList.toggle('hide', !castShadows);
+
+        const str = light.shadowStrength ?? 0.92;
+        const strRange = document.getElementById('light-shadow-strength-range') as HTMLInputElement | null;
+        if (strRange) strRange.value = String(str);
+        const strVal = document.getElementById('light-shadow-strength-val');
+        if (strVal) strVal.textContent = `${Math.round(str * 100)}%`;
+
+        const soft = light.shadowSoftness ?? 0.35;
+        const softRange = document.getElementById('light-shadow-softness-range') as HTMLInputElement | null;
+        if (softRange) softRange.value = String(soft);
+        const softVal = document.getElementById('light-shadow-softness-val');
+        if (softVal) softVal.textContent = `${Math.round(soft * 100)}%`;
+
+        const bias = light.shadowBias ?? 0.004;
+        const biasRange = document.getElementById('light-shadow-bias-range') as HTMLInputElement | null;
+        if (biasRange) biasRange.value = String(bias);
+        const biasVal = document.getElementById('light-shadow-bias-val');
+        if (biasVal) biasVal.textContent = bias.toFixed(4);
+    }
+
+    private _openLightSettingsModal(lightId: string, clientPos?: { x: number; y: number }): void {
+        if (typeof document === 'undefined') return;
+        const light = Renderer.Get.getSceneLight(lightId);
+        if (!light) return;
+
+        this._editingLightId = lightId;
+        this._populateLightSettingsModal(light);
+
+        const panel = document.getElementById('light-settings-popover');
+        if (!panel) return;
+        panel.classList.remove('hide');
+
+        const panelWidth = panel.offsetWidth || 308;
+        const panelHeight = panel.offsetHeight || 420;
+        let left = this._lightModalPos?.x ?? (clientPos ? clientPos.x + 18 : Math.round(window.innerWidth * 0.52));
+        let top = this._lightModalPos?.y ?? (clientPos ? clientPos.y - 80 : 120);
+        left = Math.max(10, Math.min(window.innerWidth - panelWidth - 10, Math.round(left)));
+        top = Math.max(10, Math.min(window.innerHeight - panelHeight - 10, Math.round(top)));
+        panel.style.left = `${left}px`;
+        panel.style.top = `${top}px`;
+        panel.style.right = 'auto';
+        panel.style.bottom = 'auto';
+        this._lightModalPos = { x: left, y: top };
+    }
+
+    private _syncLightingUI(lights: readonly ISceneLight[], _selectedLightId: string | null): void {
+        if (typeof document === 'undefined') return;
+
+        const unlitBtn = document.getElementById('lighting-monotone-unlit-btn');
+        if (unlitBtn) {
+            const state = computeMonotoneLightButtonState(Renderer.Get.isUnlitFlatMode());
+            unlitBtn.classList.toggle('active', state.pressed);
+            unlitBtn.setAttribute('aria-pressed', state.ariaPressed);
+        }
+
+        const addBtn = document.getElementById('lighting-add-bulb-btn') as HTMLButtonElement | null;
+        const badge = document.getElementById('lighting-count-badge');
+        if (badge) {
+            badge.textContent = String(lights.length);
+            badge.classList.toggle('hide', lights.length === 0);
+        }
+        if (addBtn) {
+            addBtn.classList.toggle('has-lights', lights.length > 0);
+            addBtn.classList.toggle('at-limit', lights.length >= MAX_SCENE_LIGHTS);
+        }
+
+        if (this._editingLightId) {
+            const target = lights.find((l) => l.id === this._editingLightId);
+            if (!target) {
+                this._closeLightSettingsModal();
+            } else {
+                this._populateLightSettingsModal(target);
+            }
+        }
+    }
+
+    private _refreshLightingSectionTranslations(): void {
+        if (typeof document === 'undefined') return;
+        const header = document.getElementById('component_header_lighting');
+        if (header) {
+            header.innerHTML = MiscComponents.createGroupHeader(LOC('lighting.heading'));
+        }
+        const addBtn = document.getElementById('lighting-add-bulb-btn');
+        if (addBtn) {
+            addBtn.setAttribute('title', LOC('lighting.add_bulb_tooltip'));
+            addBtn.setAttribute('aria-label', LOC('lighting.add_bulb_label'));
+        }
+        const unlitBtn = document.getElementById('lighting-monotone-unlit-btn');
+        if (unlitBtn) {
+            unlitBtn.setAttribute('title', LOC('lighting.monotone_unlit_tooltip'));
+            unlitBtn.setAttribute('aria-label', LOC('lighting.monotone_unlit_label'));
+        }
+
+        const setText = (id: string, text: string) => {
+            const el = document.getElementById(id);
+            if (el) el.textContent = text;
+        };
+        setText('light-settings-title', LOC('lighting.modal_title'));
+        setText('light-label-name', LOC('lighting.field_name'));
+        setText('light-label-enabled', LOC('lighting.field_enabled'));
+        setText('light-label-type', LOC('lighting.field_type'));
+        setText('light-type-spot', LOC('lighting.type_spot'));
+        setText('light-type-point', LOC('lighting.type_point'));
+        setText('light-type-directional', LOC('lighting.type_directional'));
+        setText('light-label-aim-lock', LOC('lighting.field_aim_lock'));
+        setText('light-unlock-aim-btn', LOC('lighting.unlock_aim_button'));
+        setText('light-label-position', LOC('lighting.field_position'));
+        setText('light-label-rotation', LOC('lighting.field_rotation'));
+        setText('light-label-color', LOC('lighting.field_color'));
+        setText('light-label-intensity', LOC('lighting.field_intensity'));
+        setText('light-label-range', LOC('lighting.field_range'));
+        setText('light-label-spot-angle', LOC('lighting.field_spot_angle'));
+        setText('light-label-cast-shadows', LOC('lighting.field_cast_shadows'));
+        setText('light-label-shadow-strength', LOC('lighting.field_shadow_strength'));
+        setText('light-label-shadow-softness', LOC('lighting.field_shadow_softness'));
+        setText('light-label-shadow-bias', LOC('lighting.field_shadow_bias'));
+        setText('light-settings-delete-btn', LOC('lighting.delete_button'));
+    }
+
+    private _registerLightingEvents(): void {
+        if (typeof document === 'undefined') return;
+
+        Renderer.Get.setOnLightsChanged((lights, selectedId) => {
+            this._syncLightingUI(lights, selectedId);
+        });
+        Renderer.Get.setOnOpenLightSettings((lightId, clientPos) => {
+            this._openLightSettingsModal(lightId, clientPos);
+        });
+
+        document.getElementById('lighting-add-bulb-btn')?.addEventListener('click', () => {
+            const added = Renderer.Get.addSceneLight();
+            if (!added) {
+                AppConsole.warning(LOC('lighting.max_lights_reached'));
+                return;
+            }
+            AppConsole.info(LOC('lighting.added_light', { name: added.name }));
+        });
+
+        document.getElementById('lighting-monotone-unlit-btn')?.addEventListener('click', () => {
+            Renderer.Get.toggleUnlitFlatMode();
+        });
+
+        document.getElementById('light-settings-close')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this._closeLightSettingsModal();
+        });
+
+        document.getElementById('light-settings-delete-btn')?.addEventListener('click', () => {
+            if (!this._editingLightId) return;
+            const light = Renderer.Get.getSceneLight(this._editingLightId);
+            const name = light?.name ?? this._editingLightId;
+            if (Renderer.Get.deleteSceneLight(this._editingLightId)) {
+                this._closeLightSettingsModal();
+                AppConsole.info(LOC('lighting.deleted_light', { name }));
+            }
+        });
+
+        document.getElementById('light-settings-name')?.addEventListener('input', (e) => {
+            if (!this._editingLightId) return;
+            Renderer.Get.updateSceneLight(this._editingLightId, {
+                name: (e.target as HTMLInputElement).value,
+            });
+        });
+
+        document.getElementById('light-settings-enabled')?.addEventListener('change', (e) => {
+            if (!this._editingLightId) return;
+            Renderer.Get.updateSceneLight(this._editingLightId, {
+                enabled: (e.target as HTMLInputElement).checked,
+            });
+        });
+
+        document.querySelectorAll<HTMLButtonElement>('[data-light-type]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                if (!this._editingLightId) return;
+                const t = btn.dataset.lightType as TSceneLightType | undefined;
+                if (!t) return;
+                Renderer.Get.updateSceneLight(this._editingLightId, { type: t });
+            });
+        });
+
+        document.getElementById('light-unlock-aim-btn')?.addEventListener('click', () => {
+            if (!this._editingLightId) return;
+            Renderer.Get.updateSceneLight(this._editingLightId, { lockedTarget: null });
+        });
+
+        const bindNumField = (id: string, apply: (val: number) => void) => {
+            document.getElementById(id)?.addEventListener('input', (e) => {
+                if (!this._editingLightId) return;
+                const v = parseFloat((e.target as HTMLInputElement).value);
+                if (Number.isFinite(v)) {
+                    apply(v);
+                }
+            });
+        };
+        bindNumField('light-pos-x', (v) => Renderer.Get.updateSceneLight(this._editingLightId!, { position: { x: v } }));
+        bindNumField('light-pos-y', (v) => Renderer.Get.updateSceneLight(this._editingLightId!, { position: { y: v } }));
+        bindNumField('light-pos-z', (v) => Renderer.Get.updateSceneLight(this._editingLightId!, { position: { z: v } }));
+        bindNumField('light-rot-x', (v) => Renderer.Get.updateSceneLight(this._editingLightId!, { rotationDeg: { x: v } }));
+        bindNumField('light-rot-y', (v) => Renderer.Get.updateSceneLight(this._editingLightId!, { rotationDeg: { y: v } }));
+        bindNumField('light-rot-z', (v) => Renderer.Get.updateSceneLight(this._editingLightId!, { rotationDeg: { z: v } }));
+
+        document.getElementById('light-color-input')?.addEventListener('input', (e) => {
+            if (!this._editingLightId) return;
+            Renderer.Get.updateSceneLight(this._editingLightId, {
+                colorHex: (e.target as HTMLInputElement).value,
+            });
+        });
+
+        document.getElementById('light-intensity-range')?.addEventListener('input', (e) => {
+            if (!this._editingLightId) return;
+            Renderer.Get.updateSceneLight(this._editingLightId, {
+                intensity: parseFloat((e.target as HTMLInputElement).value),
+            });
+        });
+
+        document.getElementById('light-range-range')?.addEventListener('input', (e) => {
+            if (!this._editingLightId) return;
+            Renderer.Get.updateSceneLight(this._editingLightId, {
+                range: parseFloat((e.target as HTMLInputElement).value),
+            });
+        });
+
+        document.getElementById('light-spot-angle-range')?.addEventListener('input', (e) => {
+            if (!this._editingLightId) return;
+            Renderer.Get.updateSceneLight(this._editingLightId, {
+                spotAngleDeg: parseFloat((e.target as HTMLInputElement).value),
+            });
+        });
+
+        document.getElementById('light-cast-shadows')?.addEventListener('change', (e) => {
+            if (!this._editingLightId) return;
+            Renderer.Get.updateSceneLight(this._editingLightId, {
+                castShadows: (e.target as HTMLInputElement).checked,
+            });
+        });
+
+        document.getElementById('light-shadow-strength-range')?.addEventListener('input', (e) => {
+            if (!this._editingLightId) return;
+            Renderer.Get.updateSceneLight(this._editingLightId, {
+                shadowStrength: parseFloat((e.target as HTMLInputElement).value),
+            });
+        });
+
+        document.getElementById('light-shadow-softness-range')?.addEventListener('input', (e) => {
+            if (!this._editingLightId) return;
+            Renderer.Get.updateSceneLight(this._editingLightId, {
+                shadowSoftness: parseFloat((e.target as HTMLInputElement).value),
+            });
+        });
+
+        document.getElementById('light-shadow-bias-range')?.addEventListener('input', (e) => {
+            if (!this._editingLightId) return;
+            Renderer.Get.updateSceneLight(this._editingLightId, {
+                shadowBias: parseFloat((e.target as HTMLInputElement).value),
+            });
+        });
+
+        const panel = document.getElementById('light-settings-popover');
+        const header = document.getElementById('light-settings-header');
+        if (panel && header) {
+            header.addEventListener('mousedown', (e: MouseEvent) => {
+                if ((e.target as HTMLElement).closest('.camera-settings-close-btn')) return;
+                if (e.button !== 0) return;
+                e.preventDefault();
+
+                const rect = panel.getBoundingClientRect();
+                const offsetX = e.clientX - rect.left;
+                const offsetY = e.clientY - rect.top;
+                header.classList.add('grabbing');
+                document.body.style.userSelect = 'none';
+
+                const onMouseMove = (moveEvent: MouseEvent) => {
+                    const panelWidth = panel.offsetWidth || 308;
+                    const panelHeight = panel.offsetHeight || 420;
+                    const clampedX = Math.max(10, Math.min(window.innerWidth - panelWidth - 10, moveEvent.clientX - offsetX));
+                    const clampedY = Math.max(10, Math.min(window.innerHeight - panelHeight - 10, moveEvent.clientY - offsetY));
+                    panel.style.left = `${clampedX}px`;
+                    panel.style.top = `${clampedY}px`;
+                    panel.style.right = 'auto';
+                    this._lightModalPos = { x: clampedX, y: clampedY };
+                };
+
+                const onMouseUp = () => {
+                    header.classList.remove('grabbing');
+                    document.body.style.userSelect = '';
+                    window.removeEventListener('mousemove', onMouseMove);
+                    window.removeEventListener('mouseup', onMouseUp);
+                };
+
+                window.addEventListener('mousemove', onMouseMove);
+                window.addEventListener('mouseup', onMouseUp);
+            });
+        }
+
+        this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
     }
 }

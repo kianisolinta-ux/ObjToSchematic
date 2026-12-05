@@ -8,6 +8,7 @@ import { Mesh, SolidMaterial, TexturedMaterial } from './mesh';
 import { OcclusionManager } from './occlusion';
 import { ProgressManager } from './progress';
 import { AttributeData } from './render_buffer';
+import { computeVoxelOutwardNormalFromVisibility } from './scene_lights';
 import { AppUtil } from './util';
 import { ASSERT } from './util/error_util';
 import { Vector3 } from './vector';
@@ -36,6 +37,7 @@ export type TVoxelMeshBuffer = {
     occlusion: { numComponents: 4, data: Float32Array },
     texcoord: { numComponents: 2, data: Float32Array },
     normal: { numComponents: 3, data: Float32Array },
+    voxelSurfaceNormal: { numComponents: 3, data: Float32Array },
     monoWhite: { numComponents: 1, data: Float32Array },
     indices: { numComponents: 3, data: Uint32Array },
 };
@@ -97,6 +99,13 @@ export class ChunkedBufferGenerator {
             newBuffer.voxelPosition.data[i * 72 + 1] = voxelPositionArray[1];
             newBuffer.voxelPosition.data[i * 72 + 2] = voxelPositionArray[2];
             AppUtil.Array.repeatedFill(newBuffer.voxelPosition.data, i * 72, 3, 24);
+
+            const faceVis = voxelMesh.getFaceVisibility(voxel.position);
+            const surfNorm = computeVoxelOutwardNormalFromVisibility(faceVis);
+            newBuffer.voxelSurfaceNormal.data[i * 72 + 0] = surfNorm[0];
+            newBuffer.voxelSurfaceNormal.data[i * 72 + 1] = surfNorm[1];
+            newBuffer.voxelSurfaceNormal.data[i * 72 + 2] = surfNorm[2];
+            AppUtil.Array.repeatedFill(newBuffer.voxelSurfaceNormal.data, i * 72, 3, 24);
         }
 
         // Build colour buffer
@@ -326,7 +335,7 @@ export class ChunkedBufferGenerator {
             const blockIndex = i + blocksStartIndex;
             const blockPos = blocks[blockIndex].voxel.position;
             const blockLighting = blockMesh.getBlockLighting(blockPos);
-            const voxelColour = blocks[blockIndex].voxel.colour;
+            const voxelColour = blockMesh.getTargetVoxelColour?.(blocks[blockIndex].voxel) ?? blocks[blockIndex].voxel.colour;
             const blockData = blocks[blockIndex].blockInfo;
             const assignEntryMeta = blockMesh.getBlockInspectMeta?.(blockPos.hash());
             const faceVisibility = assignEntryMeta?.faceVisibility ?? (
@@ -641,6 +650,10 @@ export class BufferGenerator {
                 data: new Float32Array(numVoxels * AppConstants.VoxelMeshBufferComponentOffsets.TEXCOORD),
             },
             normal: {
+                numComponents: 3,
+                data: new Float32Array(numVoxels * AppConstants.VoxelMeshBufferComponentOffsets.NORMAL),
+            },
+            voxelSurfaceNormal: {
                 numComponents: 3,
                 data: new Float32Array(numVoxels * AppConstants.VoxelMeshBufferComponentOffsets.NORMAL),
             },

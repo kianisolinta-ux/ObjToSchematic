@@ -355,7 +355,12 @@ export class InteractionManager {
     }
 
     private _onMouseDown(e: MouseEvent) {
-        if (Renderer.Get.isGizmoDragging() || Renderer.Get.getHoveredGizmoAxis() !== null) {
+        if (
+            Renderer.Get.isGizmoDragging() ||
+            Renderer.Get.getHoveredGizmoAxis() !== null ||
+            Renderer.Get.isSceneLightInteracting() ||
+            Renderer.Get.getHoveredSceneLightHit() !== null
+        ) {
             return;
         }
         if (this.isMeshPaintActive() && e.button === 0 && this._meshPaintHandler) {
@@ -400,7 +405,12 @@ export class InteractionManager {
     }
 
     private _onMouseMove(e: MouseEvent) {
-        if (Renderer.Get.isGizmoDragging() || Renderer.Get.getHoveredGizmoAxis() !== null) {
+        if (
+            Renderer.Get.isGizmoDragging() ||
+            Renderer.Get.getHoveredGizmoAxis() !== null ||
+            Renderer.Get.isSceneLightInteracting() ||
+            Renderer.Get.getHoveredSceneLightHit() !== null
+        ) {
             if (this.hoveredTarget !== null) {
                 this.hoveredTarget = null;
                 Renderer.Get.forceRedraw();

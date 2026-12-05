@@ -381,3 +381,110 @@ test('Step 6: _pruneRareOutlierBlocks enforces fallable replacement and batch sw
     });
     expect(swapRes.replacedCount).toBe(60);
 });
+
+test('BlockMesh Assign incorporates Block 2.5 sceneLighting shadows and delightMode for nearest-colour and dichrome', () => {
+    const mockBlocks = new Map<string, TAtlasBlock>([
+        ['minecraft:black_concrete', makeMockAtlasBlock('minecraft:black_concrete', 0.08, 0.08, 0.10)],
+        ['minecraft:gray_concrete', makeMockAtlasBlock('minecraft:gray_concrete', 0.30, 0.30, 0.32)],
+        ['minecraft:light_gray_concrete', makeMockAtlasBlock('minecraft:light_gray_concrete', 0.56, 0.56, 0.56)],
+        ['minecraft:white_concrete', makeMockAtlasBlock('minecraft:white_concrete', 0.90, 0.90, 0.90)],
+    ]);
+    const spyAtlas = jest.spyOn(Atlas, 'load').mockReturnValue({
+        getBlocks: () => mockBlocks,
+        hasBlock: (n: string) => mockBlocks.has(n),
+    } as unknown as Atlas);
+
+    try {
+        const voxelMesh = new VoxelMesh({ voxelOverlapRule: 'dominant', enableAmbientOcclusion: false });
+        // Roof blocker at (0, 4, 0) casting shadow down onto (0, 0, 0); (4, 0, 0) is open to light.
+        voxelMesh.addVoxel(new Vector3(0, 4, 0), { r: 0.72, g: 0.72, b: 0.72, a: 1 });
+        voxelMesh.addVoxel(new Vector3(0, 0, 0), { r: 0.72, g: 0.72, b: 0.72, a: 1 });
+        voxelMesh.addVoxel(new Vector3(4, 0, 0), { r: 0.72, g: 0.72, b: 0.72, a: 1 });
+
+        const dirLight = {
+            id: 'light-dir-1',
+            name: 'Top Sun',
+            enabled: true,
+            type: 'directional' as const,
+            transformMode: 'move' as const,
+            position: { x: 0, y: 4, z: 0 },
+            rotationDeg: { x: 90, y: 0, z: 0 },
+            lockedTarget: null,
+            colorHex: '#ffffff',
+            intensity: 2.2,
+            range: 20,
+            spotAngleDeg: 45,
+            castShadows: true,
+            shadowStrength: 1.0,
+            shadowSoftness: 0.0,
+            shadowBias: 0.004,
+        };
+
+        const nearestMesh = BlockMesh.createFromVoxelMesh(voxelMesh, {
+            textureAtlas: 'vanilla',
+            blockPalette: [
+                'minecraft:black_concrete',
+                'minecraft:gray_concrete',
+                'minecraft:light_gray_concrete',
+                'minecraft:white_concrete',
+            ],
+            blockSelectionAlgorithm: 'nearest-color',
+            dithering: 'off',
+            ditheringMagnitude: 0,
+            blockFilter: false,
+            blockFilterThreshold: 0,
+            colourSpace: ColourSpace.RGB,
+            fallable: 'do-nothing',
+            resolution: 255,
+            calculateLighting: false,
+            lightThreshold: 8,
+            lightingPlacement: 'ordered',
+            lightingScope: 'darkness',
+            lightingLightBlock: 'minecraft:glowstone',
+            contextualAveraging: false,
+            errorWeight: 0,
+            sceneLighting: {
+                delightMode: true,
+                lights: [dirLight],
+                gridOffset: { x: 0, y: 0, z: 0 },
+                voxelSize: 0.1,
+            },
+        });
+
+        const shadowedBlock = nearestMesh.getBlockAt(new Vector3(0, 0, 0))!.blockInfo;
+        const litBlock = nearestMesh.getBlockAt(new Vector3(4, 0, 0))!.blockInfo;
+        expect(litBlock.colour.r).toBeGreaterThan(shadowedBlock.colour.r + 0.35);
+
+        const dichromeMesh = BlockMesh.createFromVoxelMesh(voxelMesh, {
+            textureAtlas: 'vanilla',
+            blockPalette: ['minecraft:black_concrete', 'minecraft:white_concrete'],
+            blockSelectionAlgorithm: 'dichrome',
+            dichromeToneBias: 0,
+            dithering: 'off',
+            ditheringMagnitude: 0,
+            blockFilter: false,
+            blockFilterThreshold: 0,
+            colourSpace: ColourSpace.RGB,
+            fallable: 'do-nothing',
+            resolution: 255,
+            calculateLighting: false,
+            lightThreshold: 8,
+            lightingPlacement: 'ordered',
+            lightingScope: 'darkness',
+            lightingLightBlock: 'minecraft:glowstone',
+            contextualAveraging: false,
+            errorWeight: 0,
+            sceneLighting: {
+                delightMode: false,
+                lights: [dirLight],
+                gridOffset: { x: 0, y: 0, z: 0 },
+                voxelSize: 0.1,
+            },
+        });
+        expect(dichromeMesh.getBlockAt(new Vector3(0, 0, 0))!.blockInfo.name).toBe('minecraft:black_concrete');
+        expect(dichromeMesh.getBlockAt(new Vector3(4, 0, 0))!.blockInfo.name).toBe('minecraft:white_concrete');
+    } finally {
+        spyAtlas.mockRestore();
+    }
+});
+

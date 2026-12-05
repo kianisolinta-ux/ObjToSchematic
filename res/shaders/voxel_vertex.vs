@@ -1,13 +1,14 @@
 precision mediump float;
 
 uniform mat4 u_worldViewProjection;
-uniform float u_voxelSize;
-uniform vec3 u_gridOffset;
+uniform highp float u_voxelSize;
+uniform highp vec3 u_gridOffset;
 uniform bool u_ambientOcclusion;
 
 attribute vec3 position;
 attribute vec3 voxelPosition;
 attribute vec3 normal;
+attribute vec3 voxelSurfaceNormal;
 attribute vec4 colour;
 attribute vec4 occlusion;
 attribute vec2 texcoord;
@@ -19,6 +20,10 @@ varying vec2 v_texcoord;
 varying vec4 v_colour;
 varying highp vec3 v_voxelCentre;
 varying float v_monoWhite;
+varying highp vec3 v_worldPos;
+varying vec3 v_worldNormal;
+varying highp vec3 v_worldVoxelCentre;
+varying vec3 v_voxelOutwardNormal;
 
 vec3 light = vec3(0.78, 0.98, 0.59);
 
@@ -30,5 +35,11 @@ void main() {
     v_voxelCentre = voxelPosition;
     v_monoWhite = monoWhite;
 
-    gl_Position = u_worldViewProjection * vec4((position.xyz + u_gridOffset) * u_voxelSize, 1.0);
+    highp vec3 worldPos = (position.xyz + u_gridOffset) * u_voxelSize;
+    v_worldPos = worldPos;
+    v_worldNormal = normal;
+    v_worldVoxelCentre = (voxelPosition.xyz + u_gridOffset) * u_voxelSize;
+    v_voxelOutwardNormal = voxelSurfaceNormal;
+
+    gl_Position = u_worldViewProjection * vec4(worldPos, 1.0);
 }

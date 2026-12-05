@@ -1,4 +1,5 @@
 import { RGBA } from './colour';
+import { computeVoxelOutwardNormalFromFaceMask } from './scene_lights';
 
 export const SPATIAL_CHUNK_SIZE = 16;
 
@@ -57,6 +58,7 @@ export interface IVoxelMeshBufferArrays {
     occlusion: { numComponents: 4; data: Float32Array };
     texcoord: { numComponents: 2; data: Float32Array };
     normal: { numComponents: 3; data: Float32Array };
+    voxelSurfaceNormal: { numComponents: 3; data: Float32Array };
     monoWhite: { numComponents: 1; data: Float32Array };
     indices: { numComponents: 3; data: Uint32Array };
 }
@@ -621,6 +623,7 @@ export function buildSpatialChunkMeshData(
     const positions = new Float32Array(numVertices * 3);
     const voxelPositions = new Float32Array(numVertices * 3);
     const normals = new Float32Array(numVertices * 3);
+    const voxelSurfaceNormals = new Float32Array(numVertices * 3);
     const colours = new Float32Array(numVertices * 4);
     const occlusions = new Float32Array(numVertices * 4);
     if (!enableAO) {
@@ -637,6 +640,7 @@ export function buildSpatialChunkMeshData(
         const cellKey = visibleCellKeys[i];
         const mask = visibleMasks[i];
         const { x, y, z, colour } = cell;
+        const surfNorm = computeVoxelOutwardNormalFromFaceMask(mask);
         const monoVal = getVoxelMonoWhite ? getVoxelMonoWhite(cellKey) : 0;
 
         for (let f = 0; f < 6; ++f) {
@@ -664,6 +668,10 @@ export function buildSpatialChunkMeshData(
                 normals[pOff + 0] = tpl.normal[0];
                 normals[pOff + 1] = tpl.normal[1];
                 normals[pOff + 2] = tpl.normal[2];
+
+                voxelSurfaceNormals[pOff + 0] = surfNorm[0];
+                voxelSurfaceNormals[pOff + 1] = surfNorm[1];
+                voxelSurfaceNormals[pOff + 2] = surfNorm[2];
 
                 const uvOff = uvBase + v * 2;
                 texcoords[uvOff + 0] = tpl.texcoords[v * 2 + 0];
@@ -714,6 +722,7 @@ export function buildSpatialChunkMeshData(
             occlusion: { numComponents: 4, data: occlusions },
             texcoord: { numComponents: 2, data: texcoords },
             normal: { numComponents: 3, data: normals },
+            voxelSurfaceNormal: { numComponents: 3, data: voxelSurfaceNormals },
             monoWhite: { numComponents: 1, data: monoWhites },
             indices: { numComponents: 3, data: indices },
         },

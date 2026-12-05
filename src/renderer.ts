@@ -44,6 +44,27 @@ import {
     IRotationAngles,
     TRotationAxis,
 } from './rotation_gizmo_helpers';
+import {
+    applyLightAxisMove,
+    applyLightAxisRotate,
+    applyLightScreenMove,
+    computeLightBasis,
+    computeLightRenderMetrics,
+    computeVoxelOutwardNormalFromFaceMask,
+    createDefaultSceneLight,
+    delightRgb,
+    evaluateCpuSceneLightingForVoxel,
+    hexToRgbUnit,
+    hitTestSceneLights,
+    ISceneLight,
+    ISceneLightHitResult,
+    ISceneLightPatch,
+    ISceneLightUniformArrays,
+    MAX_SCENE_LIGHTS,
+    packSceneLightUniforms,
+    patchSceneLight,
+    TSceneLightHitPart,
+} from './scene_lights';
 import { ShaderManager } from './shaders';
 import {
     computeSliceLayerBlockSummary,
@@ -61,6 +82,7 @@ import {
     applyVoxelOps,
     buildSpatialChunkMeshData,
     encodeVoxelKey,
+    raycastVoxelGrid,
     VoxelEditGrid,
     VoxelEditHistory,
     VoxelEditInput,
@@ -262,6 +284,33 @@ export class Renderer {
     private _placedImageTextureCache: Map<string, { revision: number; width: number; height: number; texture: WebGLTexture }> = new Map();
     private _placedImageShowHandles: boolean = false;
 
+    private _unlitFlatMode: boolean = false;
+    private _sceneLights: ISceneLight[] = [];
+    private _selectedLightId: string | null = null;
+    private _hoveredLightHit: ISceneLightHitResult | null = null;
+    private _aimPickLightId: string | null = null;
+    private _activeLightDrag: {
+        lightId: string;
+        part: TSceneLightHitPart;
+        hitWorldPoint: Vector3;
+        startPos: { x: number; y: number; z: number };
+        startRot: IRotationAngles;
+        startMousePx: { x: number; y: number };
+        prevMousePx: { x: number; y: number };
+        prevRay: { origin: Vector3; dir: Vector3 };
+        hasMovedBeyondThreshold: boolean;
+    } | null = null;
+    private _lightNextIndex: number = 1;
+    private _onOpenLightSettings?: (lightId: string, clientPos?: { x: number; y: number }) => void;
+    private _onLightsChanged?: (lights: readonly ISceneLight[], selectedLightId: string | null) => void;
+    private _canInteractSceneLights?: () => boolean;
+    private _shadowAtlasTexture?: WebGLTexture;
+    private _shadowAtlasFbo?: WebGLFramebuffer;
+    private _shadowAtlasDepthRb?: WebGLRenderbuffer;
+    private _shadowAtlasDirty: boolean = true;
+    private _sceneBoundsCenter: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 };
+    private _sceneBoundsRadius: number = 1.2;
+
     private static _instance: Renderer;
     public static get Get() {
         return this._instance || (this._instance = new this());
@@ -370,14 +419,24 @@ export class Renderer {
 
     public draw() {
         if (this._redraw || ArcballCamera.Get.isMoving()) {
+            let sceneLightUniforms: ISceneLightUniformArrays | null = null;
+            if (this._meshToUse === MeshType.TriangleMesh || this._meshToUse === MeshType.VoxelMesh) {
+                sceneLightUniforms = packSceneLightUniforms(
+                    this._sceneLights,
+                    this._sceneBoundsCenter,
+                    this._sceneBoundsRadius,
+                );
+                this._renderShadowAtlas(sceneLightUniforms);
+            }
+
             this._setupScene();
 
             switch (this._meshToUse) {
                 case MeshType.TriangleMesh:
-                    this._drawMesh();
+                    this._drawMesh(sceneLightUniforms ?? undefined);
                     break;
                 case MeshType.VoxelMesh:
-                    this._drawVoxelMesh();
+                    this._drawVoxelMesh(sceneLightUniforms ?? undefined);
                     break;
                 case MeshType.BlockMesh:
                     this._drawBlockMesh();
@@ -621,6 +680,10 @@ export class Renderer {
         this._hoveredGizmoAxis = null;
         this._activeGizmoDragAxis = null;
         this._disposeGizmoRingBuffers();
+        this._aimPickLightId = null;
+        this._sceneBoundsCenter = { x: 0, y: 0, z: 0 };
+        this._sceneBoundsRadius = 1.2;
+        this._markShadowsDirty();
 
         this._modelsAvailable = 0;
         this.setModelToUse(MeshType.None);
@@ -753,10 +816,22 @@ export class Renderer {
         if (Number.isFinite(minX)) {
             this._meshMonoCenter = [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5];
             this._meshMonoScale = Math.max(0.001, maxX - minX, maxY - minY, maxZ - minZ);
+            this._sceneBoundsCenter = {
+                x: this._meshMonoCenter[0],
+                y: this._meshMonoCenter[1],
+                z: this._meshMonoCenter[2],
+            };
+            this._sceneBoundsRadius = Math.max(
+                0.5,
+                Math.hypot((maxX - minX) * 0.5, (maxY - minY) * 0.5, (maxZ - minZ) * 0.5),
+            );
         } else {
             this._meshMonoCenter = [0, 0, 0];
             this._meshMonoScale = 1.0;
+            this._sceneBoundsCenter = { x: 0, y: 0, z: 0 };
+            this._sceneBoundsRadius = 1.2;
         }
+        this._markShadowsDirty();
 
         for (const { material, buffer, numElements, materialName } of params.buffers) {
             const internalMaterial = this._createInternalMaterial(material);
@@ -894,6 +969,7 @@ export class Renderer {
 
         if (!params.moreVoxelsToBuffer) {
             this._recomputeGizmoBounds();
+            this._markShadowsDirty();
             this._syncGizmoDebugDataset();
         }
 
@@ -1104,6 +1180,7 @@ export class Renderer {
         this._drawEditOverlays();
         this._drawInteractionHighlights();
         this._drawPlacedImages();
+        this._drawSceneLights();
 
         // Draw center origin axis and optional 3D rotation circles
         const visibility = computeGizmoVisibility({
@@ -1209,8 +1286,149 @@ export class Renderer {
         };
     }
 
-    private _drawMesh() {
+    private _markShadowsDirty(): void {
+        this._shadowAtlasDirty = true;
+    }
+
+    private _ensureShadowResources(): { texture: WebGLTexture; fbo: WebGLFramebuffer } {
+        const gl = this._gl;
+        if (!this._shadowAtlasTexture) {
+            const tex = gl.createTexture()!;
+            gl.bindTexture(gl.TEXTURE_2D, tex);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 2048, 1024, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.bindTexture(gl.TEXTURE_2D, null);
+            this._shadowAtlasTexture = tex;
+        }
+        if (!this._shadowAtlasDepthRb) {
+            const rb = gl.createRenderbuffer()!;
+            gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+            gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT16, 2048, 1024);
+            gl.bindRenderbuffer(gl.RENDERBUFFER, null);
+            this._shadowAtlasDepthRb = rb;
+        }
+        if (!this._shadowAtlasFbo) {
+            const fbo = gl.createFramebuffer()!;
+            gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+            gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, this._shadowAtlasTexture, 0);
+            gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, this._shadowAtlasDepthRb);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            this._shadowAtlasFbo = fbo;
+        }
+        return { texture: this._shadowAtlasTexture, fbo: this._shadowAtlasFbo };
+    }
+
+    private _renderShadowAtlas(lightUniforms: ISceneLightUniformArrays): void {
+        const { fbo } = this._ensureShadowResources();
+        if (!this._shadowAtlasDirty || lightUniforms.u_sceneLightCount <= 0) {
+            return;
+        }
+
+        let anyShadowLight = false;
+        for (let i = 0; i < lightUniforms.u_sceneLightCount; ++i) {
+            if (lightUniforms.u_sceneLightShadowParams[i * 4] > 0.001) {
+                anyShadowLight = true;
+                break;
+            }
+        }
+        if (!anyShadowLight) {
+            this._shadowAtlasDirty = false;
+            return;
+        }
+
+        const gl = this._gl;
+        const shadowShader = ShaderManager.Get.shadowProgram;
+        const isVoxel = this._meshToUse === MeshType.VoxelMesh;
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.disable(gl.BLEND);
+        gl.disable(gl.CULL_FACE);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthMask(true);
+        gl.depthFunc(gl.LESS);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.enable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(1.5, 2.0);
+
+        gl.viewport(0, 0, 2048, 1024);
+        gl.scissor(0, 0, 2048, 1024);
+        gl.clearColor(1.0, 1.0, 1.0, 1.0);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+        gl.useProgram(shadowShader.program);
+        const gridOffsetArr = this._gridOffset.toArray();
+
+        for (let i = 0; i < lightUniforms.u_sceneLightCount; ++i) {
+            if (lightUniforms.u_sceneLightShadowParams[i * 4] <= 0.001) {
+                continue;
+            }
+            const col = i % 4;
+            const row = Math.floor(i / 4);
+            gl.viewport(col * 512, row * 512, 512, 512);
+            gl.scissor(col * 512, row * 512, 512, 512);
+            gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+            const vpSlice = lightUniforms.u_sceneLightViewProj.subarray(i * 16, i * 16 + 16);
+            const commonUniforms = {
+                u_lightViewProj: vpSlice,
+                u_voxelSize: this._voxelSize,
+                u_gridOffset: gridOffsetArr,
+                u_isVoxelShadow: isVoxel,
+            };
+
+            if (!isVoxel) {
+                this._materialBuffers.forEach((matBuf) => {
+                    disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
+                    twgl.setBuffersAndAttributes(gl, shadowShader, matBuf.buffer);
+                    twgl.setUniforms(shadowShader, commonUniforms);
+                    gl.drawElements(gl.TRIANGLES, matBuf.numElements, gl.UNSIGNED_INT, 0);
+                });
+            } else if (this._spatialVoxelChunks.size > 0) {
+                this._spatialVoxelChunks.forEach((chunk) => {
+                    disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
+                    twgl.setBuffersAndAttributes(gl, shadowShader, chunk.bufferInfo);
+                    twgl.setUniforms(shadowShader, commonUniforms);
+                    gl.drawElements(gl.TRIANGLES, chunk.numElements, gl.UNSIGNED_INT, 0);
+                });
+            } else {
+                this._voxelBuffer?.forEach((buf) => {
+                    disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
+                    twgl.setBuffersAndAttributes(gl, shadowShader, buf);
+                    twgl.setUniforms(shadowShader, commonUniforms);
+                    gl.drawElements(gl.TRIANGLES, buf.numElements, gl.UNSIGNED_INT, 0);
+                });
+            }
+        }
+
+        gl.disable(gl.SCISSOR_TEST);
+        gl.disable(gl.POLYGON_OFFSET_FILL);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, gl.canvas.width, gl.canvas.height);
+        gl.enable(gl.BLEND);
+        gl.clearColor(this._backgroundColour.r, this._backgroundColour.g, this._backgroundColour.b, 1.0);
+        this._shadowAtlasDirty = false;
+    }
+
+    private _getSceneLightingUniforms(prepacked?: ISceneLightUniformArrays) {
+        const packed = prepacked ?? packSceneLightUniforms(
+            this._sceneLights,
+            this._sceneBoundsCenter,
+            this._sceneBoundsRadius,
+        );
+        const { texture } = this._ensureShadowResources();
+        return {
+            u_unlitFlatMode: this._unlitFlatMode,
+            u_shadowAtlas: texture,
+            ...packed,
+        };
+    }
+
+    private _drawMesh(prepackedLights?: ISceneLightUniformArrays) {
         const monoUniforms = this._getMonoSharedUniforms(this._meshMonoCenter, this._meshMonoScale);
+        const lightUniforms = this._getSceneLightingUniforms(prepackedLights);
 
         this._materialBuffers.forEach((materialBuffer) => {
             if (materialBuffer.material.type === MaterialType.textured) {
@@ -1228,6 +1446,7 @@ export class Renderer {
                     u_fresnelExponent: AppConfig.Get.FRESNEL_EXPONENT,
                     u_fresnelMix: AppConfig.Get.FRESNEL_MIX,
                     ...monoUniforms,
+                    ...lightUniforms,
                 });
             } else {
                 this._drawMeshBuffer(materialBuffer.buffer, materialBuffer.numElements, ShaderManager.Get.solidTriProgram, {
@@ -1239,6 +1458,7 @@ export class Renderer {
                     u_fresnelExponent: AppConfig.Get.FRESNEL_EXPONENT,
                     u_fresnelMix: AppConfig.Get.FRESNEL_MIX,
                     ...monoUniforms,
+                    ...lightUniforms,
                 });
             }
         });
@@ -1249,6 +1469,16 @@ export class Renderer {
         this._voxelMonoValues.clear();
         this._voxelMonoCoords = new Int32Array(0);
         this._voxelMonoStates = new Uint8Array(0);
+    }
+
+    private _buildLightSignatureForCache(): string {
+        const activeLights = this._sceneLights.filter((l) => l.enabled && l.intensity > 0.001);
+        const lightSig = activeLights.length === 0 ?
+            '0' :
+            activeLights.map((l) =>
+                `${l.type}:${l.position.x.toFixed(3)},${l.position.y.toFixed(3)},${l.position.z.toFixed(3)}:${l.rotationDeg.x.toFixed(1)},${l.rotationDeg.y.toFixed(1)},${l.rotationDeg.z.toFixed(1)}:${l.colorHex}:${l.intensity.toFixed(2)}:${l.range.toFixed(2)}:${l.spotAngleDeg.toFixed(1)}:${l.castShadows ? 1 : 0}:${l.shadowStrength.toFixed(2)}:${l.shadowSoftness.toFixed(2)}`,
+            ).join(';');
+        return `${this._unlitFlatMode ? 1 : 0}|${lightSig}`;
     }
 
     private _syncSpatialChunksMonoAttribute(): void {
@@ -1282,7 +1512,7 @@ export class Renderer {
 
     private _ensureVoxelMonochromeCache(): void {
         const snapshot = this.getMonochromeAssignSnapshot();
-        const cacheKey = `${this._voxelEditGrid.version}|${buildMonochromeSnapshotSignature(snapshot)}`;
+        const cacheKey = `${this._voxelEditGrid.version}|${buildMonochromeSnapshotSignature(snapshot)}|${this._buildLightSignatureForCache()}`;
         if (this._voxelMonoCacheKey === cacheKey) {
             return;
         }
@@ -1296,8 +1526,61 @@ export class Renderer {
             return;
         }
 
+        const activeLights = this._sceneLights.filter((l) => l.enabled && l.intensity > 0.001);
+        const needsLightTransform = this._unlitFlatMode || activeLights.length > 0;
+        const gridOffset = { x: this._gridOffset.x, y: this._gridOffset.y, z: this._gridOffset.z };
+        const voxelSize = this._voxelSize;
+
+        const voxelSource = needsLightTransform ?
+            {
+                forEachVoxel: (cb: (cell: { x: number; y: number; z: number; colour: RGBA }) => void) => {
+                    this._voxelEditGrid.forEachVoxel((cell) => {
+                        if (activeLights.length === 0) {
+                            const [dr, dg, db] = delightRgb(cell.colour.r, cell.colour.g, cell.colour.b);
+                            cb({
+                                x: cell.x,
+                                y: cell.y,
+                                z: cell.z,
+                                colour: { r: dr, g: dg, b: db, a: cell.colour.a },
+                            });
+                            return;
+                        }
+                        const mask = this._voxelEditGrid.getExposedFaceMask(cell.x, cell.y, cell.z);
+                        const outwardNormal = computeVoxelOutwardNormalFromFaceMask(mask);
+                        const lit = evaluateCpuSceneLightingForVoxel({
+                            voxelPos: { x: cell.x, y: cell.y, z: cell.z },
+                            rawColour: cell.colour,
+                            outwardNormal,
+                            delightMode: this._unlitFlatMode,
+                            lights: activeLights,
+                            gridOffset,
+                            voxelSize,
+                            isShadowRayBlocked: (originWorld, dirUnit, maxDistWorld, originVoxel) => {
+                                const hit = raycastVoxelGrid({
+                                    grid: this._voxelEditGrid,
+                                    rayOrigin: originWorld,
+                                    rayDir: dirUnit,
+                                    voxelSize,
+                                    gridOffset,
+                                    maxDistance: maxDistWorld,
+                                    predicate: (c) => !(c.x === originVoxel.x && c.y === originVoxel.y && c.z === originVoxel.z),
+                                });
+                                return hit !== null && hit.distance < maxDistWorld;
+                            },
+                        });
+                        cb({
+                            x: cell.x,
+                            y: cell.y,
+                            z: cell.z,
+                            colour: lit,
+                        });
+                    });
+                },
+            } :
+            this._voxelEditGrid;
+
         const computed = computeMonochromeStateGrid(
-            this._voxelEditGrid,
+            voxelSource,
             bounds,
             snapshot,
         );
@@ -1317,7 +1600,7 @@ export class Renderer {
         };
     }
 
-    private _drawVoxelMesh() {
+    private _drawVoxelMesh(prepackedLights?: ISceneLightUniformArrays) {
         this._gl.enable(this._gl.CULL_FACE);
         const shader = ShaderManager.Get.voxelProgram;
         const filterMode = this._getColourFilterModeInt();
@@ -1330,6 +1613,7 @@ export class Renderer {
             u_gridOffset: this._gridOffset.toArray(),
             u_ambientOcclusion: this._voxelAmbientOcclusion && this._allVoxelChunks,
             u_colourFilterMode: filterMode,
+            ...this._getSceneLightingUniforms(prepackedLights),
         };
         if (this._spatialVoxelChunks.size > 0) {
             this._gl.useProgram(shader.program);
@@ -1486,6 +1770,8 @@ export class Renderer {
             }
         }
         this._hoveredGizmoAxis = null;
+        this._aimPickLightId = null;
+        this._markShadowsDirty();
         this._syncGizmoDebugDataset();
         this.forceRedraw();
     }
@@ -1995,6 +2281,7 @@ export class Renderer {
         }
 
         this._syncGizmoDebugDataset();
+        this._markShadowsDirty();
         this.forceRedraw();
 
         this._onVoxelEditsCommitted?.({
@@ -2037,6 +2324,7 @@ export class Renderer {
                 this.setModelToUse(MeshType.VoxelMesh);
             }
         }
+        this._markShadowsDirty();
         this._syncGizmoDebugDataset();
         this.forceRedraw();
         this._onVoxelEditsCommitted?.({
@@ -2067,6 +2355,7 @@ export class Renderer {
                 this.setModelToUse(MeshType.VoxelMesh);
             }
         }
+        this._markShadowsDirty();
         this._syncGizmoDebugDataset();
         this.forceRedraw();
         this._onVoxelEditsCommitted?.({
@@ -2457,6 +2746,12 @@ export class Renderer {
             const maxHalfAxis = Math.max(hx, hy, hz);
             const halfDiag = Math.hypot(hx, hy, hz);
             this._gizmoRadius = computeCompactGizmoRadius(maxHalfAxis, halfDiag);
+            this._sceneBoundsCenter = {
+                x: this._gizmoPivot.x,
+                y: this._gizmoPivot.y,
+                z: this._gizmoPivot.z,
+            };
+            this._sceneBoundsRadius = Math.max(0.5, halfDiag);
         } else if (this._blockSelectionData.length > 0) {
             let minX = Infinity; let minY = Infinity; let minZ = Infinity;
             let maxX = -Infinity; let maxY = -Infinity; let maxZ = -Infinity;
@@ -2476,7 +2771,14 @@ export class Renderer {
             const hx = (maxX - minX) * 0.5 + this._voxelSize * 0.5;
             const hy = (maxY - minY) * 0.5 + this._voxelSize * 0.5;
             const hz = (maxZ - minZ) * 0.5 + this._voxelSize * 0.5;
-            this._gizmoRadius = computeCompactGizmoRadius(Math.max(hx, hy, hz), Math.hypot(hx, hy, hz));
+            const halfDiag = Math.hypot(hx, hy, hz);
+            this._gizmoRadius = computeCompactGizmoRadius(Math.max(hx, hy, hz), halfDiag);
+            this._sceneBoundsCenter = {
+                x: this._gizmoPivot.x,
+                y: this._gizmoPivot.y,
+                z: this._gizmoPivot.z,
+            };
+            this._sceneBoundsRadius = Math.max(0.5, halfDiag);
         } else {
             this._gizmoPivot = new Vector3(0, 0, 0);
             this._gizmoRadius = 0.16;
@@ -2572,6 +2874,12 @@ export class Renderer {
                 totalExposedFaces += chunk.faceCount;
             });
             colCanvas.dataset.exposedFaceCount = String(totalExposedFaces);
+            colCanvas.dataset.sceneLightCount = String(this._sceneLights.length);
+            colCanvas.dataset.selectedLightId = this._selectedLightId ?? '';
+            colCanvas.dataset.unlitFlatMode = String(this._unlitFlatMode);
+            colCanvas.dataset.aimPickLightId = this._aimPickLightId ?? '';
+            const selectedLight = this._selectedLightId ? this.getSceneLight(this._selectedLightId) : undefined;
+            colCanvas.dataset.selectedLightLocked = String(Boolean(selectedLight?.lockedTarget));
         }
     }
 
@@ -2735,5 +3043,680 @@ export class Renderer {
                 this._gizmoCallbacks?.onCircleDragEnd(finalRot);
             }
         });
+    }
+
+    // /////////////////////////////////////////////////////////////////////////
+    // Scene Lights (Block 2.5): Delighting Mode & Interactive 3D Lights
+
+    public isUnlitFlatMode(): boolean {
+        return this._unlitFlatMode;
+    }
+
+    public setUnlitFlatMode(enabled: boolean): void {
+        const next = Boolean(enabled);
+        if (this._unlitFlatMode === next) {
+            return;
+        }
+        this._unlitFlatMode = next;
+        this._invalidateVoxelMonoCache();
+        this._syncGizmoDebugDataset();
+        this._onLightsChanged?.(this._sceneLights, this._selectedLightId);
+        this.forceRedraw();
+    }
+
+    public toggleUnlitFlatMode(): boolean {
+        this.setUnlitFlatMode(!this._unlitFlatMode);
+        return this._unlitFlatMode;
+    }
+
+    public getSceneLights(): readonly ISceneLight[] {
+        return this._sceneLights;
+    }
+
+    public getSceneLight(id: string): ISceneLight | undefined {
+        return this._sceneLights.find((l) => l.id === id);
+    }
+
+    public getSelectedLightId(): string | null {
+        return this._selectedLightId;
+    }
+
+    public getAimPickLightId(): string | null {
+        return this._aimPickLightId;
+    }
+
+    public cancelAimPick(): void {
+        if (this._aimPickLightId !== null) {
+            this._aimPickLightId = null;
+            this._syncGizmoDebugDataset();
+            this._onLightsChanged?.(this._sceneLights, this._selectedLightId);
+            this.forceRedraw();
+        }
+    }
+
+    public setAimPickLightId(lightId: string | null): void {
+        if (lightId !== null) {
+            const target = this.getSceneLight(lightId);
+            if (!target || target.type === 'point') {
+                lightId = null;
+            }
+        }
+        if (this._aimPickLightId === lightId) {
+            return;
+        }
+        this._aimPickLightId = lightId;
+        this._syncGizmoDebugDataset();
+        this._onLightsChanged?.(this._sceneLights, this._selectedLightId);
+        this.forceRedraw();
+    }
+
+    public selectSceneLight(id: string | null): void {
+        if (id !== null && !this._sceneLights.some((l) => l.id === id)) {
+            id = null;
+        }
+        if (this._selectedLightId === id) {
+            return;
+        }
+        this._selectedLightId = id;
+        if (this._aimPickLightId && this._aimPickLightId !== id) {
+            this._aimPickLightId = null;
+        }
+        this._syncGizmoDebugDataset();
+        this._onLightsChanged?.(this._sceneLights, this._selectedLightId);
+        this.forceRedraw();
+    }
+
+    public addSceneLight(): ISceneLight | null {
+        if (this._sceneLights.length >= MAX_SCENE_LIGHTS) {
+            return null;
+        }
+        let targetCenter = { x: 0, y: 0.4, z: 0 };
+        let modelScale = 1.0;
+        if (this._hasActiveVoxelOrBlockModel() && (this._voxelEditGrid.size > 0 || this._blockSelectionData.length > 0)) {
+            targetCenter = { x: this._gizmoPivot.x, y: this._gizmoPivot.y, z: this._gizmoPivot.z };
+            modelScale = Math.max(0.8, this._gizmoRadius * 5.2);
+        } else if (this._modelsAvailable >= MeshType.TriangleMesh) {
+            targetCenter = {
+                x: this._meshMonoCenter[0],
+                y: this._meshMonoCenter[1],
+                z: this._meshMonoCenter[2],
+            };
+            modelScale = Math.max(0.8, this._meshMonoScale);
+        }
+
+        const camDirVec = ArcballCamera.Get.getCameraDirection();
+        const light = createDefaultSceneLight(
+            this._sceneLights,
+            targetCenter,
+            modelScale,
+            this._lightNextIndex++,
+            {
+                distance: ArcballCamera.Get.getDistance(),
+                cameraDir: { x: camDirVec.x, y: camDirVec.y, z: camDirVec.z },
+            },
+        );
+        this._sceneLights.push(light);
+        this._selectedLightId = light.id;
+        this._aimPickLightId = null;
+        this._invalidateVoxelMonoCache();
+        this._markShadowsDirty();
+        this._syncGizmoDebugDataset();
+        this._onLightsChanged?.(this._sceneLights, this._selectedLightId);
+        this.forceRedraw();
+        return light;
+    }
+
+    public updateSceneLight(id: string, patch: ISceneLightPatch): ISceneLight | null {
+        const idx = this._sceneLights.findIndex((l) => l.id === id);
+        if (idx === -1) {
+            return null;
+        }
+        const updated = patchSceneLight(this._sceneLights[idx], patch);
+        this._sceneLights[idx] = updated;
+        if (updated.type === 'point' && this._aimPickLightId === id) {
+            this._aimPickLightId = null;
+        }
+        this._invalidateVoxelMonoCache();
+        this._markShadowsDirty();
+        this._syncGizmoDebugDataset();
+        this._onLightsChanged?.(this._sceneLights, this._selectedLightId);
+        this.forceRedraw();
+        return updated;
+    }
+
+    public deleteSceneLight(id: string): boolean {
+        const idx = this._sceneLights.findIndex((l) => l.id === id);
+        if (idx === -1) {
+            return false;
+        }
+        this._sceneLights.splice(idx, 1);
+        if (this._hoveredLightHit?.lightId === id) {
+            this._hoveredLightHit = null;
+        }
+        if (this._aimPickLightId === id) {
+            this._aimPickLightId = null;
+        }
+        if (this._activeLightDrag?.lightId === id) {
+            this._activeLightDrag = null;
+            ArcballCamera.Get.isRotationLocked = false;
+            ArcballCamera.Get.isUserRotating = false;
+        }
+        if (this._selectedLightId === id) {
+            this._selectedLightId = this._sceneLights.length > 0 ?
+                this._sceneLights[Math.min(idx, this._sceneLights.length - 1)].id :
+                null;
+        }
+        this._invalidateVoxelMonoCache();
+        this._markShadowsDirty();
+        this._syncGizmoDebugDataset();
+        this._onLightsChanged?.(this._sceneLights, this._selectedLightId);
+        this.forceRedraw();
+        return true;
+    }
+
+    public pickSceneModelPoint(clientX: number, clientY: number): { x: number; y: number; z: number } | null {
+        if (typeof document === 'undefined') {
+            return null;
+        }
+        const canvas = document.getElementById('canvas') as HTMLCanvasElement | null;
+        if (!canvas) {
+            return null;
+        }
+        const ray = ArcballCamera.Get.getRayFromScreen(clientX, clientY, canvas);
+        const orig = ray.origin;
+        const dir = ray.dir;
+
+        if (this._meshToUse === MeshType.TriangleMesh && this._meshBuffersData.length > 0) {
+            let bestT = Infinity;
+            for (let m = 0; m < this._meshBuffersData.length; ++m) {
+                const { positions, indices } = this._meshBuffersData[m];
+                for (let t = 0; t < indices.length; t += 3) {
+                    const i0 = indices[t + 0] * 3;
+                    const i1 = indices[t + 1] * 3;
+                    const i2 = indices[t + 2] * 3;
+
+                    const v0x = positions[i0 + 0]; const v0y = positions[i0 + 1]; const v0z = positions[i0 + 2];
+                    const e1x = positions[i1 + 0] - v0x; const e1y = positions[i1 + 1] - v0y; const e1z = positions[i1 + 2] - v0z;
+                    const e2x = positions[i2 + 0] - v0x; const e2y = positions[i2 + 1] - v0y; const e2z = positions[i2 + 2] - v0z;
+
+                    const px = dir.y * e2z - dir.z * e2y;
+                    const py = dir.z * e2x - dir.x * e2z;
+                    const pz = dir.x * e2y - dir.y * e2x;
+                    const det = e1x * px + e1y * py + e1z * pz;
+                    if (Math.abs(det) < 1e-8) continue;
+
+                    const invDet = 1.0 / det;
+                    const tx = orig.x - v0x; const ty = orig.y - v0y; const tz = orig.z - v0z;
+                    const u = (tx * px + ty * py + tz * pz) * invDet;
+                    if (u < 0.0 || u > 1.0) continue;
+
+                    const qx = ty * e1z - tz * e1y;
+                    const qy = tz * e1x - tx * e1z;
+                    const qz = tx * e1y - ty * e1x;
+                    const v = (dir.x * qx + dir.y * qy + dir.z * qz) * invDet;
+                    if (v < 0.0 || u + v > 1.0) continue;
+
+                    const dist = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+                    if (dist > 0.001 && dist < bestT) {
+                        bestT = dist;
+                    }
+                }
+            }
+            if (Number.isFinite(bestT)) {
+                return {
+                    x: orig.x + dir.x * bestT,
+                    y: orig.y + dir.y * bestT,
+                    z: orig.z + dir.z * bestT,
+                };
+            }
+            return null;
+        }
+
+        if (this._meshToUse === MeshType.VoxelMesh && this._voxelEditGrid.size > 0) {
+            const hit = raycastVoxelGrid({
+                grid: this._voxelEditGrid,
+                rayOrigin: { x: orig.x, y: orig.y, z: orig.z },
+                rayDir: { x: dir.x, y: dir.y, z: dir.z },
+                voxelSize: this._voxelSize,
+                gridOffset: { x: this._gridOffset.x, y: this._gridOffset.y, z: this._gridOffset.z },
+                maxDistance: 200,
+            });
+            return hit ? hit.hitPoint : null;
+        }
+
+        return null;
+    }
+
+    public isSceneLightInteracting(): boolean {
+        return this._activeLightDrag !== null;
+    }
+
+    public getHoveredSceneLightHit(): ISceneLightHitResult | null {
+        return this._hoveredLightHit;
+    }
+
+    public setOnOpenLightSettings(cb?: (lightId: string, clientPos?: { x: number; y: number }) => void): void {
+        this._onOpenLightSettings = cb;
+    }
+
+    public setOnLightsChanged(cb?: (lights: readonly ISceneLight[], selectedLightId: string | null) => void): void {
+        this._onLightsChanged = cb;
+    }
+
+    private _drawSceneLights(): void {
+        if (this._sceneLights.length === 0) {
+            return;
+        }
+
+        const triBuffer = new RenderBuffer([
+            { name: 'position', numComponents: 3 },
+            { name: 'colour', numComponents: 4 },
+        ]);
+        const lineBuffer = new RenderBuffer([
+            { name: 'position', numComponents: 3 },
+            { name: 'colour', numComponents: 4 },
+        ]);
+
+        const metrics = computeLightRenderMetrics(ArcballCamera.Get.getDistance());
+        const axisColours: Record<TRotationAxis, RGBA> = {
+            x: { r: 0.96, g: 0.25, b: 0.34, a: 1.0 },
+            y: { r: 0.44, g: 0.86, b: 0.22, a: 1.0 },
+            z: { r: 0.22, g: 0.62, b: 0.98, a: 1.0 },
+        };
+        const axisHighlightColours: Record<TRotationAxis, RGBA> = {
+            x: { r: 1.0, g: 0.62, b: 0.68, a: 1.0 },
+            y: { r: 0.78, g: 1.0, b: 0.56, a: 1.0 },
+            z: { r: 0.62, g: 0.88, b: 1.0, a: 1.0 },
+        };
+
+        for (let i = 0; i < this._sceneLights.length; ++i) {
+            const light = this._sceneLights[i];
+            const center = new Vector3(light.position.x, light.position.y, light.position.z);
+            const [cr, cg, cb] = hexToRgbUnit(light.colorHex);
+            const isSelected = light.id === this._selectedLightId;
+            const isLocked = light.lockedTarget !== null;
+            const isPickingAim = this._aimPickLightId === light.id;
+            const activePart = this._activeLightDrag?.lightId === light.id ?
+                this._activeLightDrag.part :
+                (this._hoveredLightHit?.lightId === light.id ? this._hoveredLightHit.part : null);
+
+            const bodyColour: RGBA = light.enabled ?
+                { r: cr, g: cg, b: cb, a: 0.96 } :
+                { r: 0.36, g: 0.39, b: 0.45, a: 0.75 };
+            triBuffer.add(DebugGeometryTemplates.solidCube(center, metrics.cubeSize, bodyColour));
+
+            const frameColour: RGBA = isSelected ?
+                { r: 1.0, g: 0.84, b: 0.22, a: 1.0 } :
+                (activePart === 'body' ? { r: 0.16, g: 0.88, b: 1.0, a: 1.0 } : { r: 0.08, g: 0.10, b: 0.14, a: 0.94 });
+            lineBuffer.add(DebugGeometryTemplates.cube(center, metrics.cubeSize * (isSelected ? 1.15 : 1.05), frameColour));
+
+            if (light.type !== 'point') {
+                const basis = computeLightBasis(light.rotationDeg);
+                const aimTip = Vector3.add(center, Vector3.mulScalar(basis.forward, metrics.aimLength));
+                const beamColour: RGBA = isLocked ?
+                    { r: 0.98, g: 0.34, b: 0.86, a: isSelected ? 0.96 : 0.72 } :
+                    (light.enabled ?
+                        { r: Math.min(1, cr * 0.8 + 0.2), g: Math.min(1, cg * 0.8 + 0.2), b: Math.min(1, cb * 0.8 + 0.2), a: isSelected ? 0.95 : 0.65 } :
+                        { r: 0.5, g: 0.54, b: 0.6, a: 0.45 });
+                lineBuffer.add(DebugGeometryTemplates.arrow(center, aimTip, beamColour));
+
+                if (light.lockedTarget) {
+                    const targetVec = new Vector3(light.lockedTarget.x, light.lockedTarget.y, light.lockedTarget.z);
+                    lineBuffer.add(DebugGeometryTemplates.line(aimTip, targetVec, { r: 0.98, g: 0.32, b: 0.86, a: 0.45 }));
+                    if (isSelected) {
+                        triBuffer.add(DebugGeometryTemplates.solidCube(
+                            targetVec,
+                            metrics.aimTipSize * 0.75,
+                            { r: 0.98, g: 0.32, b: 0.86, a: 0.95 },
+                        ));
+                    }
+                }
+
+                if (light.type === 'spot') {
+                    const coneDist = metrics.aimLength * 0.92;
+                    const halfSpread = Math.tan((light.spotAngleDeg * Math.PI) / 180) * coneDist * 0.55;
+                    const coneCenter = Vector3.add(center, Vector3.mulScalar(basis.forward, coneDist));
+                    const dirs = [
+                        Vector3.mulScalar(basis.right, halfSpread),
+                        Vector3.mulScalar(basis.right, -halfSpread),
+                        Vector3.mulScalar(basis.up, halfSpread),
+                        Vector3.mulScalar(basis.up, -halfSpread),
+                    ];
+                    const coneCol: RGBA = { r: beamColour.r, g: beamColour.g, b: beamColour.b, a: isSelected ? 0.55 : 0.28 };
+                    for (let c = 0; c < dirs.length; ++c) {
+                        const rimPt = Vector3.add(coneCenter, dirs[c]);
+                        lineBuffer.add(DebugGeometryTemplates.line(center, rimPt, coneCol));
+                    }
+                    lineBuffer.add(DebugGeometryTemplates.line(Vector3.add(coneCenter, dirs[0]), Vector3.add(coneCenter, dirs[2]), coneCol));
+                    lineBuffer.add(DebugGeometryTemplates.line(Vector3.add(coneCenter, dirs[2]), Vector3.add(coneCenter, dirs[1]), coneCol));
+                    lineBuffer.add(DebugGeometryTemplates.line(Vector3.add(coneCenter, dirs[1]), Vector3.add(coneCenter, dirs[3]), coneCol));
+                    lineBuffer.add(DebugGeometryTemplates.line(Vector3.add(coneCenter, dirs[3]), Vector3.add(coneCenter, dirs[0]), coneCol));
+                }
+
+                if (isSelected) {
+                    const aimHi = activePart === 'aim-tip';
+                    let tipCol: RGBA;
+                    if (isPickingAim) {
+                        tipCol = { r: 0.14, g: 0.92, b: 1.0, a: 1.0 };
+                    } else if (isLocked) {
+                        tipCol = aimHi ? { r: 1.0, g: 0.56, b: 0.95, a: 1.0 } : { r: 0.96, g: 0.24, b: 0.84, a: 0.98 };
+                    } else {
+                        tipCol = aimHi ? { r: 1.0, g: 0.95, b: 0.5, a: 1.0 } : { r: 1.0, g: 0.78, b: 0.16, a: 0.98 };
+                    }
+                    triBuffer.add(DebugGeometryTemplates.solidCube(
+                        aimTip,
+                        metrics.aimTipSize * (aimHi || isPickingAim ? 1.28 : 1.05),
+                        tipCol,
+                    ));
+                    lineBuffer.add(DebugGeometryTemplates.cube(
+                        aimTip,
+                        metrics.aimTipSize * (isPickingAim ? 1.42 : 1.2),
+                        { r: 0.08, g: 0.09, b: 0.12, a: 0.96 },
+                    ));
+                }
+            }
+
+            if (isSelected) {
+                const axes: TRotationAxis[] = ['x', 'y', 'z'];
+                // Always render XYZ move arrows
+                for (const axis of axes) {
+                    const isHi = activePart === `axis-${axis}`;
+                    const col = isHi ? axisHighlightColours[axis] : axisColours[axis];
+                    const n = AXIS_NORMALS[axis];
+                    const start = Vector3.add(center, Vector3.mulScalar(n, metrics.cubeSize * 0.65));
+                    const end = Vector3.add(center, Vector3.mulScalar(n, metrics.axisLength));
+                    lineBuffer.add(DebugGeometryTemplates.arrow(start, end, col));
+                    if (isHi) {
+                        triBuffer.add(DebugGeometryTemplates.solidCube(end, metrics.aimTipSize * 0.85, col));
+                    }
+                }
+                // Always render all 3 rotation circles simultaneously (dimmed when aim-locked)
+                const minor = Math.max(0.0032, metrics.ringRadius * 0.032);
+                for (const axis of axes) {
+                    const isHi = !isLocked && activePart === `ring-${axis}`;
+                    const col: RGBA = isLocked ?
+                        { r: 0.45, g: 0.48, b: 0.54, a: 0.24 } :
+                        (isHi ? axisHighlightColours[axis] : { ...axisColours[axis], a: 0.86 });
+                    triBuffer.add(DebugGeometryTemplates.torusRing(
+                        center,
+                        AXIS_NORMALS[axis],
+                        metrics.ringRadius,
+                        isHi ? minor * 1.65 : minor,
+                        col,
+                        40,
+                        8,
+                    ));
+                }
+            }
+        }
+
+        const wvp = ArcballCamera.Get.getWorldViewProjection();
+        this._gl.enable(this._gl.DEPTH_TEST);
+        this._gl.depthFunc(this._gl.LEQUAL);
+        this._gl.depthMask(true);
+        this._gl.enable(this._gl.BLEND);
+        this._gl.blendFuncSeparate(this._gl.SRC_ALPHA, this._gl.ONE_MINUS_SRC_ALPHA, this._gl.ONE, this._gl.ONE_MINUS_SRC_ALPHA);
+
+        if (triBuffer.getCount() > 0) {
+            const wasCull = this._gl.isEnabled(this._gl.CULL_FACE);
+            this._gl.disable(this._gl.CULL_FACE);
+            this._drawBuffer(this._gl.TRIANGLES, triBuffer.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
+                u_worldViewProjection: wvp,
+                u_worldOffset: [0, 0, 0],
+            });
+            if (wasCull) {
+                this._gl.enable(this._gl.CULL_FACE);
+            }
+        }
+
+        if (lineBuffer.getCount() > 0) {
+            this._drawBuffer(this._gl.LINES, lineBuffer.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
+                u_worldViewProjection: wvp,
+                u_worldOffset: [0, 0, 0],
+            });
+        }
+
+        this._gl.depthFunc(this._gl.LESS);
+        triBuffer.dispose();
+        lineBuffer.dispose();
+    }
+
+    public initSceneLightInteraction(options?: { canInteract?: () => boolean }): void {
+        this._canInteractSceneLights = options?.canInteract;
+        if (typeof document === 'undefined') {
+            return;
+        }
+        const canvas = document.getElementById('canvas') as HTMLCanvasElement | null;
+        if (!canvas) {
+            return;
+        }
+
+        const pickAt = (clientX: number, clientY: number): ISceneLightHitResult | null => {
+            if (this._sceneLights.length === 0) {
+                return null;
+            }
+            if (this._canInteractSceneLights && !this._canInteractSceneLights()) {
+                return null;
+            }
+            const rect = canvas.getBoundingClientRect();
+            if (clientX < rect.left || clientX > rect.right || clientY < rect.top || clientY > rect.bottom) {
+                return null;
+            }
+            return hitTestSceneLights({
+                lights: this._sceneLights,
+                selectedLightId: this._selectedLightId,
+                mouseX: clientX - rect.left,
+                mouseY: clientY - rect.top,
+                canvasWidth: rect.width,
+                canvasHeight: rect.height,
+                worldViewProj: ArcballCamera.Get.getWorldViewProjection(),
+                camDist: ArcballCamera.Get.getDistance(),
+            });
+        };
+
+        document.addEventListener('keydown', (e: KeyboardEvent) => {
+            if (e.key === 'Escape' && this._aimPickLightId !== null) {
+                this.cancelAimPick();
+            }
+        });
+
+        canvas.addEventListener('mousedown', (e: MouseEvent) => {
+            if (e.button !== 0 || this._activeGizmoDragAxis !== null) {
+                return;
+            }
+
+            if (this._aimPickLightId !== null) {
+                const pickLightId = this._aimPickLightId;
+                const gizmoHit = pickAt(e.clientX, e.clientY);
+                if (gizmoHit && gizmoHit.part === 'aim-tip' && gizmoHit.lightId === pickLightId) {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    this.cancelAimPick();
+                    return;
+                }
+                const modelPt = this.pickSceneModelPoint(e.clientX, e.clientY);
+                e.stopPropagation();
+                e.preventDefault();
+                this._aimPickLightId = null;
+                if (modelPt) {
+                    this.updateSceneLight(pickLightId, { lockedTarget: modelPt });
+                } else {
+                    this._syncGizmoDebugDataset();
+                    this._onLightsChanged?.(this._sceneLights, this._selectedLightId);
+                    this.forceRedraw();
+                }
+                canvas.style.cursor = '';
+                return;
+            }
+
+            const hit = pickAt(e.clientX, e.clientY);
+            if (!hit) {
+                return;
+            }
+            const light = this.getSceneLight(hit.lightId);
+            if (!light) {
+                return;
+            }
+
+            e.stopPropagation();
+            e.preventDefault();
+
+            this._selectedLightId = light.id;
+            this._hoveredLightHit = hit;
+            this._activeLightDrag = {
+                lightId: light.id,
+                part: hit.part,
+                hitWorldPoint: hit.hitWorldPoint,
+                startPos: { ...light.position },
+                startRot: { ...light.rotationDeg },
+                startMousePx: { x: e.clientX, y: e.clientY },
+                prevMousePx: { x: e.clientX, y: e.clientY },
+                prevRay: ArcballCamera.Get.getRayFromScreen(e.clientX, e.clientY, canvas),
+                hasMovedBeyondThreshold: false,
+            };
+
+            ArcballCamera.Get.isRotationLocked = true;
+            ArcballCamera.Get.isUserRotating = false;
+            this._syncGizmoDebugDataset();
+            this._onLightsChanged?.(this._sceneLights, this._selectedLightId);
+            this.forceRedraw();
+        }, { capture: true });
+
+        document.addEventListener('mousemove', (e: MouseEvent) => {
+            if (this._activeLightDrag) {
+                const drag = this._activeLightDrag;
+                const light = this.getSceneLight(drag.lightId);
+                if (!light) {
+                    this._activeLightDrag = null;
+                    ArcballCamera.Get.isRotationLocked = false;
+                    return;
+                }
+
+                // Aim tip no longer rotates on drag; it toggles target picking on click/release
+                if (drag.part === 'aim-tip') {
+                    return;
+                }
+
+                const distFromStart = Math.hypot(
+                    e.clientX - drag.startMousePx.x,
+                    e.clientY - drag.startMousePx.y,
+                );
+                if (!drag.hasMovedBeyondThreshold && distFromStart < 3.5) {
+                    return;
+                }
+                drag.hasMovedBeyondThreshold = true;
+
+                const rect = canvas.getBoundingClientRect();
+                const currRay = ArcballCamera.Get.getRayFromScreen(e.clientX, e.clientY, canvas);
+                const currMousePx = { x: e.clientX, y: e.clientY };
+                const camDir = ArcballCamera.Get.getCameraDirection();
+                const metrics = computeLightRenderMetrics(ArcballCamera.Get.getDistance());
+                const wvp = ArcballCamera.Get.getWorldViewProjection();
+
+                if (drag.part === 'body') {
+                    const nextPos = applyLightScreenMove(drag.startPos, drag.hitWorldPoint, currRay, camDir);
+                    if (nextPos) {
+                        this.updateSceneLight(light.id, { position: nextPos });
+                    }
+                } else if (drag.part.startsWith('axis-')) {
+                    const axis = drag.part.slice(5) as TRotationAxis;
+                    const nextPos = applyLightAxisMove({
+                        startPos: light.position,
+                        axis,
+                        prevMousePx: drag.prevMousePx,
+                        currMousePx,
+                        worldViewProj: wvp,
+                        canvasWidth: rect.width,
+                        canvasHeight: rect.height,
+                        axisLength: metrics.axisLength,
+                    });
+                    this.updateSceneLight(light.id, { position: nextPos });
+                } else if (drag.part.startsWith('ring-') && light.lockedTarget === null) {
+                    const axis = drag.part.slice(5) as TRotationAxis;
+                    const nextRot = applyLightAxisRotate({
+                        startRot: light.rotationDeg,
+                        axis,
+                        pivot: new Vector3(light.position.x, light.position.y, light.position.z),
+                        hitWorldPoint: drag.hitWorldPoint,
+                        prevRay: drag.prevRay,
+                        currRay,
+                        prevMousePx: drag.prevMousePx,
+                        currMousePx,
+                        worldViewProj: wvp,
+                        canvasWidth: rect.width,
+                        canvasHeight: rect.height,
+                    });
+                    this.updateSceneLight(light.id, { rotationDeg: nextRot });
+                }
+
+                drag.prevMousePx = currMousePx;
+                drag.prevRay = currRay;
+                return;
+            }
+
+            if (this._aimPickLightId !== null) {
+                canvas.style.cursor = 'crosshair';
+            } else if (canvas.style.cursor === 'crosshair') {
+                canvas.style.cursor = '';
+            }
+
+            if (ArcballCamera.Get.isUserRotating || ArcballCamera.Get.isUserTranslating || this._activeGizmoDragAxis !== null) {
+                if (this._hoveredLightHit !== null) {
+                    this._hoveredLightHit = null;
+                    this.forceRedraw();
+                }
+                return;
+            }
+
+            const hit = pickAt(e.clientX, e.clientY);
+            const changed =
+                hit?.lightId !== this._hoveredLightHit?.lightId ||
+                hit?.part !== this._hoveredLightHit?.part;
+            if (changed) {
+                this._hoveredLightHit = hit;
+                this.forceRedraw();
+            }
+        });
+
+        document.addEventListener('mouseup', (e: MouseEvent) => {
+            if (!this._activeLightDrag || e.button !== 0) {
+                return;
+            }
+            const finishedDrag = this._activeLightDrag;
+            this._activeLightDrag = null;
+            ArcballCamera.Get.isRotationLocked = false;
+            ArcballCamera.Get.isUserRotating = false;
+
+            if (finishedDrag.part === 'aim-tip') {
+                const light = this.getSceneLight(finishedDrag.lightId);
+                if (light) {
+                    if (light.lockedTarget !== null) {
+                        this.updateSceneLight(light.id, { lockedTarget: null });
+                        this._aimPickLightId = null;
+                    } else {
+                        this.setAimPickLightId(this._aimPickLightId === light.id ? null : light.id);
+                    }
+                }
+            }
+
+            this._hoveredLightHit = pickAt(e.clientX, e.clientY);
+            this._syncGizmoDebugDataset();
+            this.forceRedraw();
+        });
+
+        canvas.addEventListener('dblclick', (e: MouseEvent) => {
+            const hit = pickAt(e.clientX, e.clientY);
+            if (!hit) {
+                return;
+            }
+            e.stopPropagation();
+            e.preventDefault();
+            this._selectedLightId = hit.lightId;
+            this._hoveredLightHit = hit;
+            this._syncGizmoDebugDataset();
+            this._onLightsChanged?.(this._sceneLights, this._selectedLightId);
+            this._onOpenLightSettings?.(hit.lightId, { x: e.clientX, y: e.clientY });
+            this.forceRedraw();
+        }, { capture: true });
     }
 }

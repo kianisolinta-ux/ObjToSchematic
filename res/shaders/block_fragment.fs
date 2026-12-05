@@ -17,6 +17,8 @@ varying float v_blockLighting;
 varying float v_sliced;
 varying highp float v_blockTypeId;
 varying float v_colourError;
+varying highp vec3 v_worldPos;
+varying vec3 v_worldNormal;
 
 float dither8x8(vec2 position, float alpha) {
   int x = int(mod(position.x, 8.0));

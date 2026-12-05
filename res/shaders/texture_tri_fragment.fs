@@ -22,6 +22,15 @@ uniform float u_monoBrightness;
 uniform int u_monoProjection;
 uniform bool u_monoUse3DNoise;
 uniform highp float u_monoPatternScale;
+uniform bool u_unlitFlatMode;
+uniform int u_sceneLightCount;
+uniform highp vec4 u_sceneLightPos[8];
+uniform highp vec4 u_sceneLightDir[8];
+uniform vec4 u_sceneLightColor[8];
+uniform highp vec4 u_sceneLightParams[8];
+uniform highp vec4 u_sceneLightShadowParams[8];
+uniform highp mat4 u_sceneLightViewProj[8];
+uniform sampler2D u_shadowAtlas;
 
 varying vec2 v_texcoord;
 varying vec3 v_normal;
@@ -33,6 +42,117 @@ highp float monoHash3(highp vec3 p) {
   highp vec3 q = fract(p * vec3(0.1031, 0.1030, 0.0973));
   q += dot(q, q.yxz + 33.33);
   return fract((q.x + q.y) * q.z);
+}
+
+vec3 delightColor(vec3 c) {
+  vec3 cr = clamp(c, 0.0, 1.0);
+  float luma = dot(cr, vec3(0.2126, 0.7152, 0.0722));
+  float maxCh = max(cr.r, max(cr.g, cr.b));
+
+  float shadowZone = smoothstep(0.45, 0.03, luma) * smoothstep(0.0, 0.04, maxCh);
+  float highZone = smoothstep(0.58, 0.98, luma);
+
+  float flatLuma = mix(luma, max(luma, 0.34 + luma * 0.45), shadowZone * 0.72);
+  flatLuma = mix(flatLuma, 0.62 + (luma - 0.62) * 0.36, highZone * 0.85);
+
+  float chromaBoost = 1.0 + 0.45 * highZone + 0.40 * shadowZone;
+  vec3 delta = (cr - vec3(luma)) * chromaBoost;
+  return clamp(vec3(flatLuma) + delta, 0.0, 1.0);
+}
+
+highp float unpackShadowDepth(vec4 rgba) {
+  const highp vec4 bitInv = vec4(1.0, 1.0 / 255.0, 1.0 / 65025.0, 1.0 / 16581375.0);
+  return dot(rgba, bitInv);
+}
+
+float sampleShadowAtlas(
+  int lightIdx,
+  highp vec3 worldPos,
+  vec3 norm,
+  highp vec3 toLight,
+  highp vec4 sParams,
+  highp mat4 lightVP
+) {
+  if (sParams.x <= 0.001) {
+    return 1.0;
+  }
+  highp vec4 clip = lightVP * vec4(worldPos, 1.0);
+  if (clip.w <= 0.0001) {
+    return 1.0;
+  }
+  highp vec3 proj = (clip.xyz / clip.w) * 0.5 + 0.5;
+  if (proj.x <= 0.001 || proj.x >= 0.999 || proj.y <= 0.001 || proj.y >= 0.999 || proj.z <= 0.0 || proj.z >= 1.0) {
+    return 1.0;
+  }
+  float ndotl = max(dot(norm, toLight), 0.0);
+  highp float bias = sParams.z * (1.0 + 1.5 * (1.0 - ndotl));
+
+  highp float fIdx = float(lightIdx);
+  highp float col = mod(fIdx, 4.0);
+  highp float row = floor(fIdx / 4.0);
+  highp float texel = 1.0 / 512.0;
+  highp float radius = (0.35 + sParams.y * 2.4) * texel;
+
+  float litSum = 0.0;
+  for (int ox = -1; ox <= 1; ++ox) {
+    for (int oy = -1; oy <= 1; ++oy) {
+      highp vec2 tileUv = clamp(proj.xy + vec2(float(ox), float(oy)) * radius, vec2(0.002), vec2(0.998));
+      highp vec2 atlasUv = vec2((col + tileUv.x) * 0.25, (row + tileUv.y) * 0.5);
+      highp float stored = unpackShadowDepth(texture2D(u_shadowAtlas, atlasUv));
+      litSum += (proj.z - bias) > stored ? 0.0 : 1.0;
+    }
+  }
+  return mix(1.0, litSum / 9.0, clamp(sParams.x, 0.0, 1.0));
+}
+
+vec3 computeSceneLighting(highp vec3 worldPos, vec3 norm) {
+  vec3 accum = vec3(0.26, 0.27, 0.30);
+  for (int i = 0; i < 8; ++i) {
+    if (i >= u_sceneLightCount) {
+      break;
+    }
+    highp vec4 posType = u_sceneLightPos[i];
+    highp vec4 dirCos = u_sceneLightDir[i];
+    vec4 colInt = u_sceneLightColor[i];
+    highp vec4 params = u_sceneLightParams[i];
+    if (params.y < 0.5 || colInt.a <= 0.001) {
+      continue;
+    }
+    int lType = int(posType.w + 0.5);
+    highp vec3 toLight;
+    float atten = 1.0;
+    if (lType == 1) {
+      toLight = normalize(-dirCos.xyz);
+    } else {
+      highp vec3 delta = posType.xyz - worldPos;
+      highp float dist = length(delta);
+      toLight = dist > 0.0001 ? delta / dist : vec3(0.0, 1.0, 0.0);
+      highp float range = max(params.x, 0.1);
+      float ratio = clamp(1.0 - (dist / range), 0.0, 1.0);
+      atten = (ratio * (0.35 + 0.65 * ratio)) / (1.0 + 0.08 * dist * dist);
+      if (lType == 2) {
+        highp float spotCos = dot(-toLight, normalize(dirCos.xyz));
+        float outerCos = dirCos.w;
+        float innerCos = mix(outerCos, 1.0, 0.45);
+        atten *= smoothstep(outerCos, innerCos, spotCos);
+      }
+    }
+    if (atten <= 0.0001) {
+      continue;
+    }
+    float shadowVis = sampleShadowAtlas(
+      i,
+      worldPos,
+      norm,
+      toLight,
+      u_sceneLightShadowParams[i],
+      u_sceneLightViewProj[i]
+    );
+    float ndotl = max(dot(norm, toLight), 0.0);
+    float wrap = max(dot(norm, toLight) * 0.72 + 0.28, 0.0) * 0.14;
+    accum += colInt.rgb * (colInt.a * (ndotl + wrap) * atten * shadowVis);
+  }
+  return accum / (vec3(1.0) + 0.22 * accum);
 }
 
 float dither8x8(vec2 position, float alpha) {
@@ -168,17 +288,25 @@ void main() {
     norm = vec3(0.0, 1.0, 0.0);
   }
 
-  vec3 lightDir = normalize(u_lightWorldPos);
-  float lighting = abs(dot(norm, lightDir));
-  lighting = (clamp(lighting, 0.0, 1.0) * 0.66) + 0.33;
-
-  vec3 tintedDiffuse = diffuse.rgb * u_tintColour.rgb * v_colour.rgb;
-  vec3 preFresnelColour = tintedDiffuse * lighting;
-  vec3 camDir = length(u_cameraDir) > 0.0001 ? normalize(u_cameraDir) : vec3(0.0, 0.0, 1.0);
-  float fresnel = clamp(1.0 - abs(dot(camDir, norm)), 0.0, 1.0);
-  float fresnelFactor = pow(fresnel, max(u_fresnelExponent, 0.001)) * clamp(u_fresnelMix, 0.0, 1.0);
-
-  vec3 postFresnelColour = mix(preFresnelColour, vec3(1.0, 1.0, 1.0), clamp(fresnelFactor, 0.0, 1.0));
+  vec3 rawDiffuse = diffuse.rgb * u_tintColour.rgb * v_colour.rgb;
+  vec3 tintedDiffuse = u_unlitFlatMode ? delightColor(rawDiffuse) : rawDiffuse;
+  vec3 postFresnelColour;
+  vec3 sceneLitFactor = vec3(1.0);
+  if (u_sceneLightCount > 0) {
+    sceneLitFactor = computeSceneLighting(v_modelPos, norm);
+    postFresnelColour = tintedDiffuse * sceneLitFactor;
+  } else if (u_unlitFlatMode) {
+    postFresnelColour = tintedDiffuse;
+  } else {
+    vec3 lightDir = normalize(u_lightWorldPos);
+    float lighting = abs(dot(norm, lightDir));
+    lighting = (clamp(lighting, 0.0, 1.0) * 0.66) + 0.33;
+    vec3 preFresnelColour = tintedDiffuse * lighting;
+    vec3 camDir = length(u_cameraDir) > 0.0001 ? normalize(u_cameraDir) : vec3(0.0, 0.0, 1.0);
+    float fresnel = clamp(1.0 - abs(dot(camDir, norm)), 0.0, 1.0);
+    float fresnelFactor = pow(fresnel, max(u_fresnelExponent, 0.001)) * clamp(u_fresnelMix, 0.0, 1.0);
+    postFresnelColour = mix(preFresnelColour, vec3(1.0, 1.0, 1.0), clamp(fresnelFactor, 0.0, 1.0));
+  }
 
   vec3 finalColour = postFresnelColour;
   if (u_colourFilterMode == 1) {
@@ -186,9 +314,16 @@ void main() {
     finalColour = vec3(luma);
   } else if (u_colourFilterMode == 2) {
     highp vec3 monoNorm = length(v_modelNormal) > 0.0001 ? normalize(v_modelNormal) : vec3(0.0, 1.0, 0.0);
-    vec3 monoLightDir = normalize(vec3(0.78, 0.98, 0.59));
-    float monoLighting = (clamp(abs(dot(monoNorm, monoLightDir)), 0.0, 1.0) * 0.66) + 0.33;
-    vec3 monoBaseColour = tintedDiffuse * monoLighting;
+    vec3 monoBaseColour;
+    if (u_sceneLightCount > 0) {
+      monoBaseColour = tintedDiffuse * sceneLitFactor;
+    } else if (u_unlitFlatMode) {
+      monoBaseColour = tintedDiffuse;
+    } else {
+      vec3 monoLightDir = normalize(vec3(0.78, 0.98, 0.59));
+      float monoLighting = (clamp(abs(dot(monoNorm, monoLightDir)), 0.0, 1.0) * 0.66) + 0.33;
+      monoBaseColour = tintedDiffuse * monoLighting;
+    }
     float baseLuma = clamp(dot(monoBaseColour, vec3(0.2126, 0.7152, 0.0722)), 0.0, 1.0);
     float luma = clamp((baseLuma - 0.5) * u_monoContrast + 0.5 + u_monoBrightness, 0.0, 1.0);
 

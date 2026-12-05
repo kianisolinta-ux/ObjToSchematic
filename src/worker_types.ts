@@ -237,6 +237,29 @@ export namespace AssignParams {
             coords: Int32Array;
             states: Uint8Array;
         },
+        sceneLighting?: {
+            delightMode: boolean;
+            lights: Array<{
+                id: string;
+                name: string;
+                enabled: boolean;
+                type: 'spot' | 'point' | 'directional';
+                transformMode: 'move' | 'rotate';
+                position: { x: number; y: number; z: number };
+                rotationDeg: { x: number; y: number; z: number };
+                lockedTarget: { x: number; y: number; z: number } | null;
+                colorHex: string;
+                intensity: number;
+                range: number;
+                spotAngleDeg: number;
+                castShadows: boolean;
+                shadowStrength: number;
+                shadowSoftness: number;
+                shadowBias: number;
+            }>;
+            gridOffset: { x: number; y: number; z: number };
+            voxelSize: number;
+        },
     }
 
     export type Output = {
