@@ -12,6 +12,7 @@ import { MaterialMapManager } from './material-map';
 import { MouseManager } from './mouse';
 import { MeshType, Renderer } from './renderer';
 import { AppConsole, TMessage } from './ui/console';
+import { ExperimentalModeManager } from './ui/experimental_mode';
 import { UI } from './ui/layout';
 import { PaintingPanel } from './ui/painting_panel';
 import { ColourSpace, EAction } from './util';
@@ -127,6 +128,7 @@ export class AppContext {
         ArcballCamera.Get.init();
         MouseManager.Get.init();
         InteractionManager.Get.init();
+        ExperimentalModeManager.Get.restoreFromStorage();
 
         window.addEventListener('contextmenu', (e) => e.preventDefault());
 
@@ -410,6 +412,34 @@ export class AppContext {
         // Gather data from the UI to send to the worker
         const components = UI.Get.layout.voxelise.components;
 
+        const activeSceneLights = Renderer.Get.getSceneLights().filter((l) => l.enabled && l.intensity > 0.001);
+        const delightMode = Renderer.Get.isUnlitFlatMode();
+        const delightBrightness = Renderer.Get.getDelightBrightness();
+        const sceneLighting = (delightMode || activeSceneLights.length > 0) ? {
+            delightMode,
+            delightBrightness,
+            lights: activeSceneLights.map((l) => ({
+                id: l.id,
+                name: l.name,
+                enabled: l.enabled,
+                type: l.type,
+                transformMode: l.transformMode,
+                position: { x: l.position.x, y: l.position.y, z: l.position.z },
+                rotationDeg: { x: l.rotationDeg.x, y: l.rotationDeg.y, z: l.rotationDeg.z },
+                lockedTarget: l.lockedTarget ?
+                    { x: l.lockedTarget.x, y: l.lockedTarget.y, z: l.lockedTarget.z } :
+                    null,
+                colorHex: l.colorHex,
+                intensity: l.intensity,
+                range: l.range,
+                spotAngleDeg: l.spotAngleDeg,
+                castShadows: l.castShadows,
+                shadowStrength: l.shadowStrength,
+                shadowSoftness: l.shadowSoftness,
+                shadowBias: l.shadowBias,
+            })),
+        } : undefined;
+
         AppConsole.info(LOC('voxelise.loading_voxel_mesh'));
         {
             // Instruct the worker to perform the job and await the result
@@ -433,6 +463,7 @@ export class AppContext {
                     wallThickness: components.wallThickness.getValue(),
                     removeFloatingIslands: components.removeFloatingIslands.getValue(),
                     minIslandSize: components.minIslandSize.getValue(),
+                    sceneLighting,
                 },
             });
 
@@ -843,35 +874,6 @@ export class AppContext {
             Renderer.Get.getPrecomputedVoxelMonochromeData() :
             undefined;
 
-        const activeSceneLights = Renderer.Get.getSceneLights().filter((l) => l.enabled && l.intensity > 0.001);
-        const delightMode = Renderer.Get.isUnlitFlatMode();
-        const gridOffsetVec = Renderer.Get.getGridOffset();
-        const sceneLighting = (delightMode || activeSceneLights.length > 0) ? {
-            delightMode,
-            lights: activeSceneLights.map((l) => ({
-                id: l.id,
-                name: l.name,
-                enabled: l.enabled,
-                type: l.type,
-                transformMode: l.transformMode,
-                position: { x: l.position.x, y: l.position.y, z: l.position.z },
-                rotationDeg: { x: l.rotationDeg.x, y: l.rotationDeg.y, z: l.rotationDeg.z },
-                lockedTarget: l.lockedTarget ?
-                    { x: l.lockedTarget.x, y: l.lockedTarget.y, z: l.lockedTarget.z } :
-                    null,
-                colorHex: l.colorHex,
-                intensity: l.intensity,
-                range: l.range,
-                spotAngleDeg: l.spotAngleDeg,
-                castShadows: l.castShadows,
-                shadowStrength: l.shadowStrength,
-                shadowSoftness: l.shadowSoftness,
-                shadowBias: l.shadowBias,
-            })),
-            gridOffset: { x: gridOffsetVec.x, y: gridOffsetVec.y, z: gridOffsetVec.z },
-            voxelSize: Renderer.Get.getVoxelSize(),
-        } : undefined;
-
         AppConsole.info(LOC('assign.loading_block_mesh'));
         {
             // Instruct the worker to perform the job and await the result
@@ -889,7 +891,6 @@ export class AppContext {
                     dichromeMonochromeData: precomputedMono ?
                         { coords: precomputedMono.coords, states: precomputedMono.states } :
                         undefined,
-                    sceneLighting,
                     dithering: components.dithering.getValue(),
                     ditheringMagnitude: components.ditheringMagnitude.getValue(),
                     blockFilter: components.blockFilter.getValue(),
@@ -1226,6 +1227,7 @@ export class AppContext {
         } finally {
             this._activeAssignPromise = null;
             UI.Get.setAutoAssignRunning(false);
+            UI.Get.syncLightingUI();
         }
     }
 
@@ -1261,6 +1263,7 @@ export class AppContext {
         } finally {
             this._isManualActionRunning = false;
             UI.Get.syncVoxelIOButtons();
+            UI.Get.syncLightingUI();
         }
     }
 
@@ -1290,7 +1293,78 @@ export class AppContext {
         ASSERT(false);
     }
 
+    public async restoreRendererState(): Promise<void> {
+        if (!this._isWorkerReady || this.isActionBusy()) {
+            return;
+        }
+        Renderer.Get.clearMesh();
+
+        if (this.hasImportedMesh()) {
+            const resultRender = await this._workerController.execute({
+                action: 'RenderMesh',
+                params: {},
+            });
+            if (!this._handleErrors(resultRender) && resultRender.action === 'RenderMesh') {
+                Renderer.Get.useMesh(resultRender.result);
+            }
+        }
+
+        if (this._hasVoxelMesh) {
+            const voxelComps = UI.Get.layout.voxelise.components;
+            let moreVoxelsToBuffer = false;
+            let first = true;
+            do {
+                const resultRender = await this._workerController.execute({
+                    action: 'RenderNextVoxelMeshChunk',
+                    params: {
+                        enableAmbientOcclusion: voxelComps.ambientOcclusion.getValue(),
+                        desiredHeight: Math.max(1, this._currentVoxelDesiredHeight),
+                        resetChunkIndex: first,
+                    },
+                });
+                first = false;
+                if (this._handleErrors(resultRender) || resultRender.action !== 'RenderNextVoxelMeshChunk') {
+                    break;
+                }
+                moreVoxelsToBuffer = resultRender.result.moreVoxelsToBuffer;
+                Renderer.Get.useVoxelMeshChunk(resultRender.result);
+            } while (moreVoxelsToBuffer);
+        }
+
+        if (this._hasBlockMesh) {
+            const assignComps = UI.Get.layout.assign.components;
+            const isMultiBlockWeighted =
+                assignComps.blockSelectionAlgorithm.getValue() === 'dichrome' ||
+                assignComps.blockSelectionAlgorithm.getValue() === 'polychrome';
+            const atlasName = isMultiBlockWeighted ? 'vanilla' : assignComps.textureAtlas.getValue();
+            let moreBlocksToBuffer = false;
+            let first = true;
+            do {
+                const resultRender = await this._workerController.execute({
+                    action: 'RenderNextBlockMeshChunk',
+                    params: {
+                        textureAtlas: atlasName,
+                        resetChunkIndex: first,
+                    },
+                });
+                first = false;
+                if (this._handleErrors(resultRender) || resultRender.action !== 'RenderNextBlockMeshChunk') {
+                    break;
+                }
+                moreBlocksToBuffer = resultRender.result.moreBlocksToBuffer;
+                Renderer.Get.useBlockMeshChunk(resultRender.result);
+            } while (moreBlocksToBuffer);
+        }
+
+        Renderer.Get.forceRedraw();
+    }
+
     public static draw() {
+        if (ExperimentalModeManager.Get.isActive()) {
+            ExperimentalModeManager.Get.drawFrame();
+            UI.Get.tick(this.Get._workerController.isBusy());
+            return;
+        }
         Renderer.Get.update();
         UI.Get.tick(this.Get._workerController.isBusy());
         Renderer.Get.draw();

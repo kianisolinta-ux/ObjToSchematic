@@ -1,10 +1,7 @@
-import { Bounds } from '../bounds';
-import { LinearAllocator } from '../linear_allocator';
 import { Mesh } from '../mesh';
 import { ProgressManager } from '../progress';
-import { Axes, Ray, rayIntersectTriangle } from '../ray';
+import { Axes, rayIntersectAxisCoords } from '../ray';
 import { UVTriangle } from '../triangle';
-import { ASSERT } from '../util/error_util';
 import { Vector3 } from '../vector';
 import { VoxelMesh } from '../voxel_mesh';
 import { VoxeliseParams } from '../worker_types';
@@ -15,14 +12,10 @@ import { IVoxeliser } from './base-voxeliser';
  * on each of the principle angles and testing for intersections
  */
 export class RayVoxeliser extends IVoxeliser {
-    private _mesh?: Mesh;
-    private _voxelMesh?: VoxelMesh;
-    private _voxeliseParams?: VoxeliseParams.Input;
-
     protected override _voxelise(mesh: Mesh, voxeliseParams: VoxeliseParams.Input): VoxelMesh {
-        this._mesh = mesh;
-        this._voxelMesh = new VoxelMesh(voxeliseParams);
-        this._voxeliseParams = voxeliseParams;
+        const voxelMesh = new VoxelMesh(voxeliseParams);
+        const multisample = voxeliseParams.useMultisampleColouring;
+        const isFirstRule = voxelMesh.getOverlapRule() === 'first';
 
         const meshDimensions = mesh.getBounds().getDimensions();
         let scale: number;
@@ -47,120 +40,81 @@ export class RayVoxeliser extends IVoxeliser {
         });
 
         const numTris = mesh.getTriangleCount();
-
         const taskHandle = ProgressManager.Get.start('Voxelising');
-        for (let triIndex = 0; triIndex < numTris; ++triIndex) {
-            ProgressManager.Get.progress(taskHandle, triIndex / numTris);
-            const uvTriangle = mesh.getUVTriangle(triIndex);
-            const material = mesh.getMaterialByTriangle(triIndex);
-            this._voxeliseTri(uvTriangle, material);
-        }
-        ProgressManager.Get.end(taskHandle);
 
+        for (let triIndex = 0; triIndex < numTris; ++triIndex) {
+            if ((triIndex & 63) === 0) {
+                ProgressManager.Get.progress(taskHandle, triIndex / Math.max(1, numTris));
+            }
+            const triangle = this._getCachedUVTriangle(mesh, triIndex);
+            const materialName = this._getCachedMaterial(mesh, triIndex);
+            this._voxeliseTri(mesh, voxelMesh, triangle, materialName, multisample, isFirstRule);
+        }
+
+        ProgressManager.Get.end(taskHandle);
         mesh.clearTransform();
 
-        return this._voxelMesh;
+        return voxelMesh;
     }
 
-    private _rayList = new LinearAllocator<Ray>(() => {
-        const ray: Ray = { origin: new Vector3(0, 0, 0), axis: Axes.x };
-        return ray;
-    });
-    private _voxeliseTri(triangle: UVTriangle, materialName: string) {
-        this._rayList.reset();
-        this._generateRays(triangle.v0, triangle.v1, triangle.v2);
+    private _voxeliseTri(
+        mesh: Mesh,
+        voxelMesh: VoxelMesh,
+        triangle: UVTriangle,
+        materialName: string,
+        multisample: boolean,
+        isFirstRule: boolean,
+    ) {
+        const v0 = triangle.v0;
+        const v1 = triangle.v1;
+        const v2 = triangle.v2;
+        const v0x = v0.x; const v0y = v0.y; const v0z = v0.z;
+        const v1x = v1.x; const v1y = v1.y; const v1z = v1.z;
+        const v2x = v2.x; const v2y = v2.y; const v2z = v2.z;
 
-        ASSERT(this._mesh !== undefined);
-        ASSERT(this._voxeliseParams !== undefined);
-        ASSERT(this._voxelMesh !== undefined);
+        const minX = Math.floor(Math.min(v0x, v1x, v2x));
+        const minY = Math.floor(Math.min(v0y, v1y, v2y));
+        const minZ = Math.floor(Math.min(v0z, v1z, v2z));
+        const maxX = Math.floor(Math.max(v0x, v1x, v2x));
+        const maxY = Math.floor(Math.max(v0y, v1y, v2y));
+        const maxZ = Math.floor(Math.max(v0z, v1z, v2z));
 
-        const voxelPosition = new Vector3(0, 0, 0);
-        const size = this._rayList.size();
-        for (let i = 0; i < size; ++i) {
-            const ray = this._rayList.get(i)!;
-
-            const intersection = rayIntersectTriangle(ray, triangle.v0, triangle.v1, triangle.v2);
-            if (intersection) {
-                switch (ray.axis) {
-                    case Axes.x:
-                        voxelPosition.x = Math.round(intersection.x);
-                        voxelPosition.y = intersection.y;
-                        voxelPosition.z = intersection.z;
-                        break;
-                    case Axes.y:
-                        voxelPosition.x = intersection.x;
-                        voxelPosition.y = Math.round(intersection.y);
-                        voxelPosition.z = intersection.z;
-                        break;
-                    case Axes.z:
-                        voxelPosition.x = intersection.x;
-                        voxelPosition.y = intersection.y;
-                        voxelPosition.z = Math.round(intersection.z);
-                        break;
+        const oxBase = minX - 1;
+        for (let y = minY; y <= maxY; ++y) {
+            for (let z = minZ; z <= maxZ; ++z) {
+                const hitX = rayIntersectAxisCoords(oxBase, y, z, Axes.x, v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z);
+                if (!Number.isNaN(hitX)) {
+                    const vx = Math.round(hitX);
+                    if (isFirstRule && voxelMesh.isVoxelAtCoords(vx, y, z)) continue;
+                    const col = this._getVoxelColourAtCoords(mesh, triangle, materialName, vx, y, z, multisample);
+                    voxelMesh.addVoxelAtCoords(vx, y, z, col);
                 }
-
-                const voxelColour = this._getVoxelColour(
-                    this._mesh,
-                    triangle,
-                    materialName,
-                    voxelPosition,
-                    this._voxeliseParams.useMultisampleColouring,
-                );
-
-                this._voxelMesh.addVoxel(voxelPosition, voxelColour);
-            }
-        };
-    }
-
-    private _tmpBounds: Bounds = new Bounds(new Vector3(0, 0, 0), new Vector3(0, 0, 0));
-    private _generateRays(v0: Vector3, v1: Vector3, v2: Vector3) {
-        this._tmpBounds.min.x = Math.floor(Math.min(v0.x, v1.x, v2.x));
-        this._tmpBounds.min.y = Math.floor(Math.min(v0.y, v1.y, v2.y));
-        this._tmpBounds.min.z = Math.floor(Math.min(v0.z, v1.z, v2.z));
-
-        this._tmpBounds.max.x = Math.floor(Math.max(v0.x, v1.x, v2.x));
-        this._tmpBounds.max.y = Math.floor(Math.max(v0.y, v1.y, v2.y));
-        this._tmpBounds.max.z = Math.floor(Math.max(v0.z, v1.z, v2.z));
-
-        //const rayList: Array<Ray> = [];
-        this._traverseX(this._tmpBounds);
-        this._traverseY(this._tmpBounds);
-        this._traverseZ(this._tmpBounds);
-        //return rayList;
-    }
-
-    private _traverseX(bounds: Bounds) {
-        for (let y = bounds.min.y; y <= bounds.max.y; ++y) {
-            for (let z = bounds.min.z; z <= bounds.max.z; ++z) {
-                const ray = this._rayList.place();
-                ray.origin.x = bounds.min.x - 1;
-                ray.origin.y = y;
-                ray.origin.z = z;
-                ray.axis = Axes.x;
             }
         }
-    }
 
-    private _traverseY(bounds: Bounds) {
-        for (let x = bounds.min.x; x <= bounds.max.x; ++x) {
-            for (let z = bounds.min.z; z <= bounds.max.z; ++z) {
-                const ray = this._rayList.place();
-                ray.origin.x = x;
-                ray.origin.y = bounds.min.y - 1;
-                ray.origin.z = z;
-                ray.axis = Axes.y;
+        const oyBase = minY - 1;
+        for (let x = minX; x <= maxX; ++x) {
+            for (let z = minZ; z <= maxZ; ++z) {
+                const hitY = rayIntersectAxisCoords(x, oyBase, z, Axes.y, v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z);
+                if (!Number.isNaN(hitY)) {
+                    const vy = Math.round(hitY);
+                    if (isFirstRule && voxelMesh.isVoxelAtCoords(x, vy, z)) continue;
+                    const col = this._getVoxelColourAtCoords(mesh, triangle, materialName, x, vy, z, multisample);
+                    voxelMesh.addVoxelAtCoords(x, vy, z, col);
+                }
             }
         }
-    }
 
-    private _traverseZ(bounds: Bounds) {
-        for (let x = bounds.min.x; x <= bounds.max.x; ++x) {
-            for (let y = bounds.min.y; y <= bounds.max.y; ++y) {
-                const ray = this._rayList.place();
-                ray.origin.x = x;
-                ray.origin.y = y;
-                ray.origin.z = bounds.min.z - 1;
-                ray.axis = Axes.z;
+        const ozBase = minZ - 1;
+        for (let x = minX; x <= maxX; ++x) {
+            for (let y = minY; y <= maxY; ++y) {
+                const hitZ = rayIntersectAxisCoords(x, y, ozBase, Axes.z, v0x, v0y, v0z, v1x, v1y, v1z, v2x, v2y, v2z);
+                if (!Number.isNaN(hitZ)) {
+                    const vz = Math.round(hitZ);
+                    if (isFirstRule && voxelMesh.isVoxelAtCoords(x, y, vz)) continue;
+                    const col = this._getVoxelColourAtCoords(mesh, triangle, materialName, x, y, vz, multisample);
+                    voxelMesh.addVoxelAtCoords(x, y, vz, col);
+                }
             }
         }
     }

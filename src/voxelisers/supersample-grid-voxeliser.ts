@@ -1,4 +1,3 @@
-import { RGBA } from '../colour';
 import { Mesh } from '../mesh';
 import { ProgressManager } from '../progress';
 import { Vector3 } from '../vector';
@@ -6,10 +5,12 @@ import { VoxelMesh } from '../voxel_mesh';
 import { VoxeliseParams } from '../worker_types';
 import { IVoxeliser } from './base-voxeliser';
 import {
-    closestPointOnTriangle,
+    closestPointOnTriangleCoords,
     countMaskBits8,
-    evaluateSubVoxelCoverage,
-    triangleIntersectsAabb,
+    evaluateSubVoxelCoveragePrecomputed,
+    prepareTriSat,
+    SimpleVec3,
+    triSatIntersectsBoxPrecomputed,
 } from './voxel_algos_math';
 
 interface SupersampleCellEntry {
@@ -17,8 +18,8 @@ interface SupersampleCellEntry {
     gy: number;
     gz: number;
     mask: number;
-    samples: Array<{
-        colour: RGBA;
+    hits: Array<{
+        triIndex: number;
         weight: number;
     }>;
 }
@@ -31,6 +32,8 @@ interface SupersampleCellEntry {
 export class SupersampleGridVoxeliser extends IVoxeliser {
     protected override _voxelise(mesh: Mesh, voxeliseParams: VoxeliseParams.Input): VoxelMesh {
         const voxelMesh = new VoxelMesh(voxeliseParams);
+        const multisample = voxeliseParams.useMultisampleColouring;
+        const isFirstRule = voxelMesh.getOverlapRule() === 'first';
 
         const meshDimensions = mesh.getBounds().getDimensions();
         let scale: number;
@@ -57,37 +60,18 @@ export class SupersampleGridVoxeliser extends IVoxeliser {
         const coverageThreshold = Math.max(0.1, Math.min(0.95, voxeliseParams.coverageThreshold ?? 0.25));
         const minSubVoxels = Math.max(1, Math.min(8, Math.round(coverageThreshold * 8)));
 
-        const cells = new Map<number, Map<number, Map<number, SupersampleCellEntry>>>();
-        const getOrCreateCell = (gx: number, gy: number, gz: number): SupersampleCellEntry => {
-            let yMap = cells.get(gx);
-            if (!yMap) {
-                yMap = new Map();
-                cells.set(gx, yMap);
-            }
-            let zMap = yMap.get(gy);
-            if (!zMap) {
-                zMap = new Map();
-                yMap.set(gy, zMap);
-            }
-            let entry = zMap.get(gz);
-            if (!entry) {
-                entry = { gx, gy, gz, mask: 0, samples: [] };
-                zMap.set(gz, entry);
-            }
-            return entry;
-        };
-
+        const cells = new Map<number, SupersampleCellEntry>();
         const numTris = mesh.getTriangleCount();
         const taskHandle = ProgressManager.Get.start('Voxelising');
 
         for (let triIndex = 0; triIndex < numTris; ++triIndex) {
             if ((triIndex & 63) === 0) {
-                ProgressManager.Get.progress(taskHandle, 0.75 * (triIndex / Math.max(1, numTris)));
+                ProgressManager.Get.progress(taskHandle, 0.65 * (triIndex / Math.max(1, numTris)));
             }
 
-            const uvTri = mesh.getUVTriangle(triIndex);
-            const materialName = mesh.getMaterialByTriangle(triIndex);
+            const uvTri = this._getCachedUVTriangle(mesh, triIndex);
             const { v0, v1, v2 } = uvTri;
+            const sat = prepareTriSat(v0, v1, v2);
 
             const minX = Math.ceil(Math.min(v0.x, v1.x, v2.x) - 0.5);
             const maxX = Math.floor(Math.max(v0.x, v1.x, v2.x) + 0.5);
@@ -99,68 +83,74 @@ export class SupersampleGridVoxeliser extends IVoxeliser {
             for (let gx = minX; gx <= maxX; ++gx) {
                 for (let gy = minY; gy <= maxY; ++gy) {
                     for (let gz = minZ; gz <= maxZ; ++gz) {
-                        const boxCenter = { x: gx, y: gy, z: gz };
-                        if (!triangleIntersectsAabb(v0, v1, v2, boxCenter, 0.5)) {
+                        if (!triSatIntersectsBoxPrecomputed(sat, gx, gy, gz, 0.5)) {
                             continue;
                         }
-                        const triMask = evaluateSubVoxelCoverage(v0, v1, v2, boxCenter);
+                        const triMask = evaluateSubVoxelCoveragePrecomputed(sat, gx, gy, gz);
                         if (triMask === 0) {
                             continue;
                         }
 
-                        const cp = closestPointOnTriangle(boxCenter, v0, v1, v2);
-                        const colour = this._getVoxelColour(
-                            mesh,
-                            uvTri,
-                            materialName,
-                            new Vector3(cp.x, cp.y, cp.z),
-                            voxeliseParams.useMultisampleColouring,
-                        );
-                        const entry = getOrCreateCell(gx, gy, gz);
+                        const hash = VoxelMesh.hashCoords(gx, gy, gz);
+                        let entry = cells.get(hash);
+                        if (!entry) {
+                            entry = { gx, gy, gz, mask: 0, hits: [] };
+                            cells.set(hash, entry);
+                        }
                         entry.mask |= triMask;
-                        entry.samples.push({
-                            colour,
-                            weight: countMaskBits8(triMask),
-                        });
+                        if (!isFirstRule || entry.hits.length < 4) {
+                            entry.hits.push({ triIndex, weight: countMaskBits8(triMask) });
+                        }
                     }
                 }
             }
         }
 
         let processed = 0;
-        let totalCells = 0;
-        cells.forEach((yMap) => yMap.forEach((zMap) => {
-            totalCells += zMap.size;
-        }));
+        const totalCells = Math.max(1, cells.size);
+        const cp: SimpleVec3 = { x: 0, y: 0, z: 0 };
 
-        cells.forEach((yMap) => {
-            yMap.forEach((zMap) => {
-                zMap.forEach((entry) => {
-                    if ((processed & 255) === 0 && totalCells > 0) {
-                        ProgressManager.Get.progress(taskHandle, 0.75 + 0.25 * (processed / totalCells));
-                    }
-                    ++processed;
+        cells.forEach((entry) => {
+            if ((processed & 255) === 0) {
+                ProgressManager.Get.progress(taskHandle, 0.65 + 0.35 * (processed / totalCells));
+            }
+            ++processed;
 
-                    if (countMaskBits8(entry.mask) < minSubVoxels) {
-                        return;
-                    }
+            if (countMaskBits8(entry.mask) < minSubVoxels) {
+                return;
+            }
 
-                    const pos = new Vector3(entry.gx, entry.gy, entry.gz);
-                    for (let i = 0; i < entry.samples.length; ++i) {
-                        const s = entry.samples[i];
-                        // Repeat weight proportionally when using average/dominant rules, capped cleanly
-                        const reps = voxeliseParams.voxelOverlapRule === 'first' ? 1 : Math.min(4, Math.max(1, Math.round(s.weight / 2)));
-                        for (let r = 0; r < reps; ++r) {
-                            voxelMesh.addVoxel(pos, {
-                                r: s.colour.r,
-                                g: s.colour.g,
-                                b: s.colour.b,
-                                a: s.colour.a,
-                            });
-                        }
+            for (let i = 0; i < entry.hits.length; ++i) {
+                const h = entry.hits[i];
+                const uvTri = this._getCachedUVTriangle(mesh, h.triIndex);
+                const materialName = this._getCachedMaterial(mesh, h.triIndex);
+                const { v0, v1, v2 } = uvTri;
+                closestPointOnTriangleCoords(entry.gx, entry.gy, entry.gz, v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z, cp);
+                const colour = this._getVoxelColourAtCoords(
+                    mesh,
+                    uvTri,
+                    materialName,
+                    cp.x, cp.y, cp.z,
+                    multisample,
+                );
+
+                if (isFirstRule) {
+                    voxelMesh.addVoxelAtCoords(entry.gx, entry.gy, entry.gz, colour);
+                    if (colour.a > 0) {
+                        break;
                     }
-                });
-            });
+                } else {
+                    const reps = Math.min(4, Math.max(1, Math.round(h.weight / 2)));
+                    for (let r = 0; r < reps; ++r) {
+                        voxelMesh.addVoxelAtCoords(entry.gx, entry.gy, entry.gz, {
+                            r: colour.r,
+                            g: colour.g,
+                            b: colour.b,
+                            a: colour.a,
+                        });
+                    }
+                }
+            }
         });
 
         ProgressManager.Get.end(taskHandle);

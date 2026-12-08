@@ -17,6 +17,7 @@ uniform int u_monoProjection;
 uniform bool u_monoUse3DNoise;
 uniform highp float u_monoPatternScale;
 uniform bool u_unlitFlatMode;
+uniform float u_delightBrightness;
 uniform int u_sceneLightCount;
 uniform highp vec4 u_sceneLightPos[8];
 uniform highp vec4 u_sceneLightDir[8];
@@ -38,20 +39,33 @@ highp float monoHash3(highp vec3 p) {
   return fract((q.x + q.y) * q.z);
 }
 
-vec3 delightColor(vec3 c) {
+vec3 delightColor(vec3 c, float brightnessOffset) {
   vec3 cr = clamp(c, 0.0, 1.0);
   float luma = dot(cr, vec3(0.2126, 0.7152, 0.0722));
   float maxCh = max(cr.r, max(cr.g, cr.b));
 
-  float shadowZone = smoothstep(0.45, 0.03, luma) * smoothstep(0.0, 0.04, maxCh);
-  float highZone = smoothstep(0.58, 0.98, luma);
+  float shadowZone = smoothstep(0.28, 0.02, luma) * smoothstep(0.0, 0.04, maxCh);
+  float highZone = smoothstep(0.56, 0.98, luma);
 
-  float flatLuma = mix(luma, max(luma, 0.34 + luma * 0.45), shadowZone * 0.72);
-  flatLuma = mix(flatLuma, 0.62 + (luma - 0.62) * 0.36, highZone * 0.85);
+  float flatLuma = mix(luma, max(luma, 0.26 + luma * 0.55), shadowZone * 0.65);
+  flatLuma = mix(flatLuma, 0.56 + (luma - 0.56) * 0.38, highZone * 0.82);
 
-  float chromaBoost = 1.0 + 0.45 * highZone + 0.40 * shadowZone;
+  float chromaBoost = 1.0 + 0.38 * highZone + 0.32 * shadowZone;
   vec3 delta = (cr - vec3(luma)) * chromaBoost;
-  return clamp(vec3(flatLuma) + delta, 0.0, 1.0);
+  vec3 res = clamp(vec3(flatLuma) + delta, 0.0, 1.0);
+
+  float k = clamp(brightnessOffset, -0.75, 0.75);
+  if (k < -0.0001) {
+    float t = -k;
+    res = clamp(pow(max(res, vec3(0.0)), vec3(1.0 + t * 0.6)) * (1.0 - t * 0.55), 0.0, 1.0);
+  } else if (k > 0.0001) {
+    float t = k;
+    float darkMask = smoothstep(0.0, 0.004, max(res.r, max(res.g, res.b)));
+    vec3 gammaUp = pow(max(res, vec3(0.0001)), vec3(1.0 / (1.0 + t * 1.1))) * darkMask;
+    vec3 gainUp = min(vec3(1.0), res * (1.0 + t * 0.55));
+    res = clamp(mix(gammaUp, gainUp, 0.45), 0.0, 1.0);
+  }
+  return res;
 }
 
 highp float unpackShadowDepth(vec4 rgba) {
@@ -244,7 +258,7 @@ void main() {
     norm = vec3(0.0, 1.0, 0.0);
   }
 
-  vec3 baseAlbedo = u_unlitFlatMode ? delightColor(fillColour.rgb) : fillColour.rgb;
+  vec3 baseAlbedo = u_unlitFlatMode ? delightColor(fillColour.rgb, u_delightBrightness) : fillColour.rgb;
   vec3 postFresnelColour;
   vec3 sceneLitFactor = vec3(1.0);
   if (u_sceneLightCount > 0) {

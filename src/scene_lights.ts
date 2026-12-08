@@ -11,6 +11,21 @@ import {
 import { Vector3 } from './vector';
 
 export const MAX_SCENE_LIGHTS = 8;
+export const DELIGHT_BRIGHTNESS_MIN = -0.75;
+export const DELIGHT_BRIGHTNESS_MAX = 0.75;
+
+export function clampDelightBrightness(val: number): number {
+    if (!Number.isFinite(val)) {
+        return 0;
+    }
+    return Math.max(DELIGHT_BRIGHTNESS_MIN, Math.min(DELIGHT_BRIGHTNESS_MAX, val));
+}
+
+export interface ISceneLightingBakeParams {
+    delightMode: boolean;
+    delightBrightness: number;
+    lights: ISceneLight[];
+}
 
 export type TSceneLightType = 'spot' | 'point' | 'directional';
 export type TLightTransformMode = 'move' | 'rotate';
@@ -564,31 +579,232 @@ export function packSceneLightUniforms(
 
 /**
  * Matches GLSL delightColor(): removes baked photogrammetry highlights (glare washouts)
- * and dark baked ambient/shadow crushes while preserving local albedo hue & near-black accents.
+ * and dark baked ambient/shadow crushes without lifting natural midtones, and supports
+ * continuous darkening/brightening adjustment via brightnessOffset in [-0.75, 0.75].
  */
-export function delightRgb(r: number, g: number, b: number): [number, number, number] {
+export function delightRgb(
+    r: number,
+    g: number,
+    b: number,
+    brightnessOffset = 0,
+): [number, number, number] {
     const cr = clamp01(r);
     const cg = clamp01(g);
     const cb = clamp01(b);
     const luma = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
     const maxCh = Math.max(cr, cg, cb);
 
-    const shadowZone = smoothstep(0.45, 0.03, luma) * smoothstep(0.0, 0.04, maxCh);
-    const highZone = smoothstep(0.58, 0.98, luma);
+    const shadowZone = smoothstep(0.28, 0.02, luma) * smoothstep(0.0, 0.04, maxCh);
+    const highZone = smoothstep(0.56, 0.98, luma);
 
-    let flatLuma = mix(luma, Math.max(luma, 0.34 + luma * 0.45), shadowZone * 0.72);
-    flatLuma = mix(flatLuma, 0.62 + (luma - 0.62) * 0.36, highZone * 0.85);
+    let flatLuma = mix(luma, Math.max(luma, 0.26 + luma * 0.55), shadowZone * 0.65);
+    flatLuma = mix(flatLuma, 0.56 + (luma - 0.56) * 0.38, highZone * 0.82);
 
-    const chromaBoost = 1.0 + 0.45 * highZone + 0.40 * shadowZone;
+    const chromaBoost = 1.0 + 0.38 * highZone + 0.32 * shadowZone;
     const dr = (cr - luma) * chromaBoost;
     const dg = (cg - luma) * chromaBoost;
     const db = (cb - luma) * chromaBoost;
 
-    return [
-        clamp01(flatLuma + dr),
-        clamp01(flatLuma + dg),
-        clamp01(flatLuma + db),
-    ];
+    let rr = clamp01(flatLuma + dr);
+    let rg = clamp01(flatLuma + dg);
+    let rb = clamp01(flatLuma + db);
+
+    const k = clampDelightBrightness(brightnessOffset);
+    if (k < -1e-4) {
+        const t = -k;
+        const exp = 1.0 + t * 0.6;
+        const mul = 1.0 - t * 0.55;
+        rr = clamp01(Math.pow(Math.max(rr, 0), exp) * mul);
+        rg = clamp01(Math.pow(Math.max(rg, 0), exp) * mul);
+        rb = clamp01(Math.pow(Math.max(rb, 0), exp) * mul);
+    } else if (k > 1e-4) {
+        const t = k;
+        const darkMask = smoothstep(0.0, 0.004, Math.max(rr, rg, rb));
+        const invExp = 1.0 / (1.0 + t * 1.1);
+        const gain = 1.0 + t * 0.55;
+        const brightenChannel = (ch: number) => {
+            const gammaUp = Math.pow(Math.max(ch, 0.0001), invExp) * darkMask;
+            const gainUp = Math.min(1.0, ch * gain);
+            return clamp01(mix(gammaUp, gainUp, 0.45));
+        };
+        rr = brightenChannel(rr);
+        rg = brightenChannel(rg);
+        rb = brightenChannel(rb);
+    }
+
+    return [rr, rg, rb];
+}
+
+export function evaluateCpuSceneLightingForMeshSample(params: {
+    worldPos: IVec3Like;
+    worldNormal: IVec3Like;
+    triIndex?: number;
+    rawColour: { r: number; g: number; b: number; a: number };
+    delightMode: boolean;
+    delightBrightness?: number;
+    lights: readonly ISceneLight[];
+    isShadowRayBlocked?: (
+        originWorld: IVec3Like,
+        dirUnit: IVec3Like,
+        maxDistWorld: number,
+        originTriIndex?: number,
+    ) => boolean;
+}): { r: number; g: number; b: number; a: number } {
+    const {
+        worldPos,
+        worldNormal,
+        triIndex,
+        rawColour,
+        delightMode,
+        delightBrightness = 0,
+        lights,
+        isShadowRayBlocked,
+    } = params;
+
+    const [br, bg, bb] = delightMode ?
+        delightRgb(rawColour.r, rawColour.g, rawColour.b, delightBrightness) :
+        [clamp01(rawColour.r), clamp01(rawColour.g), clamp01(rawColour.b)];
+
+    const activeLights = lights.filter((l) => l.enabled && l.intensity > 0.001);
+    if (activeLights.length === 0) {
+        return { r: br, g: bg, b: bb, a: rawColour.a };
+    }
+
+    const nLen = Math.hypot(worldNormal.x, worldNormal.y, worldNormal.z);
+    const nx = nLen > 1e-4 ? worldNormal.x / nLen : 0;
+    const ny = nLen > 1e-4 ? worldNormal.y / nLen : 1;
+    const nz = nLen > 1e-4 ? worldNormal.z / nLen : 0;
+
+    let accR = 0.26;
+    let accG = 0.27;
+    let accB = 0.30;
+
+    const maxSceneLights = Math.min(MAX_SCENE_LIGHTS, activeLights.length);
+    for (let i = 0; i < maxSceneLights; ++i) {
+        const light = activeLights[i];
+        const lDir = getLightDirectionFromRotation(light.rotationDeg);
+        const [lr, lg, lb] = hexToRgbUnit(light.colorHex);
+        const intensity = clampLightNumber(light.intensity, 0, 5, 1.0);
+
+        let toLx: number;
+        let toLy: number;
+        let toLz: number;
+        let atten = 1.0;
+        let shadowMaxDist = Infinity;
+
+        if (light.type === 'directional') {
+            toLx = -lDir.x;
+            toLy = -lDir.y;
+            toLz = -lDir.z;
+        } else {
+            const dx = light.position.x - worldPos.x;
+            const dy = light.position.y - worldPos.y;
+            const dz = light.position.z - worldPos.z;
+            const dist = Math.hypot(dx, dy, dz);
+            if (dist > 1e-4) {
+                toLx = dx / dist;
+                toLy = dy / dist;
+                toLz = dz / dist;
+            } else {
+                toLx = 0; toLy = 1; toLz = 0;
+            }
+            shadowMaxDist = Math.max(0.005, dist - 0.002);
+            const range = Math.max(light.range, 0.1);
+            const ratio = clamp01(1.0 - dist / range);
+            atten = (ratio * (0.35 + 0.65 * ratio)) / (1.0 + 0.08 * dist * dist);
+
+            if (light.type === 'spot') {
+                const spotCos = -(toLx * lDir.x + toLy * lDir.y + toLz * lDir.z);
+                const outerCos = Math.cos(clampLightNumber(light.spotAngleDeg, 8, 85, 45) * DEG_TO_RAD);
+                const innerCos = mix(outerCos, 1.0, 0.45);
+                atten *= smoothstep(outerCos, innerCos, spotCos);
+            }
+        }
+
+        if (atten <= 1e-4) {
+            continue;
+        }
+
+        const dotNL = nx * toLx + ny * toLy + nz * toLz;
+        const ndotl = Math.max(dotNL, 0);
+        const wrap = Math.max(dotNL * 0.72 + 0.28, 0) * 0.14;
+
+        let shadowVis = 1.0;
+        const shadowStrength = light.castShadows !== false ? clampLightNumber(light.shadowStrength ?? 0.92, 0, 1, 0.92) : 0;
+        if (shadowStrength > 0.001 && isShadowRayBlocked) {
+            const baseBias = Math.max(0.0015, clampLightNumber(light.shadowBias ?? 0.004, 0.0005, 0.025, 0.004));
+            const offsetAmt = baseBias * (1.0 + 1.5 * (1.0 - ndotl));
+            const sx = worldPos.x + nx * offsetAmt;
+            const sy = worldPos.y + ny * offsetAmt;
+            const sz = worldPos.z + nz * offsetAmt;
+            const rayDir = { x: toLx, y: toLy, z: toLz };
+            const softness = clampLightNumber(light.shadowSoftness ?? 0.35, 0, 1, 0.35);
+            if (softness > 0.15) {
+                const refX = Math.abs(toLy) < 0.9 ? 0 : 1;
+                const refY = Math.abs(toLy) < 0.9 ? 1 : 0;
+                const refZ = 0;
+                let tx = toLy * refZ - toLz * refY;
+                let ty = toLz * refX - toLx * refZ;
+                let tz = toLx * refY - toLy * refX;
+                const tLen = Math.hypot(tx, ty, tz) || 1;
+                tx /= tLen; ty /= tLen; tz /= tLen;
+                const bx = toLy * tz - toLz * ty;
+                const by = toLz * tx - toLx * tz;
+                const bz = toLx * ty - toLy * tx;
+                const jitter = softness * 0.014;
+
+                let hits = 0;
+                const offsets: ReadonlyArray<[number, number]> = [
+                    [0, 0],
+                    [1, 0],
+                    [-1, 0],
+                    [0, 1],
+                    [0, -1],
+                ];
+                for (let s = 0; s < offsets.length; ++s) {
+                    const [ou, ov] = offsets[s];
+                    const blocked = isShadowRayBlocked(
+                        {
+                            x: sx + (tx * ou + bx * ov) * jitter,
+                            y: sy + (ty * ou + by * ov) * jitter,
+                            z: sz + (tz * ou + bz * ov) * jitter,
+                        },
+                        rayDir,
+                        shadowMaxDist,
+                        triIndex,
+                    );
+                    if (blocked) ++hits;
+                }
+                shadowVis = 1.0 - shadowStrength * (hits / offsets.length);
+            } else {
+                const blocked = isShadowRayBlocked(
+                    { x: sx, y: sy, z: sz },
+                    rayDir,
+                    shadowMaxDist,
+                    triIndex,
+                );
+                if (blocked) {
+                    shadowVis = 1.0 - shadowStrength;
+                }
+            }
+        }
+
+        const contrib = intensity * (ndotl + wrap) * atten * shadowVis;
+        accR += lr * contrib;
+        accG += lg * contrib;
+        accB += lb * contrib;
+    }
+
+    const lfR = accR / (1.0 + 0.22 * accR);
+    const lfG = accG / (1.0 + 0.22 * accG);
+    const lfB = accB / (1.0 + 0.22 * accB);
+
+    return {
+        r: clamp01(br * lfR),
+        g: clamp01(bg * lfG),
+        b: clamp01(bb * lfB),
+        a: rawColour.a,
+    };
 }
 
 /**
@@ -643,6 +859,7 @@ export function evaluateCpuSceneLightingForVoxel(params: {
     rawColour: { r: number; g: number; b: number; a: number };
     outwardNormal: readonly [number, number, number];
     delightMode: boolean;
+    delightBrightness?: number;
     lights: readonly ISceneLight[];
     gridOffset: IVec3Like;
     voxelSize: number;
@@ -659,6 +876,7 @@ export function evaluateCpuSceneLightingForVoxel(params: {
         rawColour,
         outwardNormal,
         delightMode,
+        delightBrightness = 0,
         lights,
         gridOffset,
         voxelSize,
@@ -667,7 +885,7 @@ export function evaluateCpuSceneLightingForVoxel(params: {
     } = params;
 
     const [br, bg, bb] = delightMode ?
-        delightRgb(rawColour.r, rawColour.g, rawColour.b) :
+        delightRgb(rawColour.r, rawColour.g, rawColour.b, delightBrightness) :
         [clamp01(rawColour.r), clamp01(rawColour.g), clamp01(rawColour.b)];
 
     const activeLights = lights.filter((l) => l.enabled && l.intensity > 0.001);
@@ -1147,3 +1365,284 @@ export function computeMonotoneLightButtonState(unlitFlatMode: boolean): {
         ariaPressed: unlitFlatMode ? 'true' : 'false',
     };
 }
+
+/**
+ * Fast, zero-allocation AABB BVH for any-hit shadow occlusion ray queries on world-space mesh triangles.
+ * Replaces full-hit collecting BVH traversals during CPU voxel lighting baking.
+ */
+export class WorldShadowBvh {
+    private readonly _triCount: number;
+    private readonly _triData: Float32Array; // [v0x,v0y,v0z, e1x,e1y,e1z, e2x,e2y,e2z] per tri
+    private readonly _triIndices: Int32Array;
+    private readonly _nodeBounds: Float32Array; // [minX,minY,minZ, maxX,maxY,maxZ] per node
+    private readonly _nodeLeft: Int32Array; // >= 0: left child index; < 0: ~leafStart
+    private readonly _nodeRight: Int32Array; // >= 0: right child index; < 0: ~leafEnd
+    private readonly _stack = new Int32Array(64);
+    private _nodeCount = 0;
+
+    public constructor(
+        triCount: number,
+        getTriWorld: (triIndex: number) => { v0: IVec3Like; v1: IVec3Like; v2: IVec3Like },
+    ) {
+        this._triCount = triCount;
+        this._triData = new Float32Array(triCount * 9);
+        this._triIndices = new Int32Array(triCount);
+
+        if (triCount <= 0) {
+            this._nodeBounds = new Float32Array(0);
+            this._nodeLeft = new Int32Array(0);
+            this._nodeRight = new Int32Array(0);
+            return;
+        }
+
+        const triAabb = new Float32Array(triCount * 6);
+        const triCentroids = new Float32Array(triCount * 3);
+
+        for (let i = 0; i < triCount; ++i) {
+            const { v0, v1, v2 } = getTriWorld(i);
+            const dBase = i * 9;
+            this._triData[dBase + 0] = v0.x;
+            this._triData[dBase + 1] = v0.y;
+            this._triData[dBase + 2] = v0.z;
+            this._triData[dBase + 3] = v1.x - v0.x;
+            this._triData[dBase + 4] = v1.y - v0.y;
+            this._triData[dBase + 5] = v1.z - v0.z;
+            this._triData[dBase + 6] = v2.x - v0.x;
+            this._triData[dBase + 7] = v2.y - v0.y;
+            this._triData[dBase + 8] = v2.z - v0.z;
+
+            const aBase = i * 6;
+            triAabb[aBase + 0] = Math.min(v0.x, v1.x, v2.x);
+            triAabb[aBase + 1] = Math.min(v0.y, v1.y, v2.y);
+            triAabb[aBase + 2] = Math.min(v0.z, v1.z, v2.z);
+            triAabb[aBase + 3] = Math.max(v0.x, v1.x, v2.x);
+            triAabb[aBase + 4] = Math.max(v0.y, v1.y, v2.y);
+            triAabb[aBase + 5] = Math.max(v0.z, v1.z, v2.z);
+
+            const cBase = i * 3;
+            triCentroids[cBase + 0] = (v0.x + v1.x + v2.x) * (1 / 3);
+            triCentroids[cBase + 1] = (v0.y + v1.y + v2.y) * (1 / 3);
+            triCentroids[cBase + 2] = (v0.z + v1.z + v2.z) * (1 / 3);
+
+            this._triIndices[i] = i;
+        }
+
+        const maxNodes = Math.max(1, triCount * 2);
+        this._nodeBounds = new Float32Array(maxNodes * 6);
+        this._nodeLeft = new Int32Array(maxNodes);
+        this._nodeRight = new Int32Array(maxNodes);
+
+        this._buildNode(0, triCount, 0, triAabb, triCentroids);
+    }
+
+    private _buildNode(
+        start: number,
+        end: number,
+        depth: number,
+        triAabb: Float32Array,
+        triCentroids: Float32Array,
+    ): number {
+        const nodeIdx = this._nodeCount++;
+        let minX = Infinity;
+        let minY = Infinity;
+        let minZ = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        let maxZ = -Infinity;
+
+        let cMinX = Infinity;
+        let cMinY = Infinity;
+        let cMinZ = Infinity;
+        let cMaxX = -Infinity;
+        let cMaxY = -Infinity;
+        let cMaxZ = -Infinity;
+
+        for (let i = start; i < end; ++i) {
+            const t = this._triIndices[i];
+            const aBase = t * 6;
+            if (triAabb[aBase + 0] < minX) minX = triAabb[aBase + 0];
+            if (triAabb[aBase + 1] < minY) minY = triAabb[aBase + 1];
+            if (triAabb[aBase + 2] < minZ) minZ = triAabb[aBase + 2];
+            if (triAabb[aBase + 3] > maxX) maxX = triAabb[aBase + 3];
+            if (triAabb[aBase + 4] > maxY) maxY = triAabb[aBase + 4];
+            if (triAabb[aBase + 5] > maxZ) maxZ = triAabb[aBase + 5];
+
+            const cBase = t * 3;
+            const cx = triCentroids[cBase + 0];
+            const cy = triCentroids[cBase + 1];
+            const cz = triCentroids[cBase + 2];
+            if (cx < cMinX) cMinX = cx;
+            if (cy < cMinY) cMinY = cy;
+            if (cz < cMinZ) cMinZ = cz;
+            if (cx > cMaxX) cMaxX = cx;
+            if (cy > cMaxY) cMaxY = cy;
+            if (cz > cMaxZ) cMaxZ = cz;
+        }
+
+        const nBase = nodeIdx * 6;
+        const eps = 1e-5;
+        this._nodeBounds[nBase + 0] = minX - eps;
+        this._nodeBounds[nBase + 1] = minY - eps;
+        this._nodeBounds[nBase + 2] = minZ - eps;
+        this._nodeBounds[nBase + 3] = maxX + eps;
+        this._nodeBounds[nBase + 4] = maxY + eps;
+        this._nodeBounds[nBase + 5] = maxZ + eps;
+
+        const count = end - start;
+        if (count <= 8 || depth >= 30) {
+            this._nodeLeft[nodeIdx] = ~start;
+            this._nodeRight[nodeIdx] = ~end;
+            return nodeIdx;
+        }
+
+        const ex = cMaxX - cMinX;
+        const ey = cMaxY - cMinY;
+        const ez = cMaxZ - cMinZ;
+        let axis = 0;
+        if (ey > ex && ey >= ez) axis = 1;
+        else if (ez > ex && ez > ey) axis = 2;
+
+        const cMin = axis === 0 ? cMinX : (axis === 1 ? cMinY : cMinZ);
+        const cMax = axis === 0 ? cMaxX : (axis === 1 ? cMaxY : cMaxZ);
+        let midIdx = start;
+
+        if (cMax - cMin > 1e-6) {
+            const splitPos = 0.5 * (cMin + cMax);
+            let i = start;
+            let j = end - 1;
+            while (i <= j) {
+                const c = triCentroids[this._triIndices[i] * 3 + axis];
+                if (c < splitPos) {
+                    ++i;
+                } else {
+                    const tmp = this._triIndices[i];
+                    this._triIndices[i] = this._triIndices[j];
+                    this._triIndices[j] = tmp;
+                    --j;
+                }
+            }
+            midIdx = i;
+        }
+
+        if (midIdx <= start || midIdx >= end) {
+            midIdx = (start + end) >> 1;
+        }
+
+        const leftChild = this._buildNode(start, midIdx, depth + 1, triAabb, triCentroids);
+        const rightChild = this._buildNode(midIdx, end, depth + 1, triAabb, triCentroids);
+        this._nodeLeft[nodeIdx] = leftChild;
+        this._nodeRight[nodeIdx] = rightChild;
+        return nodeIdx;
+    }
+
+    public isRayBlocked(
+        originWorld: IVec3Like,
+        dirUnit: IVec3Like,
+        maxDistWorld: number,
+        originTriIndex?: number,
+    ): boolean {
+        if (this._triCount === 0) {
+            return false;
+        }
+
+        const ox = originWorld.x;
+        const oy = originWorld.y;
+        const oz = originWorld.z;
+        const dx = dirUnit.x;
+        const dy = dirUnit.y;
+        const dz = dirUnit.z;
+        const invDx = dx === 0 ? 1e30 : 1.0 / dx;
+        const invDy = dy === 0 ? 1e30 : 1.0 / dy;
+        const invDz = dz === 0 ? 1e30 : 1.0 / dz;
+        const tMaxLimit = Math.min(maxDistWorld, 1e12);
+        const skipTri = originTriIndex !== undefined ? originTriIndex : -1;
+
+        const stack = this._stack;
+        const nodeBounds = this._nodeBounds;
+        const nodeLeft = this._nodeLeft;
+        const nodeRight = this._nodeRight;
+        const triIndices = this._triIndices;
+        const triData = this._triData;
+
+        let sp = 0;
+        stack[sp++] = 0;
+
+        while (sp > 0) {
+            const nodeIdx = stack[--sp];
+            const nBase = nodeIdx * 6;
+
+            const t1x = (nodeBounds[nBase + 0] - ox) * invDx;
+            const t2x = (nodeBounds[nBase + 3] - ox) * invDx;
+            let tMin = t1x < t2x ? t1x : t2x;
+            let tMax = t1x > t2x ? t1x : t2x;
+            if (tMin < 0) tMin = 0;
+            if (tMax > tMaxLimit) tMax = tMaxLimit;
+
+            const t1y = (nodeBounds[nBase + 1] - oy) * invDy;
+            const t2y = (nodeBounds[nBase + 4] - oy) * invDy;
+            const tyMin = t1y < t2y ? t1y : t2y;
+            const tyMax = t1y > t2y ? t1y : t2y;
+            if (tyMin > tMin) tMin = tyMin;
+            if (tyMax < tMax) tMax = tyMax;
+            if (tMax < tMin) continue;
+
+            const t1z = (nodeBounds[nBase + 2] - oz) * invDz;
+            const t2z = (nodeBounds[nBase + 5] - oz) * invDz;
+            const tzMin = t1z < t2z ? t1z : t2z;
+            const tzMax = t1z > t2z ? t1z : t2z;
+            if (tzMin > tMin) tMin = tzMin;
+            if (tzMax < tMax) tMax = tzMax;
+            if (tMax < tMin) continue;
+
+            const left = nodeLeft[nodeIdx];
+            if (left < 0) {
+                const start = ~left;
+                const end = ~nodeRight[nodeIdx];
+                for (let i = start; i < end; ++i) {
+                    const tri = triIndices[i];
+                    if (tri === skipTri) continue;
+                    const dBase = tri * 9;
+                    const v0x = triData[dBase + 0];
+                    const v0y = triData[dBase + 1];
+                    const v0z = triData[dBase + 2];
+                    const e1x = triData[dBase + 3];
+                    const e1y = triData[dBase + 4];
+                    const e1z = triData[dBase + 5];
+                    const e2x = triData[dBase + 6];
+                    const e2y = triData[dBase + 7];
+                    const e2z = triData[dBase + 8];
+
+                    const px = dy * e2z - dz * e2y;
+                    const py = dz * e2x - dx * e2z;
+                    const pz = dx * e2y - dy * e2x;
+                    const det = e1x * px + e1y * py + e1z * pz;
+                    if (det > -1e-12 && det < 1e-12) continue;
+
+                    const invDet = 1.0 / det;
+                    const tx = ox - v0x;
+                    const ty = oy - v0y;
+                    const tz = oz - v0z;
+                    const u = (tx * px + ty * py + tz * pz) * invDet;
+                    if (u < -1e-6 || u > 1.0 + 1e-6) continue;
+
+                    const qx = ty * e1z - tz * e1y;
+                    const qy = tz * e1x - tx * e1z;
+                    const qz = tx * e1y - ty * e1x;
+                    const v = (dx * qx + dy * qy + dz * qz) * invDet;
+                    if (v < -1e-6 || u + v > 1.0 + 1e-6) continue;
+
+                    const t = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+                    if (t > 1e-4 && t < tMaxLimit) {
+                        return true;
+                    }
+                }
+            } else {
+                stack[sp++] = left;
+                stack[sp++] = nodeRight[nodeIdx];
+            }
+        }
+
+        return false;
+    }
+}
+

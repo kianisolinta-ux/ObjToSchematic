@@ -1,16 +1,19 @@
 import * as twgl from 'twgl.js';
 
 import VANILLA_TEXTURE from '../res/atlases/vanilla.png';
+import { Atlas } from './atlas';
 import { EFaceVisibility } from './block_assigner';
+import { BlockMesh } from './block_mesh';
 import { Bounds } from './bounds';
 import { BufferGenerator } from './buffer';
 import { ArcballCamera } from './camera';
 import { RGBA, RGBAUtil } from './colour';
 import { AppConfig } from './config';
 import { AppRuntimeConstants } from './constants';
+import { ICameraUniformProvider } from './experimental_viewport';
 import { DebugGeometryTemplates } from './geometry';
 import { InteractionManager } from './interaction';
-import { MaterialType, SolidMaterial, TexturedMaterial } from './mesh';
+import { MaterialType, Mesh, SolidMaterial, TexturedMaterial } from './mesh';
 import {
     buildMonochromeSnapshotSignature,
     clampMonoBrightness,
@@ -48,12 +51,10 @@ import {
     applyLightAxisMove,
     applyLightAxisRotate,
     applyLightScreenMove,
+    clampDelightBrightness,
     computeLightBasis,
     computeLightRenderMetrics,
-    computeVoxelOutwardNormalFromFaceMask,
     createDefaultSceneLight,
-    delightRgb,
-    evaluateCpuSceneLightingForVoxel,
     hexToRgbUnit,
     hitTestSceneLights,
     ISceneLight,
@@ -82,12 +83,12 @@ import {
     applyVoxelOps,
     buildSpatialChunkMeshData,
     encodeVoxelKey,
-    raycastVoxelGrid,
     VoxelEditGrid,
     VoxelEditHistory,
     VoxelEditInput,
     VoxelMaskSet,
 } from './voxel_edit_engine';
+import { VoxelMesh } from './voxel_mesh';
 import {
     disableAllVertexAttribArrays,
     normalizeMaxVertexAttribs,
@@ -147,6 +148,38 @@ type InternalTextureMaterial = {
     tintColour: number[],
     alphaCutoff: number,
 };
+
+export type IExperimentalGpuScene =
+    | {
+        kind: 'mesh';
+        monoCenter: [number, number, number];
+        monoScale: number;
+        parts: Array<{
+            material: InternalSolidMaterial | InternalTextureMaterial;
+            buffer: twgl.BufferInfo;
+            numElements: number;
+        }>;
+    }
+    | {
+        kind: 'voxels';
+        voxelSize: number;
+        gridOffset: [number, number, number];
+        enableAO: boolean;
+        chunks: Array<{
+            buffer: twgl.BufferInfo;
+            numElements: number;
+        }>;
+    }
+    | {
+        kind: 'blocks';
+        voxelSize: number;
+        gridOffset: [number, number, number];
+        atlasSize: number;
+        chunks: Array<{
+            buffer: twgl.BufferInfo;
+            numElements: number;
+        }>;
+    };
 
 export class Renderer {
     public _gl: WebGL2RenderingContext;
@@ -285,6 +318,7 @@ export class Renderer {
     private _placedImageShowHandles: boolean = false;
 
     private _unlitFlatMode: boolean = false;
+    private _delightBrightness: number = 0;
     private _sceneLights: ISceneLight[] = [];
     private _selectedLightId: string | null = null;
     private _hoveredLightHit: ISceneLightHitResult | null = null;
@@ -310,6 +344,7 @@ export class Renderer {
     private _shadowAtlasDirty: boolean = true;
     private _sceneBoundsCenter: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 };
     private _sceneBoundsRadius: number = 1.2;
+    private _experimentalTextureRevision: number = 0;
 
     private static _instance: Renderer;
     public static get Get() {
@@ -404,8 +439,13 @@ export class Renderer {
             if (err) {
                 LOG_ERROR(`Atlas texture load error: ${err}`);
             }
+            this._experimentalTextureRevision++;
             this.forceRedraw();
         });
+    }
+
+    public getExperimentalTextureRevision(): number {
+        return this._experimentalTextureRevision;
     }
 
     public update() {
@@ -420,7 +460,7 @@ export class Renderer {
     public draw() {
         if (this._redraw || ArcballCamera.Get.isMoving()) {
             let sceneLightUniforms: ISceneLightUniformArrays | null = null;
-            if (this._meshToUse === MeshType.TriangleMesh || this._meshToUse === MeshType.VoxelMesh) {
+            if (this._meshToUse === MeshType.TriangleMesh) {
                 sceneLightUniforms = packSceneLightUniforms(
                     this._sceneLights,
                     this._sceneBoundsCenter,
@@ -436,7 +476,7 @@ export class Renderer {
                     this._drawMesh(sceneLightUniforms ?? undefined);
                     break;
                 case MeshType.VoxelMesh:
-                    this._drawVoxelMesh(sceneLightUniforms ?? undefined);
+                    this._drawVoxelMesh();
                     break;
                 case MeshType.BlockMesh:
                     this._drawBlockMesh();
@@ -690,22 +730,28 @@ export class Renderer {
         this._syncGizmoDebugDataset();
     }
 
-    private _createInternalMaterial(material: SolidMaterial | TexturedMaterial): (InternalSolidMaterial | InternalTextureMaterial) {
+    private _createInternalMaterial(
+        material: SolidMaterial | TexturedMaterial,
+        onTextureLoaded?: () => void,
+    ): (InternalSolidMaterial | InternalTextureMaterial) {
         if (material.type === MaterialType.solid) {
             return {
                 type: MaterialType.solid,
                 colourArray: RGBAUtil.toArray(material.colour),
             };
         } else {
+            const handleLoaded = () => {
+                this.forceRedraw();
+                onTextureLoaded?.();
+            };
+
             const blankTexture = twgl.createTexture(this._gl, {
                 min: this._gl.NEAREST,
                 mag: this._gl.NEAREST,
                 src: [
                     255, 0, 255, 255,
                 ],
-            }, () => {
-                this.forceRedraw();
-            });
+            }, handleLoaded);
 
             let diffuseTexture = blankTexture;
             let alphaTexture = diffuseTexture;
@@ -716,9 +762,7 @@ export class Renderer {
                     min: material.interpolation === 'linear' ? this._gl.LINEAR : this._gl.NEAREST,
                     mag: material.interpolation === 'linear' ? this._gl.LINEAR : this._gl.NEAREST,
                     wrap: material.extension === 'clamp' ? this._gl.CLAMP_TO_EDGE : this._gl.REPEAT,
-                }, () => {
-                    this.forceRedraw();
-                });
+                }, handleLoaded);
             }
 
             if (material.transparency.type === 'UseAlphaMap') {
@@ -729,9 +773,7 @@ export class Renderer {
                         min: material.interpolation === 'linear' ? this._gl.LINEAR : this._gl.NEAREST,
                         mag: material.interpolation === 'linear' ? this._gl.LINEAR : this._gl.NEAREST,
                         wrap: material.extension === 'clamp' ? this._gl.CLAMP_TO_EDGE : this._gl.REPEAT,
-                    }, () => {
-                        this.forceRedraw();
-                    });
+                    }, handleLoaded);
                 }
             }
 
@@ -1341,7 +1383,6 @@ export class Renderer {
 
         const gl = this._gl;
         const shadowShader = ShaderManager.Get.shadowProgram;
-        const isVoxel = this._meshToUse === MeshType.VoxelMesh;
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
         gl.disable(gl.BLEND);
@@ -1376,31 +1417,15 @@ export class Renderer {
                 u_lightViewProj: vpSlice,
                 u_voxelSize: this._voxelSize,
                 u_gridOffset: gridOffsetArr,
-                u_isVoxelShadow: isVoxel,
+                u_isVoxelShadow: false,
             };
 
-            if (!isVoxel) {
-                this._materialBuffers.forEach((matBuf) => {
-                    disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
-                    twgl.setBuffersAndAttributes(gl, shadowShader, matBuf.buffer);
-                    twgl.setUniforms(shadowShader, commonUniforms);
-                    gl.drawElements(gl.TRIANGLES, matBuf.numElements, gl.UNSIGNED_INT, 0);
-                });
-            } else if (this._spatialVoxelChunks.size > 0) {
-                this._spatialVoxelChunks.forEach((chunk) => {
-                    disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
-                    twgl.setBuffersAndAttributes(gl, shadowShader, chunk.bufferInfo);
-                    twgl.setUniforms(shadowShader, commonUniforms);
-                    gl.drawElements(gl.TRIANGLES, chunk.numElements, gl.UNSIGNED_INT, 0);
-                });
-            } else {
-                this._voxelBuffer?.forEach((buf) => {
-                    disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
-                    twgl.setBuffersAndAttributes(gl, shadowShader, buf);
-                    twgl.setUniforms(shadowShader, commonUniforms);
-                    gl.drawElements(gl.TRIANGLES, buf.numElements, gl.UNSIGNED_INT, 0);
-                });
-            }
+            this._materialBuffers.forEach((matBuf) => {
+                disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
+                twgl.setBuffersAndAttributes(gl, shadowShader, matBuf.buffer);
+                twgl.setUniforms(shadowShader, commonUniforms);
+                gl.drawElements(gl.TRIANGLES, matBuf.numElements, gl.UNSIGNED_INT, 0);
+            });
         }
 
         gl.disable(gl.SCISSOR_TEST);
@@ -1421,6 +1446,7 @@ export class Renderer {
         const { texture } = this._ensureShadowResources();
         return {
             u_unlitFlatMode: this._unlitFlatMode,
+            u_delightBrightness: this._delightBrightness,
             u_shadowAtlas: texture,
             ...packed,
         };
@@ -1471,16 +1497,6 @@ export class Renderer {
         this._voxelMonoStates = new Uint8Array(0);
     }
 
-    private _buildLightSignatureForCache(): string {
-        const activeLights = this._sceneLights.filter((l) => l.enabled && l.intensity > 0.001);
-        const lightSig = activeLights.length === 0 ?
-            '0' :
-            activeLights.map((l) =>
-                `${l.type}:${l.position.x.toFixed(3)},${l.position.y.toFixed(3)},${l.position.z.toFixed(3)}:${l.rotationDeg.x.toFixed(1)},${l.rotationDeg.y.toFixed(1)},${l.rotationDeg.z.toFixed(1)}:${l.colorHex}:${l.intensity.toFixed(2)}:${l.range.toFixed(2)}:${l.spotAngleDeg.toFixed(1)}:${l.castShadows ? 1 : 0}:${l.shadowStrength.toFixed(2)}:${l.shadowSoftness.toFixed(2)}`,
-            ).join(';');
-        return `${this._unlitFlatMode ? 1 : 0}|${lightSig}`;
-    }
-
     private _syncSpatialChunksMonoAttribute(): void {
         if (this._spatialVoxelChunks.size === 0) {
             return;
@@ -1512,7 +1528,7 @@ export class Renderer {
 
     private _ensureVoxelMonochromeCache(): void {
         const snapshot = this.getMonochromeAssignSnapshot();
-        const cacheKey = `${this._voxelEditGrid.version}|${buildMonochromeSnapshotSignature(snapshot)}|${this._buildLightSignatureForCache()}`;
+        const cacheKey = `${this._voxelEditGrid.version}|${buildMonochromeSnapshotSignature(snapshot)}`;
         if (this._voxelMonoCacheKey === cacheKey) {
             return;
         }
@@ -1526,61 +1542,8 @@ export class Renderer {
             return;
         }
 
-        const activeLights = this._sceneLights.filter((l) => l.enabled && l.intensity > 0.001);
-        const needsLightTransform = this._unlitFlatMode || activeLights.length > 0;
-        const gridOffset = { x: this._gridOffset.x, y: this._gridOffset.y, z: this._gridOffset.z };
-        const voxelSize = this._voxelSize;
-
-        const voxelSource = needsLightTransform ?
-            {
-                forEachVoxel: (cb: (cell: { x: number; y: number; z: number; colour: RGBA }) => void) => {
-                    this._voxelEditGrid.forEachVoxel((cell) => {
-                        if (activeLights.length === 0) {
-                            const [dr, dg, db] = delightRgb(cell.colour.r, cell.colour.g, cell.colour.b);
-                            cb({
-                                x: cell.x,
-                                y: cell.y,
-                                z: cell.z,
-                                colour: { r: dr, g: dg, b: db, a: cell.colour.a },
-                            });
-                            return;
-                        }
-                        const mask = this._voxelEditGrid.getExposedFaceMask(cell.x, cell.y, cell.z);
-                        const outwardNormal = computeVoxelOutwardNormalFromFaceMask(mask);
-                        const lit = evaluateCpuSceneLightingForVoxel({
-                            voxelPos: { x: cell.x, y: cell.y, z: cell.z },
-                            rawColour: cell.colour,
-                            outwardNormal,
-                            delightMode: this._unlitFlatMode,
-                            lights: activeLights,
-                            gridOffset,
-                            voxelSize,
-                            isShadowRayBlocked: (originWorld, dirUnit, maxDistWorld, originVoxel) => {
-                                const hit = raycastVoxelGrid({
-                                    grid: this._voxelEditGrid,
-                                    rayOrigin: originWorld,
-                                    rayDir: dirUnit,
-                                    voxelSize,
-                                    gridOffset,
-                                    maxDistance: maxDistWorld,
-                                    predicate: (c) => !(c.x === originVoxel.x && c.y === originVoxel.y && c.z === originVoxel.z),
-                                });
-                                return hit !== null && hit.distance < maxDistWorld;
-                            },
-                        });
-                        cb({
-                            x: cell.x,
-                            y: cell.y,
-                            z: cell.z,
-                            colour: lit,
-                        });
-                    });
-                },
-            } :
-            this._voxelEditGrid;
-
         const computed = computeMonochromeStateGrid(
-            voxelSource,
+            this._voxelEditGrid,
             bounds,
             snapshot,
         );
@@ -1600,7 +1563,7 @@ export class Renderer {
         };
     }
 
-    private _drawVoxelMesh(prepackedLights?: ISceneLightUniformArrays) {
+    private _drawVoxelMesh() {
         this._gl.enable(this._gl.CULL_FACE);
         const shader = ShaderManager.Get.voxelProgram;
         const filterMode = this._getColourFilterModeInt();
@@ -1613,7 +1576,6 @@ export class Renderer {
             u_gridOffset: this._gridOffset.toArray(),
             u_ambientOcclusion: this._voxelAmbientOcclusion && this._allVoxelChunks,
             u_colourFilterMode: filterMode,
-            ...this._getSceneLightingUniforms(prepackedLights),
         };
         if (this._spatialVoxelChunks.size > 0) {
             this._gl.useProgram(shader.program);
@@ -1770,16 +1732,25 @@ export class Renderer {
             }
         }
         this._hoveredGizmoAxis = null;
+        this._hoveredLightHit = null;
+        if (this._activeLightDrag) {
+            this._activeLightDrag = null;
+            ArcballCamera.Get.isRotationLocked = false;
+            ArcballCamera.Get.isUserRotating = false;
+        }
         this._aimPickLightId = null;
         this._markShadowsDirty();
         this._syncGizmoDebugDataset();
+        this._onLightsChanged?.(this._sceneLights, this._selectedLightId);
         this.forceRedraw();
     }
 
     private _setupScene() {
         twgl.resizeCanvasToDisplaySize(<HTMLCanvasElement>this._gl.canvas);
-        this._gl.viewport(0, 0, this._gl.canvas.width, this._gl.canvas.height);
-        ArcballCamera.Get.setAspect(this._gl.canvas.width / this._gl.canvas.height);
+        const w = Math.max(1, this._gl.canvas.width);
+        const h = Math.max(1, this._gl.canvas.height);
+        this._gl.viewport(0, 0, w, h);
+        ArcballCamera.Get.setAspect(w / h);
         this._gl.blendFuncSeparate(this._gl.SRC_ALPHA, this._gl.ONE_MINUS_SRC_ALPHA, this._gl.ONE, this._gl.ONE_MINUS_SRC_ALPHA);
 
         this._gl.enable(this._gl.DEPTH_TEST);
@@ -2877,6 +2848,8 @@ export class Renderer {
             colCanvas.dataset.sceneLightCount = String(this._sceneLights.length);
             colCanvas.dataset.selectedLightId = this._selectedLightId ?? '';
             colCanvas.dataset.unlitFlatMode = String(this._unlitFlatMode);
+            colCanvas.dataset.delightBrightness = this._delightBrightness.toFixed(2);
+            colCanvas.dataset.activeMeshType = String(this._meshToUse);
             colCanvas.dataset.aimPickLightId = this._aimPickLightId ?? '';
             const selectedLight = this._selectedLightId ? this.getSceneLight(this._selectedLightId) : undefined;
             colCanvas.dataset.selectedLightLocked = String(Boolean(selectedLight?.lockedTarget));
@@ -3058,7 +3031,6 @@ export class Renderer {
             return;
         }
         this._unlitFlatMode = next;
-        this._invalidateVoxelMonoCache();
         this._syncGizmoDebugDataset();
         this._onLightsChanged?.(this._sceneLights, this._selectedLightId);
         this.forceRedraw();
@@ -3067,6 +3039,21 @@ export class Renderer {
     public toggleUnlitFlatMode(): boolean {
         this.setUnlitFlatMode(!this._unlitFlatMode);
         return this._unlitFlatMode;
+    }
+
+    public getDelightBrightness(): number {
+        return this._delightBrightness;
+    }
+
+    public setDelightBrightness(val: number): void {
+        const next = Math.round(clampDelightBrightness(val) * 100) / 100;
+        if (Math.abs(this._delightBrightness - next) < 1e-4) {
+            return;
+        }
+        this._delightBrightness = next;
+        this._syncGizmoDebugDataset();
+        this._onLightsChanged?.(this._sceneLights, this._selectedLightId);
+        this.forceRedraw();
     }
 
     public getSceneLights(): readonly ISceneLight[] {
@@ -3127,15 +3114,12 @@ export class Renderer {
     }
 
     public addSceneLight(): ISceneLight | null {
-        if (this._sceneLights.length >= MAX_SCENE_LIGHTS) {
+        if (this._meshToUse !== MeshType.TriangleMesh || this._sceneLights.length >= MAX_SCENE_LIGHTS) {
             return null;
         }
         let targetCenter = { x: 0, y: 0.4, z: 0 };
         let modelScale = 1.0;
-        if (this._hasActiveVoxelOrBlockModel() && (this._voxelEditGrid.size > 0 || this._blockSelectionData.length > 0)) {
-            targetCenter = { x: this._gizmoPivot.x, y: this._gizmoPivot.y, z: this._gizmoPivot.z };
-            modelScale = Math.max(0.8, this._gizmoRadius * 5.2);
-        } else if (this._modelsAvailable >= MeshType.TriangleMesh) {
+        if (this._modelsAvailable >= MeshType.TriangleMesh) {
             targetCenter = {
                 x: this._meshMonoCenter[0],
                 y: this._meshMonoCenter[1],
@@ -3158,7 +3142,6 @@ export class Renderer {
         this._sceneLights.push(light);
         this._selectedLightId = light.id;
         this._aimPickLightId = null;
-        this._invalidateVoxelMonoCache();
         this._markShadowsDirty();
         this._syncGizmoDebugDataset();
         this._onLightsChanged?.(this._sceneLights, this._selectedLightId);
@@ -3176,7 +3159,6 @@ export class Renderer {
         if (updated.type === 'point' && this._aimPickLightId === id) {
             this._aimPickLightId = null;
         }
-        this._invalidateVoxelMonoCache();
         this._markShadowsDirty();
         this._syncGizmoDebugDataset();
         this._onLightsChanged?.(this._sceneLights, this._selectedLightId);
@@ -3206,7 +3188,6 @@ export class Renderer {
                 this._sceneLights[Math.min(idx, this._sceneLights.length - 1)].id :
                 null;
         }
-        this._invalidateVoxelMonoCache();
         this._markShadowsDirty();
         this._syncGizmoDebugDataset();
         this._onLightsChanged?.(this._sceneLights, this._selectedLightId);
@@ -3215,7 +3196,7 @@ export class Renderer {
     }
 
     public pickSceneModelPoint(clientX: number, clientY: number): { x: number; y: number; z: number } | null {
-        if (typeof document === 'undefined') {
+        if (typeof document === 'undefined' || this._meshToUse !== MeshType.TriangleMesh || this._meshBuffersData.length === 0) {
             return null;
         }
         const canvas = document.getElementById('canvas') as HTMLCanvasElement | null;
@@ -3226,64 +3207,48 @@ export class Renderer {
         const orig = ray.origin;
         const dir = ray.dir;
 
-        if (this._meshToUse === MeshType.TriangleMesh && this._meshBuffersData.length > 0) {
-            let bestT = Infinity;
-            for (let m = 0; m < this._meshBuffersData.length; ++m) {
-                const { positions, indices } = this._meshBuffersData[m];
-                for (let t = 0; t < indices.length; t += 3) {
-                    const i0 = indices[t + 0] * 3;
-                    const i1 = indices[t + 1] * 3;
-                    const i2 = indices[t + 2] * 3;
+        let bestT = Infinity;
+        for (let m = 0; m < this._meshBuffersData.length; ++m) {
+            const { positions, indices } = this._meshBuffersData[m];
+            for (let t = 0; t < indices.length; t += 3) {
+                const i0 = indices[t + 0] * 3;
+                const i1 = indices[t + 1] * 3;
+                const i2 = indices[t + 2] * 3;
 
-                    const v0x = positions[i0 + 0]; const v0y = positions[i0 + 1]; const v0z = positions[i0 + 2];
-                    const e1x = positions[i1 + 0] - v0x; const e1y = positions[i1 + 1] - v0y; const e1z = positions[i1 + 2] - v0z;
-                    const e2x = positions[i2 + 0] - v0x; const e2y = positions[i2 + 1] - v0y; const e2z = positions[i2 + 2] - v0z;
+                const v0x = positions[i0 + 0]; const v0y = positions[i0 + 1]; const v0z = positions[i0 + 2];
+                const e1x = positions[i1 + 0] - v0x; const e1y = positions[i1 + 1] - v0y; const e1z = positions[i1 + 2] - v0z;
+                const e2x = positions[i2 + 0] - v0x; const e2y = positions[i2 + 1] - v0y; const e2z = positions[i2 + 2] - v0z;
 
-                    const px = dir.y * e2z - dir.z * e2y;
-                    const py = dir.z * e2x - dir.x * e2z;
-                    const pz = dir.x * e2y - dir.y * e2x;
-                    const det = e1x * px + e1y * py + e1z * pz;
-                    if (Math.abs(det) < 1e-8) continue;
+                const px = dir.y * e2z - dir.z * e2y;
+                const py = dir.z * e2x - dir.x * e2z;
+                const pz = dir.x * e2y - dir.y * e2x;
+                const det = e1x * px + e1y * py + e1z * pz;
+                if (Math.abs(det) < 1e-8) continue;
 
-                    const invDet = 1.0 / det;
-                    const tx = orig.x - v0x; const ty = orig.y - v0y; const tz = orig.z - v0z;
-                    const u = (tx * px + ty * py + tz * pz) * invDet;
-                    if (u < 0.0 || u > 1.0) continue;
+                const invDet = 1.0 / det;
+                const tx = orig.x - v0x; const ty = orig.y - v0y; const tz = orig.z - v0z;
+                const u = (tx * px + ty * py + tz * pz) * invDet;
+                if (u < 0.0 || u > 1.0) continue;
 
-                    const qx = ty * e1z - tz * e1y;
-                    const qy = tz * e1x - tx * e1z;
-                    const qz = tx * e1y - ty * e1x;
-                    const v = (dir.x * qx + dir.y * qy + dir.z * qz) * invDet;
-                    if (v < 0.0 || u + v > 1.0) continue;
+                const qx = ty * e1z - tz * e1y;
+                const qy = tz * e1x - tx * e1z;
+                const qz = tx * e1y - ty * e1x;
+                const v = (dir.x * qx + dir.y * qy + dir.z * qz) * invDet;
+                if (v < 0.0 || u + v > 1.0) continue;
 
-                    const dist = (e2x * qx + e2y * qy + e2z * qz) * invDet;
-                    if (dist > 0.001 && dist < bestT) {
-                        bestT = dist;
-                    }
+                const dist = (e2x * qx + e2y * qy + e2z * qz) * invDet;
+                if (dist > 0.001 && dist < bestT) {
+                    bestT = dist;
                 }
             }
-            if (Number.isFinite(bestT)) {
-                return {
-                    x: orig.x + dir.x * bestT,
-                    y: orig.y + dir.y * bestT,
-                    z: orig.z + dir.z * bestT,
-                };
-            }
-            return null;
         }
-
-        if (this._meshToUse === MeshType.VoxelMesh && this._voxelEditGrid.size > 0) {
-            const hit = raycastVoxelGrid({
-                grid: this._voxelEditGrid,
-                rayOrigin: { x: orig.x, y: orig.y, z: orig.z },
-                rayDir: { x: dir.x, y: dir.y, z: dir.z },
-                voxelSize: this._voxelSize,
-                gridOffset: { x: this._gridOffset.x, y: this._gridOffset.y, z: this._gridOffset.z },
-                maxDistance: 200,
-            });
-            return hit ? hit.hitPoint : null;
+        if (Number.isFinite(bestT)) {
+            return {
+                x: orig.x + dir.x * bestT,
+                y: orig.y + dir.y * bestT,
+                z: orig.z + dir.z * bestT,
+            };
         }
-
         return null;
     }
 
@@ -3304,7 +3269,7 @@ export class Renderer {
     }
 
     private _drawSceneLights(): void {
-        if (this._sceneLights.length === 0) {
+        if (this._meshToUse !== MeshType.TriangleMesh || this._sceneLights.length === 0) {
             return;
         }
 
@@ -3492,7 +3457,7 @@ export class Renderer {
         }
 
         const pickAt = (clientX: number, clientY: number): ISceneLightHitResult | null => {
-            if (this._sceneLights.length === 0) {
+            if (this._meshToUse !== MeshType.TriangleMesh || this._sceneLights.length === 0) {
                 return null;
             }
             if (this._canInteractSceneLights && !this._canInteractSceneLights()) {
@@ -3522,6 +3487,12 @@ export class Renderer {
 
         canvas.addEventListener('mousedown', (e: MouseEvent) => {
             if (e.button !== 0 || this._activeGizmoDragAxis !== null) {
+                return;
+            }
+            if (this._meshToUse !== MeshType.TriangleMesh) {
+                if (this._aimPickLightId !== null) {
+                    this.cancelAimPick();
+                }
                 return;
             }
 
@@ -3718,5 +3689,322 @@ export class Renderer {
             this._onOpenLightSettings?.(hit.lightId, { x: e.clientX, y: e.clientY });
             this.forceRedraw();
         }, { capture: true });
+    }
+
+    // /////////////////////////////////////////////////////////////////////////
+    // Experimental Multi-Camera Offscreen Rendering Helpers
+
+    public createExperimentalSceneFromMesh(mesh: Mesh): IExperimentalGpuScene {
+        const buffers = BufferGenerator.fromMesh(mesh);
+
+        let minX = Infinity;
+        let minY = Infinity;
+        let minZ = Infinity;
+        let maxX = -Infinity;
+        let maxY = -Infinity;
+        let maxZ = -Infinity;
+        for (const b of buffers) {
+            const pos = b.buffer.position.data;
+            for (let i = 0; i < pos.length; i += 3) {
+                const x = pos[i + 0];
+                const y = pos[i + 1];
+                const z = pos[i + 2];
+                if (x < minX) minX = x;
+                if (y < minY) minY = y;
+                if (z < minZ) minZ = z;
+                if (x > maxX) maxX = x;
+                if (y > maxY) maxY = y;
+                if (z > maxZ) maxZ = z;
+            }
+        }
+        const monoCenter: [number, number, number] = Number.isFinite(minX) ?
+            [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5] :
+            [0, 0, 0];
+        const monoScale = Number.isFinite(minX) ?
+            Math.max(0.001, maxX - minX, maxY - minY, maxZ - minZ) :
+            1.0;
+
+        const onTexLoaded = () => {
+            this._experimentalTextureRevision++;
+        };
+
+        const parts = buffers.map(({ material, buffer, numElements }) => ({
+            material: this._createInternalMaterial(material, onTexLoaded),
+            buffer: twgl.createBufferInfoFromArrays(this._gl, buffer),
+            numElements,
+        }));
+
+        return {
+            kind: 'mesh',
+            monoCenter,
+            monoScale,
+            parts,
+        };
+    }
+
+    public createExperimentalSceneFromVoxels(voxelMesh: VoxelMesh, enableAO: boolean): IExperimentalGpuScene {
+        const dims = voxelMesh.getBounds().getDimensions();
+        const desiredHeight = Math.max(1, dims.y + 1);
+        const voxelSize = 1.0 / desiredHeight;
+        const gridOffset: [number, number, number] = [
+            dims.x % 2 === 0 ? 0 : -0.5,
+            dims.y % 2 === 0 ? 0 : -0.5,
+            dims.z % 2 === 0 ? 0 : -0.5,
+        ];
+
+        const grid = new VoxelEditGrid();
+        const voxels = voxelMesh.getVoxels();
+        for (let i = 0; i < voxels.length; ++i) {
+            const v = voxels[i];
+            grid.setVoxel(v.position.x, v.position.y, v.position.z, v.colour, false);
+        }
+
+        const chunks: Array<{ buffer: twgl.BufferInfo; numElements: number }> = [];
+        const chunkKeys = grid.getChunkKeys();
+        for (let i = 0; i < chunkKeys.length; ++i) {
+            const chunkMesh = buildSpatialChunkMeshData(grid, chunkKeys[i], {
+                enableAmbientOcclusion: enableAO,
+                overrideCorner: AppConfig.Get.AMBIENT_OCCLUSION_OVERRIDE_CORNER,
+            });
+            if (chunkMesh && chunkMesh.numElements > 0) {
+                chunks.push({
+                    buffer: twgl.createBufferInfoFromArrays(this._gl, chunkMesh.buffer),
+                    numElements: chunkMesh.numElements,
+                });
+            }
+        }
+
+        return {
+            kind: 'voxels',
+            voxelSize,
+            gridOffset,
+            enableAO,
+            chunks,
+        };
+    }
+
+    public createExperimentalSceneFromBlocks(blockMesh: BlockMesh): IExperimentalGpuScene | null {
+        if (blockMesh.getBlocks().length === 0) {
+            return null;
+        }
+        const atlas = Atlas.load('vanilla');
+        if (!atlas) {
+            return null;
+        }
+        const dims = blockMesh.getVoxelMesh().getBounds().getDimensions();
+        const desiredHeight = Math.max(1, dims.y + 1);
+        const voxelSize = 1.0 / desiredHeight;
+        const gridOffset: [number, number, number] = [
+            dims.x % 2 === 0 ? 0 : -0.5,
+            dims.y % 2 === 0 ? 0 : -0.5,
+            dims.z % 2 === 0 ? 0 : -0.5,
+        ];
+
+        const chunks: Array<{ buffer: twgl.BufferInfo; numElements: number }> = [];
+        let chunkIndex = 0;
+        let moreBlocksToBuffer = true;
+        while (moreBlocksToBuffer) {
+            const chunk = blockMesh.getChunkedBuffer(chunkIndex);
+            chunks.push({
+                buffer: twgl.createBufferInfoFromArrays(this._gl, chunk.buffer),
+                numElements: chunk.numElements,
+            });
+            moreBlocksToBuffer = chunk.moreBlocksToBuffer;
+            chunkIndex++;
+        }
+
+        return {
+            kind: 'blocks',
+            voxelSize,
+            gridOffset,
+            atlasSize: atlas.getAtlasSize(),
+            chunks,
+        };
+    }
+
+    public disposeExperimentalScene(scene: IExperimentalGpuScene | null | undefined): void {
+        if (!scene) return;
+        if (scene.kind === 'mesh') {
+            const textures = new Set<WebGLTexture>();
+            for (let i = 0; i < scene.parts.length; ++i) {
+                const part = scene.parts[i];
+                this.disposeBufferInfo(part.buffer);
+                if (part.material.type === MaterialType.textured) {
+                    textures.add(part.material.diffuseTexture);
+                    if (part.material.alphaTexture) {
+                        textures.add(part.material.alphaTexture);
+                    }
+                }
+            }
+            textures.forEach((tex) => {
+                this._gl.deleteTexture(tex);
+            });
+        } else {
+            for (let i = 0; i < scene.chunks.length; ++i) {
+                this.disposeBufferInfo(scene.chunks[i].buffer);
+            }
+        }
+    }
+
+    public renderExperimentalView(
+        scene: IExperimentalGpuScene | null,
+        camera: ICameraUniformProvider,
+        targetCanvas: HTMLCanvasElement,
+        width: number,
+        height: number,
+    ): void {
+        const targetW = Math.max(1, Math.round(width));
+        const targetH = Math.max(1, Math.round(height));
+        const gl = this._gl;
+        const glCanvas = gl.canvas as HTMLCanvasElement;
+
+        if (glCanvas.width !== targetW || glCanvas.height !== targetH) {
+            glCanvas.width = targetW;
+            glCanvas.height = targetH;
+        }
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.viewport(0, 0, targetW, targetH);
+        camera.setAspect(targetW / targetH);
+
+        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LESS);
+        gl.depthMask(true);
+        gl.enable(gl.BLEND);
+        gl.disable(gl.CULL_FACE);
+
+        gl.clearColor(this._backgroundColour.r, this._backgroundColour.g, this._backgroundColour.b, 1.0);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+        const wvp = camera.getWorldViewProjection();
+
+        if (scene) {
+            if (scene.kind === 'mesh') {
+                const wit = camera.getWorldInverseTranspose();
+                const lightPos = camera.getCameraPosition(-Math.PI / 4, 0.0).toArray();
+                const camDir = camera.getCameraDirection().toArray();
+                const monoTex = this._getOrCreateMonoPatternTexture('circles');
+                const shadowTex = this._ensureShadowResources().texture;
+                const neutralLightingUniforms = {
+                    u_unlitFlatMode: false,
+                    u_delightBrightness: 0.0,
+                    u_sceneLightCount: 0,
+                    u_sceneLightPos: new Float32Array(32),
+                    u_sceneLightDir: new Float32Array(32),
+                    u_sceneLightColor: new Float32Array(32),
+                    u_sceneLightParams: new Float32Array(32),
+                    u_sceneLightShadowParams: new Float32Array(32),
+                    u_sceneLightViewProj: new Float32Array(128),
+                    u_shadowAtlas: shadowTex,
+                    u_colourFilterMode: 0,
+                    u_monoPatternTex: monoTex,
+                    u_monoTileSize: 1.0,
+                    u_monoModelCenter: scene.monoCenter,
+                    u_monoModelScale: scene.monoScale,
+                    u_monoCosSin: [1, 0],
+                    u_monoContrast: 1.0,
+                    u_monoBrightness: 0.0,
+                    u_monoProjection: 0,
+                    u_monoUse3DNoise: false,
+                    u_monoPatternScale: 1.0,
+                };
+
+                for (let i = 0; i < scene.parts.length; ++i) {
+                    const part = scene.parts[i];
+                    if (part.material.type === MaterialType.textured) {
+                        this._drawMeshBuffer(part.buffer, part.numElements, ShaderManager.Get.textureTriProgram, {
+                            u_lightWorldPos: lightPos,
+                            u_worldViewProjection: wvp,
+                            u_worldInverseTranspose: wit,
+                            u_texture: part.material.diffuseTexture,
+                            u_alpha: part.material.alphaTexture ?? part.material.diffuseTexture,
+                            u_alphaChannel: part.material.alphaChannel,
+                            u_alphaFactor: part.material.alphaValue,
+                            u_alphaCutoff: part.material.alphaCutoff,
+                            u_tintColour: part.material.tintColour,
+                            u_cameraDir: camDir,
+                            u_fresnelExponent: AppConfig.Get.FRESNEL_EXPONENT,
+                            u_fresnelMix: AppConfig.Get.FRESNEL_MIX,
+                            ...neutralLightingUniforms,
+                        });
+                    } else {
+                        this._drawMeshBuffer(part.buffer, part.numElements, ShaderManager.Get.solidTriProgram, {
+                            u_lightWorldPos: lightPos,
+                            u_worldViewProjection: wvp,
+                            u_worldInverseTranspose: wit,
+                            u_fillColour: part.material.colourArray,
+                            u_cameraDir: camDir,
+                            u_fresnelExponent: AppConfig.Get.FRESNEL_EXPONENT,
+                            u_fresnelMix: AppConfig.Get.FRESNEL_MIX,
+                            ...neutralLightingUniforms,
+                        });
+                    }
+                }
+            } else if (scene.kind === 'voxels') {
+                gl.enable(gl.CULL_FACE);
+                const shader = ShaderManager.Get.voxelProgram;
+                const uniforms = {
+                    u_worldViewProjection: wvp,
+                    u_voxelSize: scene.voxelSize,
+                    u_gridOffset: scene.gridOffset,
+                    u_ambientOcclusion: scene.enableAO,
+                    u_colourFilterMode: 0,
+                };
+                gl.useProgram(shader.program);
+                for (let i = 0; i < scene.chunks.length; ++i) {
+                    const chunk = scene.chunks[i];
+                    disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
+                    twgl.setBuffersAndAttributes(gl, shader, chunk.buffer);
+                    twgl.setUniforms(shader, uniforms);
+                    gl.drawElements(gl.TRIANGLES, chunk.numElements, gl.UNSIGNED_INT, 0);
+                }
+                gl.disable(gl.CULL_FACE);
+            } else if (scene.kind === 'blocks') {
+                gl.enable(gl.CULL_FACE);
+                const shader = ShaderManager.Get.blockProgram;
+                const uniforms = {
+                    u_worldViewProjection: wvp,
+                    u_colorChart: false,
+                    u_texture: this._atlasTexture,
+                    u_voxelSize: scene.voxelSize,
+                    u_atlasSize: scene.atlasSize,
+                    u_gridOffset: scene.gridOffset,
+                    u_nightVision: true,
+                    u_sliceHeight: Infinity,
+                    u_focusEnabled: false,
+                    u_selectedBlockIds: new Float32Array(64),
+                    u_selectedCount: 0,
+                    u_renderPass: 0,
+                };
+                gl.useProgram(shader.program);
+                for (let i = 0; i < scene.chunks.length; ++i) {
+                    const chunk = scene.chunks[i];
+                    disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
+                    twgl.setBuffersAndAttributes(gl, shader, chunk.buffer);
+                    twgl.setUniforms(shader, uniforms);
+                    gl.drawElements(gl.TRIANGLES, chunk.numElements, gl.UNSIGNED_INT, 0);
+                }
+                gl.disable(gl.CULL_FACE);
+            }
+        }
+
+        // Draw XYZ origin axis overlay
+        gl.disable(gl.DEPTH_TEST);
+        this._drawBuffer(gl.LINES, this._axisBuffer.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
+            u_worldViewProjection: wvp,
+            u_worldOffset: [0, 0, 0],
+        });
+        gl.enable(gl.DEPTH_TEST);
+
+        if (targetCanvas.width !== targetW || targetCanvas.height !== targetH) {
+            targetCanvas.width = targetW;
+            targetCanvas.height = targetH;
+        }
+        const ctx = targetCanvas.getContext('2d');
+        if (ctx) {
+            ctx.clearRect(0, 0, targetW, targetH);
+            ctx.drawImage(glCanvas, 0, 0, targetW, targetH, 0, 0, targetW, targetH);
+        }
     }
 }

@@ -98,14 +98,46 @@ export namespace RGBAUtil {
         };
     }
 
+    const LUT_SIZE = 4096;
+    const SRGB_TO_LINEAR_LUT = (() => {
+        const lut = new Float32Array(LUT_SIZE + 1);
+        for (let i = 0; i <= LUT_SIZE; ++i) {
+            const c = i / LUT_SIZE;
+            lut[i] = c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+        }
+        return lut;
+    })();
+    const LINEAR_TO_SRGB_LUT = (() => {
+        const lut = new Float32Array(LUT_SIZE + 1);
+        for (let i = 0; i <= LUT_SIZE; ++i) {
+            const c = i / LUT_SIZE;
+            lut[i] = c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1.0 / 2.4) - 0.055;
+        }
+        return lut;
+    })();
+
     export function srgbToLinear(channel: number): number {
-        const c = Math.max(0, Math.min(1, channel));
-        return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+        const c = channel <= 0 ? 0 : (channel >= 1 ? 1 : channel);
+        const scaled = c * LUT_SIZE;
+        const idx = scaled | 0;
+        if (idx >= LUT_SIZE) {
+            return SRGB_TO_LINEAR_LUT[LUT_SIZE];
+        }
+        const frac = scaled - idx;
+        const v0 = SRGB_TO_LINEAR_LUT[idx];
+        return v0 + (SRGB_TO_LINEAR_LUT[idx + 1] - v0) * frac;
     }
 
     export function linearToSrgb(channel: number): number {
-        const c = Math.max(0, Math.min(1, channel));
-        return c <= 0.0031308 ? c * 12.92 : 1.055 * Math.pow(c, 1.0 / 2.4) - 0.055;
+        const c = channel <= 0 ? 0 : (channel >= 1 ? 1 : channel);
+        const scaled = c * LUT_SIZE;
+        const idx = scaled | 0;
+        if (idx >= LUT_SIZE) {
+            return LINEAR_TO_SRGB_LUT[LUT_SIZE];
+        }
+        const frac = scaled - idx;
+        const v0 = LINEAR_TO_SRGB_LUT[idx];
+        return v0 + (LINEAR_TO_SRGB_LUT[idx + 1] - v0) * frac;
     }
 
     /**

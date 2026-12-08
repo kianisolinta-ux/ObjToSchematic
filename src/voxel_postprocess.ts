@@ -12,17 +12,12 @@ export interface VoxelColourRecord {
 
 const MAX_GRID_CELLS = 36_000_000;
 
-const NEIGHBOURS_6: ReadonlyArray<readonly [number, number, number]> = [
-    [-1, 0, 0],
-    [1, 0, 0],
-    [0, -1, 0],
-    [0, 1, 0],
-    [0, 0, -1],
-    [0, 0, 1],
-];
-
 function cloneColour(c: RGBA): RGBA {
     return { r: c.r, g: c.g, b: c.b, a: c.a };
+}
+
+function hashCoord(x: number, y: number, z: number): number {
+    return (x + 65536) * 17179869184 + (y + 65536) * 131072 + (z + 65536);
 }
 
 function getBounds(voxels: readonly VoxelColourRecord[]) {
@@ -44,33 +39,141 @@ function getBounds(voxels: readonly VoxelColourRecord[]) {
     return { minX, minY, minZ, maxX, maxY, maxZ };
 }
 
-function buildCoordMap(voxels: readonly VoxelColourRecord[]): Map<number, Map<number, Map<number, number>>> {
-    const map = new Map<number, Map<number, Map<number, number>>>();
-    for (let i = 0; i < voxels.length; ++i) {
-        const v = voxels[i];
-        let yMap = map.get(v.x);
-        if (!yMap) {
-            yMap = new Map();
-            map.set(v.x, yMap);
-        }
-        let zMap = yMap.get(v.y);
-        if (!zMap) {
-            zMap = new Map();
-            yMap.set(v.y, zMap);
-        }
-        zMap.set(v.z, i);
-    }
-    return map;
+interface SparseSpatialIndex {
+    readonly dense: Int32Array | null;
+    readonly map: Map<number, number> | null;
+    readonly ox: number;
+    readonly oy: number;
+    readonly oz: number;
+    readonly sx: number;
+    readonly sy: number;
+    readonly sz: number;
+    readonly strideZ: number;
+    readonly strideY: number;
 }
 
-function lookupCoordMap(
-    map: Map<number, Map<number, Map<number, number>>>,
-    x: number,
-    y: number,
-    z: number,
-): number {
-    return map.get(x)?.get(y)?.get(z) ?? -1;
+function buildSpatialIndex(
+    voxels: readonly VoxelColourRecord[],
+    pad = 0,
+): SparseSpatialIndex {
+    const bounds = getBounds(voxels);
+    const ox = bounds.minX - pad;
+    const oy = bounds.minY - pad;
+    const oz = bounds.minZ - pad;
+    const sx = (bounds.maxX - bounds.minX) + 1 + pad * 2;
+    const sy = (bounds.maxY - bounds.minY) + 1 + pad * 2;
+    const sz = (bounds.maxZ - bounds.minZ) + 1 + pad * 2;
+    const totalCells = sx * sy * sz;
+
+    if (Number.isFinite(totalCells) && totalCells > 0 && totalCells <= MAX_GRID_CELLS) {
+        const strideZ = sx;
+        const strideY = sx * sz;
+        const dense = new Int32Array(totalCells);
+        dense.fill(-1);
+        for (let i = 0; i < voxels.length; ++i) {
+            const v = voxels[i];
+            dense[(v.y - oy) * strideY + (v.z - oz) * strideZ + (v.x - ox)] = i;
+        }
+        return { dense, map: null, ox, oy, oz, sx, sy, sz, strideZ, strideY };
+    }
+
+    const map = new Map<number, number>();
+    for (let i = 0; i < voxels.length; ++i) {
+        const v = voxels[i];
+        map.set(hashCoord(v.x, v.y, v.z), i);
+    }
+    return { dense: null, map, ox, oy, oz, sx, sy, sz, strideZ: 0, strideY: 0 };
 }
+
+function resolveAveragedColourFromMasks(
+    voxels: readonly VoxelColourRecord[],
+    idx0: number,
+    idx1: number,
+    idx2: number,
+    idx3: number,
+    idx4: number,
+    idx5: number,
+): RGBA {
+    let lr = 0;
+    let lg = 0;
+    let lb = 0;
+    let alphaSum = 0;
+    let count = 0;
+
+    if (idx0 >= 0) {
+        const c = voxels[idx0].colour;
+        const w = c.a <= 0 ? 0 : (c.a >= 1 ? 1 : c.a);
+        lr += RGBAUtil.srgbToLinear(c.r) * w;
+        lg += RGBAUtil.srgbToLinear(c.g) * w;
+        lb += RGBAUtil.srgbToLinear(c.b) * w;
+        alphaSum += w;
+        ++count;
+    }
+    if (idx1 >= 0) {
+        const c = voxels[idx1].colour;
+        const w = c.a <= 0 ? 0 : (c.a >= 1 ? 1 : c.a);
+        lr += RGBAUtil.srgbToLinear(c.r) * w;
+        lg += RGBAUtil.srgbToLinear(c.g) * w;
+        lb += RGBAUtil.srgbToLinear(c.b) * w;
+        alphaSum += w;
+        ++count;
+    }
+    if (idx2 >= 0) {
+        const c = voxels[idx2].colour;
+        const w = c.a <= 0 ? 0 : (c.a >= 1 ? 1 : c.a);
+        lr += RGBAUtil.srgbToLinear(c.r) * w;
+        lg += RGBAUtil.srgbToLinear(c.g) * w;
+        lb += RGBAUtil.srgbToLinear(c.b) * w;
+        alphaSum += w;
+        ++count;
+    }
+    if (idx3 >= 0) {
+        const c = voxels[idx3].colour;
+        const w = c.a <= 0 ? 0 : (c.a >= 1 ? 1 : c.a);
+        lr += RGBAUtil.srgbToLinear(c.r) * w;
+        lg += RGBAUtil.srgbToLinear(c.g) * w;
+        lb += RGBAUtil.srgbToLinear(c.b) * w;
+        alphaSum += w;
+        ++count;
+    }
+    if (idx4 >= 0) {
+        const c = voxels[idx4].colour;
+        const w = c.a <= 0 ? 0 : (c.a >= 1 ? 1 : c.a);
+        lr += RGBAUtil.srgbToLinear(c.r) * w;
+        lg += RGBAUtil.srgbToLinear(c.g) * w;
+        lb += RGBAUtil.srgbToLinear(c.b) * w;
+        alphaSum += w;
+        ++count;
+    }
+    if (idx5 >= 0) {
+        const c = voxels[idx5].colour;
+        const w = c.a <= 0 ? 0 : (c.a >= 1 ? 1 : c.a);
+        lr += RGBAUtil.srgbToLinear(c.r) * w;
+        lg += RGBAUtil.srgbToLinear(c.g) * w;
+        lb += RGBAUtil.srgbToLinear(c.b) * w;
+        alphaSum += w;
+        ++count;
+    }
+
+    if (count === 0 || alphaSum <= 1e-6) {
+        return { r: 0, g: 0, b: 0, a: 0 };
+    }
+    return {
+        r: RGBAUtil.linearToSrgb(lr / alphaSum),
+        g: RGBAUtil.linearToSrgb(lg / alphaSum),
+        b: RGBAUtil.linearToSrgb(lb / alphaSum),
+        a: alphaSum / count,
+    };
+}
+
+const NEIGHBOURS_6: ReadonlyArray<readonly [number, number, number]> = [
+    [-1, 0, 0],
+    [1, 0, 0],
+    [0, -1, 0],
+    [0, 1, 0],
+    [0, 0, -1],
+    [0, 0, 1],
+];
 
 function applySingleMorphologyPass(
     voxels: readonly VoxelColourRecord[],
@@ -84,128 +187,197 @@ function applySingleMorphologyPass(
         };
     }
 
-    const coordMap = buildCoordMap(voxels);
+    // Pad by 1 on all 6 sides so every candidate neighbour stays inside the dense grid
+    const index = buildSpatialIndex(voxels, 1);
     const keepMask = new Uint8Array(voxels.length);
     keepMask.fill(1);
     const additions: VoxelColourRecord[] = [];
-    const seenCandidates = new Map<number, Map<number, Set<number>>>();
+    const dense = index.dense;
 
-    const markCandidateSeen = (x: number, y: number, z: number): boolean => {
-        let yMap = seenCandidates.get(x);
-        if (!yMap) {
-            yMap = new Map();
-            seenCandidates.set(x, yMap);
-        }
-        let zSet = yMap.get(y);
-        if (!zSet) {
-            zSet = new Set();
-            yMap.set(y, zSet);
-        }
-        if (zSet.has(z)) {
-            return false;
-        }
-        zSet.add(z);
-        return true;
-    };
+    if (dense !== null) {
+        const { ox, oy, oz, strideZ, strideY } = index;
 
-    const gatherNeighbourInfo = (cx: number, cy: number, cz: number): {
-        colours: RGBA[];
-        hasOpposingPair: boolean;
-    } => {
-        const colours: RGBA[] = [];
-        const present = new Uint8Array(6);
-        for (let k = 0; k < 6; ++k) {
-            const d = NEIGHBOURS_6[k];
-            const idx = lookupCoordMap(coordMap, cx + d[0], cy + d[1], cz + d[2]);
-            if (idx !== -1) {
-                present[k] = 1;
-                colours.push(voxels[idx].colour);
-            }
-        }
-        const hasOpposingPair = (present[0] === 1 && present[1] === 1) ||
-            (present[2] === 1 && present[3] === 1) ||
-            (present[4] === 1 && present[5] === 1);
-        return { colours, hasOpposingPair };
-    };
+        if (mode === 'smooth' || mode === 'erode' || mode === 'bevel') {
+            let keptCount = 0;
+            for (let i = 0; i < voxels.length; ++i) {
+                const v = voxels[i];
+                const cell = (v.y - oy) * strideY + (v.z - oz) * strideZ + (v.x - ox);
+                const p0 = dense[cell - 1] >= 0 ? 1 : 0;
+                const p1 = dense[cell + 1] >= 0 ? 1 : 0;
+                const p2 = dense[cell - strideY] >= 0 ? 1 : 0;
+                const p3 = dense[cell + strideY] >= 0 ? 1 : 0;
+                const p4 = dense[cell - strideZ] >= 0 ? 1 : 0;
+                const p5 = dense[cell + strideZ] >= 0 ? 1 : 0;
+                const nbCount = p0 + p1 + p2 + p3 + p4 + p5;
+                const hasOpposingPair = (p0 & p1) !== 0 || (p2 & p3) !== 0 || (p4 & p5) !== 0;
 
-    if (mode === 'smooth' || mode === 'erode' || mode === 'bevel') {
-        let keptCount = 0;
-        for (let i = 0; i < voxels.length; ++i) {
-            const v = voxels[i];
-            const present = new Uint8Array(6);
-            let nbCount = 0;
-            for (let k = 0; k < 6; ++k) {
-                const d = NEIGHBOURS_6[k];
-                if (lookupCoordMap(coordMap, v.x + d[0], v.y + d[1], v.z + d[2]) !== -1) {
-                    present[k] = 1;
-                    ++nbCount;
+                let shouldRemove = false;
+                if (mode === 'smooth') {
+                    shouldRemove = nbCount <= 1;
+                } else if (mode === 'erode') {
+                    shouldRemove = nbCount < 6;
+                } else if (mode === 'bevel') {
+                    shouldRemove = nbCount <= 1 || (nbCount <= 3 && !hasOpposingPair);
+                }
+
+                if (shouldRemove) {
+                    keepMask[i] = 0;
+                } else {
+                    ++keptCount;
                 }
             }
-            const hasOpposingPair = (present[0] === 1 && present[1] === 1) ||
-                (present[2] === 1 && present[3] === 1) ||
-                (present[4] === 1 && present[5] === 1);
-
-            let shouldRemove = false;
-            if (mode === 'smooth') {
-                shouldRemove = nbCount <= 1;
-            } else if (mode === 'erode') {
-                shouldRemove = nbCount < 6;
-            } else if (mode === 'bevel') {
-                // Trim protruding sharp 90-degree outer corners/tips while keeping straight bridges & walls
-                shouldRemove = nbCount <= 1 || (nbCount <= 3 && !hasOpposingPair);
-            }
-
-            if (shouldRemove) {
-                keepMask[i] = 0;
-            } else {
-                ++keptCount;
+            if (keptCount === 0) {
+                keepMask.fill(1);
+                return {
+                    voxels: voxels.map((v) => ({ x: v.x, y: v.y, z: v.z, colour: cloneColour(v.colour) })),
+                    addedCount: 0,
+                    removedCount: 0,
+                };
             }
         }
-        // Safety guard: never allow erosion/bevel/despeckle to erase the whole mesh
-        if (keptCount === 0) {
-            keepMask.fill(1);
-            return {
-                voxels: voxels.map((v) => ({ x: v.x, y: v.y, z: v.z, colour: cloneColour(v.colour) })),
-                addedCount: 0,
-                removedCount: 0,
-            };
-        }
-    }
 
-    if (mode === 'close' || mode === 'smooth' || mode === 'dilate' || mode === 'fill-cavities') {
-        for (let i = 0; i < voxels.length; ++i) {
-            const v = voxels[i];
-            for (let k = 0; k < 6; ++k) {
-                const d = NEIGHBOURS_6[k];
-                const nx = v.x + d[0];
-                const ny = v.y + d[1];
-                const nz = v.z + d[2];
-                if (lookupCoordMap(coordMap, nx, ny, nz) !== -1) {
-                    continue;
+        if (mode === 'close' || mode === 'smooth' || mode === 'dilate' || mode === 'fill-cavities') {
+            const offsets = [-1, 1, -strideY, strideY, -strideZ, strideZ];
+            for (let i = 0; i < voxels.length; ++i) {
+                const v = voxels[i];
+                const baseCell = (v.y - oy) * strideY + (v.z - oz) * strideZ + (v.x - ox);
+                for (let k = 0; k < 6; ++k) {
+                    const nc = baseCell + offsets[k];
+                    // -1 = unvisited empty; -2 = already tested empty; >=0 = occupied voxel
+                    if (dense[nc] !== -1) {
+                        continue;
+                    }
+                    dense[nc] = -2;
+
+                    const idx0 = dense[nc - 1];
+                    const idx1 = dense[nc + 1];
+                    const idx2 = dense[nc - strideY];
+                    const idx3 = dense[nc + strideY];
+                    const idx4 = dense[nc - strideZ];
+                    const idx5 = dense[nc + strideZ];
+
+                    const p0 = idx0 >= 0 ? 1 : 0;
+                    const p1 = idx1 >= 0 ? 1 : 0;
+                    const p2 = idx2 >= 0 ? 1 : 0;
+                    const p3 = idx3 >= 0 ? 1 : 0;
+                    const p4 = idx4 >= 0 ? 1 : 0;
+                    const p5 = idx5 >= 0 ? 1 : 0;
+                    const nCount = p0 + p1 + p2 + p3 + p4 + p5;
+                    const hasOpposingPair = (p0 & p1) !== 0 || (p2 & p3) !== 0 || (p4 & p5) !== 0;
+
+                    let shouldFill = false;
+                    if (mode === 'dilate') {
+                        shouldFill = nCount >= 1;
+                    } else if (mode === 'close') {
+                        shouldFill = nCount >= 4 || (hasOpposingPair && nCount >= 3);
+                    } else if (mode === 'smooth') {
+                        shouldFill = nCount >= 5;
+                    } else if (mode === 'fill-cavities') {
+                        shouldFill = nCount >= 4 || (nCount === 3 && !hasOpposingPair);
+                    }
+
+                    if (shouldFill) {
+                        const d = NEIGHBOURS_6[k];
+                        additions.push({
+                            x: v.x + d[0],
+                            y: v.y + d[1],
+                            z: v.z + d[2],
+                            colour: resolveAveragedColourFromMasks(voxels, idx0, idx1, idx2, idx3, idx4, idx5),
+                        });
+                    }
                 }
-                if (!markCandidateSeen(nx, ny, nz)) {
-                    continue;
+            }
+        }
+    } else {
+        const map = index.map!;
+        const seenCandidates = new Set<number>();
+
+        if (mode === 'smooth' || mode === 'erode' || mode === 'bevel') {
+            let keptCount = 0;
+            for (let i = 0; i < voxels.length; ++i) {
+                const v = voxels[i];
+                const p0 = map.has(hashCoord(v.x - 1, v.y, v.z)) ? 1 : 0;
+                const p1 = map.has(hashCoord(v.x + 1, v.y, v.z)) ? 1 : 0;
+                const p2 = map.has(hashCoord(v.x, v.y - 1, v.z)) ? 1 : 0;
+                const p3 = map.has(hashCoord(v.x, v.y + 1, v.z)) ? 1 : 0;
+                const p4 = map.has(hashCoord(v.x, v.y, v.z - 1)) ? 1 : 0;
+                const p5 = map.has(hashCoord(v.x, v.y, v.z + 1)) ? 1 : 0;
+                const nbCount = p0 + p1 + p2 + p3 + p4 + p5;
+                const hasOpposingPair = (p0 & p1) !== 0 || (p2 & p3) !== 0 || (p4 & p5) !== 0;
+
+                let shouldRemove = false;
+                if (mode === 'smooth') {
+                    shouldRemove = nbCount <= 1;
+                } else if (mode === 'erode') {
+                    shouldRemove = nbCount < 6;
+                } else if (mode === 'bevel') {
+                    shouldRemove = nbCount <= 1 || (nbCount <= 3 && !hasOpposingPair);
                 }
-                const { colours, hasOpposingPair } = gatherNeighbourInfo(nx, ny, nz);
-                const nCount = colours.length;
-                let shouldFill = false;
-                if (mode === 'dilate') {
-                    shouldFill = nCount >= 1;
-                } else if (mode === 'close') {
-                    shouldFill = nCount >= 4 || (hasOpposingPair && nCount >= 3);
-                } else if (mode === 'smooth') {
-                    shouldFill = nCount >= 5;
-                } else if (mode === 'fill-cavities') {
-                    // Fill 3-wall inside corners & enclosed pockets without bloating flat faces
-                    shouldFill = nCount >= 4 || (nCount === 3 && !hasOpposingPair);
+
+                if (shouldRemove) {
+                    keepMask[i] = 0;
+                } else {
+                    ++keptCount;
                 }
-                if (shouldFill) {
-                    additions.push({
-                        x: nx,
-                        y: ny,
-                        z: nz,
-                        colour: RGBAUtil.averageLinearAlphaWeighted(...colours),
-                    });
+            }
+            if (keptCount === 0) {
+                keepMask.fill(1);
+                return {
+                    voxels: voxels.map((v) => ({ x: v.x, y: v.y, z: v.z, colour: cloneColour(v.colour) })),
+                    addedCount: 0,
+                    removedCount: 0,
+                };
+            }
+        }
+
+        if (mode === 'close' || mode === 'smooth' || mode === 'dilate' || mode === 'fill-cavities') {
+            for (let i = 0; i < voxels.length; ++i) {
+                const v = voxels[i];
+                for (let k = 0; k < 6; ++k) {
+                    const d = NEIGHBOURS_6[k];
+                    const nx = v.x + d[0];
+                    const ny = v.y + d[1];
+                    const nz = v.z + d[2];
+                    const cHash = hashCoord(nx, ny, nz);
+                    if (map.has(cHash) || seenCandidates.has(cHash)) {
+                        continue;
+                    }
+                    seenCandidates.add(cHash);
+
+                    const idx0 = map.get(hashCoord(nx - 1, ny, nz)) ?? -1;
+                    const idx1 = map.get(hashCoord(nx + 1, ny, nz)) ?? -1;
+                    const idx2 = map.get(hashCoord(nx, ny - 1, nz)) ?? -1;
+                    const idx3 = map.get(hashCoord(nx, ny + 1, nz)) ?? -1;
+                    const idx4 = map.get(hashCoord(nx, ny, nz - 1)) ?? -1;
+                    const idx5 = map.get(hashCoord(nx, ny, nz + 1)) ?? -1;
+
+                    const p0 = idx0 >= 0 ? 1 : 0;
+                    const p1 = idx1 >= 0 ? 1 : 0;
+                    const p2 = idx2 >= 0 ? 1 : 0;
+                    const p3 = idx3 >= 0 ? 1 : 0;
+                    const p4 = idx4 >= 0 ? 1 : 0;
+                    const p5 = idx5 >= 0 ? 1 : 0;
+                    const nCount = p0 + p1 + p2 + p3 + p4 + p5;
+                    const hasOpposingPair = (p0 & p1) !== 0 || (p2 & p3) !== 0 || (p4 & p5) !== 0;
+
+                    let shouldFill = false;
+                    if (mode === 'dilate') {
+                        shouldFill = nCount >= 1;
+                    } else if (mode === 'close') {
+                        shouldFill = nCount >= 4 || (hasOpposingPair && nCount >= 3);
+                    } else if (mode === 'smooth') {
+                        shouldFill = nCount >= 5;
+                    } else if (mode === 'fill-cavities') {
+                        shouldFill = nCount >= 4 || (nCount === 3 && !hasOpposingPair);
+                    }
+                    if (shouldFill) {
+                        additions.push({
+                            x: nx,
+                            y: ny,
+                            z: nz,
+                            colour: resolveAveragedColourFromMasks(voxels, idx0, idx1, idx2, idx3, idx4, idx5),
+                        });
+                    }
                 }
             }
         }
@@ -255,7 +427,7 @@ export function applyVoxelMorphology(
     }
 
     const safePasses = Number.isFinite(passes) ? Math.max(1, Math.min(3, Math.floor(passes))) : 1;
-    let current = voxels.map((v) => ({ x: v.x, y: v.y, z: v.z, colour: cloneColour(v.colour) }));
+    let current: readonly VoxelColourRecord[] = voxels;
     let totalAdded = 0;
     let totalRemoved = 0;
 
@@ -269,8 +441,12 @@ export function applyVoxelMorphology(
         }
     }
 
+    const finalOut = current === voxels ?
+        voxels.map((v) => ({ x: v.x, y: v.y, z: v.z, colour: cloneColour(v.colour) })) :
+        current as VoxelColourRecord[];
+
     return {
-        voxels: current,
+        voxels: finalOut,
         addedCount: totalAdded,
         removedCount: totalRemoved,
     };
@@ -292,7 +468,6 @@ export function computeMirroredVoxels(
     }
 
     const bounds = getBounds(voxels);
-    const coordMap = buildCoordMap(voxels);
     const out: VoxelColourRecord[] = voxels.map((v) => ({
         x: v.x,
         y: v.y,
@@ -300,46 +475,81 @@ export function computeMirroredVoxels(
         colour: cloneColour(v.colour),
     }));
 
-    const seenAdded = new Map<number, Map<number, Set<number>>>();
-    let addedCount = 0;
-
-    const tryAdd = (x: number, y: number, z: number, colour: RGBA) => {
-        if (lookupCoordMap(coordMap, x, y, z) !== -1) {
-            return;
-        }
-        let yMap = seenAdded.get(x);
-        if (!yMap) {
-            yMap = new Map();
-            seenAdded.set(x, yMap);
-        }
-        let zSet = yMap.get(y);
-        if (!zSet) {
-            zSet = new Set();
-            yMap.set(y, zSet);
-        }
-        if (zSet.has(z)) {
-            return;
-        }
-        zSet.add(z);
-        out.push({ x, y, z, colour: cloneColour(colour) });
-        ++addedCount;
-    };
+    const ox = bounds.minX;
+    const oy = bounds.minY;
+    const oz = bounds.minZ;
+    const sx = (bounds.maxX - ox) + 1;
+    const sy = (bounds.maxY - oy) + 1;
+    const sz = (bounds.maxZ - oz) + 1;
+    const totalCells = sx * sy * sz;
 
     const sumX = bounds.minX + bounds.maxX;
     const sumZ = bounds.minZ + bounds.maxZ;
+    let addedCount = 0;
 
-    for (let i = 0; i < voxels.length; ++i) {
-        const v = voxels[i];
-        const mx = sumX - v.x;
-        const mz = sumZ - v.z;
-        if (axis === 'x') {
-            tryAdd(mx, v.y, v.z, v.colour);
-        } else if (axis === 'z') {
-            tryAdd(v.x, v.y, mz, v.colour);
-        } else if (axis === 'xz') {
-            tryAdd(mx, v.y, v.z, v.colour);
-            tryAdd(v.x, v.y, mz, v.colour);
-            tryAdd(mx, v.y, mz, v.colour);
+    if (Number.isFinite(totalCells) && totalCells > 0 && totalCells <= MAX_GRID_CELLS) {
+        const strideZ = sx;
+        const strideY = sx * sz;
+        const occupied = new Uint8Array(totalCells);
+        for (let i = 0; i < voxels.length; ++i) {
+            const v = voxels[i];
+            occupied[(v.y - oy) * strideY + (v.z - oz) * strideZ + (v.x - ox)] = 1;
+        }
+
+        const tryAdd = (x: number, y: number, z: number, colour: RGBA) => {
+            const idx = (y - oy) * strideY + (z - oz) * strideZ + (x - ox);
+            if (occupied[idx] !== 0) {
+                return;
+            }
+            occupied[idx] = 1;
+            out.push({ x, y, z, colour: cloneColour(colour) });
+            ++addedCount;
+        };
+
+        for (let i = 0; i < voxels.length; ++i) {
+            const v = voxels[i];
+            const mx = sumX - v.x;
+            const mz = sumZ - v.z;
+            if (axis === 'x') {
+                tryAdd(mx, v.y, v.z, v.colour);
+            } else if (axis === 'z') {
+                tryAdd(v.x, v.y, mz, v.colour);
+            } else if (axis === 'xz') {
+                tryAdd(mx, v.y, v.z, v.colour);
+                tryAdd(v.x, v.y, mz, v.colour);
+                tryAdd(mx, v.y, mz, v.colour);
+            }
+        }
+    } else {
+        const occupied = new Set<number>();
+        for (let i = 0; i < voxels.length; ++i) {
+            const v = voxels[i];
+            occupied.add(hashCoord(v.x, v.y, v.z));
+        }
+
+        const tryAdd = (x: number, y: number, z: number, colour: RGBA) => {
+            const h = hashCoord(x, y, z);
+            if (occupied.has(h)) {
+                return;
+            }
+            occupied.add(h);
+            out.push({ x, y, z, colour: cloneColour(colour) });
+            ++addedCount;
+        };
+
+        for (let i = 0; i < voxels.length; ++i) {
+            const v = voxels[i];
+            const mx = sumX - v.x;
+            const mz = sumZ - v.z;
+            if (axis === 'x') {
+                tryAdd(mx, v.y, v.z, v.colour);
+            } else if (axis === 'z') {
+                tryAdd(v.x, v.y, mz, v.colour);
+            } else if (axis === 'xz') {
+                tryAdd(mx, v.y, v.z, v.colour);
+                tryAdd(v.x, v.y, mz, v.colour);
+                tryAdd(mx, v.y, mz, v.colour);
+            }
         }
     }
 
@@ -366,7 +576,6 @@ export function computeBasePlinthVoxels(
         }
     }
 
-    const coordMap = buildCoordMap(voxels);
     const out: VoxelColourRecord[] = voxels.map((v) => ({
         x: v.x,
         y: v.y,
@@ -380,12 +589,10 @@ export function computeBasePlinthVoxels(
         if (v.y !== minY) {
             continue;
         }
+        // Cells below minY cannot be occupied yet since minY is the global minimum Y
         for (let dy = 1; dy <= safeThickness; ++dy) {
-            const py = minY - dy;
-            if (lookupCoordMap(coordMap, v.x, py, v.z) === -1) {
-                out.push({ x: v.x, y: py, z: v.z, colour: cloneColour(v.colour) });
-                ++addedCount;
-            }
+            out.push({ x: v.x, y: minY - dy, z: v.z, colour: cloneColour(v.colour) });
+            ++addedCount;
         }
     }
 
@@ -422,7 +629,8 @@ export function computeFloodSolidInterior(shellVoxels: readonly VoxelColourRecor
     const colB = new Float32Array(totalCells);
     const colA = new Float32Array(totalCells);
 
-    const idxOf = (gx: number, gy: number, gz: number) => (gy * sz + gz) * sx + gx;
+    const strideY = sx * sz;
+    const strideZ = sx;
 
     const shellQueue = new Int32Array(totalCells);
     let fillHead = 0;
@@ -430,7 +638,7 @@ export function computeFloodSolidInterior(shellVoxels: readonly VoxelColourRecor
 
     for (let i = 0; i < shellVoxels.length; ++i) {
         const v = shellVoxels[i];
-        const c = idxOf(v.x - ox, v.y - oy, v.z - oz);
+        const c = (v.y - oy) * strideY + (v.z - oz) * strideZ + (v.x - ox);
         state[c] = 1;
         colR[c] = v.colour.r;
         colG[c] = v.colour.g;
@@ -445,9 +653,6 @@ export function computeFloodSolidInterior(shellVoxels: readonly VoxelColourRecor
     let airTail = 0;
     state[0] = 2;
     airQueue[airTail++] = 0;
-
-    const strideY = sx * sz;
-    const strideZ = sx;
 
     while (airHead < airTail) {
         const c = airQueue[airHead++];
@@ -466,7 +671,112 @@ export function computeFloodSolidInterior(shellVoxels: readonly VoxelColourRecor
 
     // 2. Multi-source BFS inward from shell into remaining state === 0 interior cells
     const addedInterior: VoxelColourRecord[] = [];
-    const offsets = [-1, 1, -strideZ, strideZ, -strideY, strideY];
+    const resolveCell = (nc: number, fallbackCell: number) => {
+        const ngx = nc % sx;
+        const nrem = (nc - ngx) / sx;
+        const ngz = nrem % sz;
+        const ngy = (nrem - ngz) / sz;
+
+        let lr = 0;
+        let lg = 0;
+        let lb = 0;
+        let alphaSum = 0;
+        let nbCount = 0;
+
+        if (ngx > 0 && state[nc - 1] === 1) {
+            const nb = nc - 1;
+            const a = colA[nb];
+            const w = a <= 0 ? 0 : (a >= 1 ? 1 : a);
+            lr += RGBAUtil.srgbToLinear(colR[nb]) * w;
+            lg += RGBAUtil.srgbToLinear(colG[nb]) * w;
+            lb += RGBAUtil.srgbToLinear(colB[nb]) * w;
+            alphaSum += w;
+            ++nbCount;
+        }
+        if (ngx + 1 < sx && state[nc + 1] === 1) {
+            const nb = nc + 1;
+            const a = colA[nb];
+            const w = a <= 0 ? 0 : (a >= 1 ? 1 : a);
+            lr += RGBAUtil.srgbToLinear(colR[nb]) * w;
+            lg += RGBAUtil.srgbToLinear(colG[nb]) * w;
+            lb += RGBAUtil.srgbToLinear(colB[nb]) * w;
+            alphaSum += w;
+            ++nbCount;
+        }
+        if (ngz > 0 && state[nc - strideZ] === 1) {
+            const nb = nc - strideZ;
+            const a = colA[nb];
+            const w = a <= 0 ? 0 : (a >= 1 ? 1 : a);
+            lr += RGBAUtil.srgbToLinear(colR[nb]) * w;
+            lg += RGBAUtil.srgbToLinear(colG[nb]) * w;
+            lb += RGBAUtil.srgbToLinear(colB[nb]) * w;
+            alphaSum += w;
+            ++nbCount;
+        }
+        if (ngz + 1 < sz && state[nc + strideZ] === 1) {
+            const nb = nc + strideZ;
+            const a = colA[nb];
+            const w = a <= 0 ? 0 : (a >= 1 ? 1 : a);
+            lr += RGBAUtil.srgbToLinear(colR[nb]) * w;
+            lg += RGBAUtil.srgbToLinear(colG[nb]) * w;
+            lb += RGBAUtil.srgbToLinear(colB[nb]) * w;
+            alphaSum += w;
+            ++nbCount;
+        }
+        if (ngy > 0 && state[nc - strideY] === 1) {
+            const nb = nc - strideY;
+            const a = colA[nb];
+            const w = a <= 0 ? 0 : (a >= 1 ? 1 : a);
+            lr += RGBAUtil.srgbToLinear(colR[nb]) * w;
+            lg += RGBAUtil.srgbToLinear(colG[nb]) * w;
+            lb += RGBAUtil.srgbToLinear(colB[nb]) * w;
+            alphaSum += w;
+            ++nbCount;
+        }
+        if (ngy + 1 < sy && state[nc + strideY] === 1) {
+            const nb = nc + strideY;
+            const a = colA[nb];
+            const w = a <= 0 ? 0 : (a >= 1 ? 1 : a);
+            lr += RGBAUtil.srgbToLinear(colR[nb]) * w;
+            lg += RGBAUtil.srgbToLinear(colG[nb]) * w;
+            lb += RGBAUtil.srgbToLinear(colB[nb]) * w;
+            alphaSum += w;
+            ++nbCount;
+        }
+
+        let resolvedColour: RGBA;
+        if (nbCount === 0) {
+            resolvedColour = {
+                r: colR[fallbackCell],
+                g: colG[fallbackCell],
+                b: colB[fallbackCell],
+                a: colA[fallbackCell],
+            };
+        } else if (alphaSum <= 1e-6) {
+            resolvedColour = { r: 0, g: 0, b: 0, a: 0 };
+        } else {
+            resolvedColour = {
+                r: RGBAUtil.linearToSrgb(lr / alphaSum),
+                g: RGBAUtil.linearToSrgb(lg / alphaSum),
+                b: RGBAUtil.linearToSrgb(lb / alphaSum),
+                a: alphaSum / nbCount,
+            };
+        }
+
+        state[nc] = 1;
+        colR[nc] = resolvedColour.r;
+        colG[nc] = resolvedColour.g;
+        colB[nc] = resolvedColour.b;
+        colA[nc] = resolvedColour.a;
+        shellQueue[fillTail++] = nc;
+
+        addedInterior.push({
+            x: ngx + ox,
+            y: ngy + oy,
+            z: ngz + oz,
+            colour: resolvedColour,
+        });
+    };
 
     while (fillHead < fillTail) {
         const c = shellQueue[fillHead++];
@@ -475,52 +785,12 @@ export function computeFloodSolidInterior(shellVoxels: readonly VoxelColourRecor
         const gz = rem % sz;
         const gy = (rem - gz) / sz;
 
-        const canMove = [
-            gx > 0,
-            gx + 1 < sx,
-            gz > 0,
-            gz + 1 < sz,
-            gy > 0,
-            gy + 1 < sy,
-        ];
-
-        for (let k = 0; k < 6; ++k) {
-            if (!canMove[k]) continue;
-            const nc = c + offsets[k];
-            if (state[nc] !== 0) continue;
-
-            const ngx = nc % sx;
-            const nrem = (nc - ngx) / sx;
-            const ngz = nrem % sz;
-            const ngy = (nrem - ngz) / sz;
-
-            // Average colours of already-resolved 6-neighbours around nc for smooth interior fill
-            const nbColours: RGBA[] = [];
-            if (ngx > 0 && state[nc - 1] === 1) nbColours.push({ r: colR[nc - 1], g: colG[nc - 1], b: colB[nc - 1], a: colA[nc - 1] });
-            if (ngx + 1 < sx && state[nc + 1] === 1) nbColours.push({ r: colR[nc + 1], g: colG[nc + 1], b: colB[nc + 1], a: colA[nc + 1] });
-            if (ngz > 0 && state[nc - strideZ] === 1) nbColours.push({ r: colR[nc - strideZ], g: colG[nc - strideZ], b: colB[nc - strideZ], a: colA[nc - strideZ] });
-            if (ngz + 1 < sz && state[nc + strideZ] === 1) nbColours.push({ r: colR[nc + strideZ], g: colG[nc + strideZ], b: colB[nc + strideZ], a: colA[nc + strideZ] });
-            if (ngy > 0 && state[nc - strideY] === 1) nbColours.push({ r: colR[nc - strideY], g: colG[nc - strideY], b: colB[nc - strideY], a: colA[nc - strideY] });
-            if (ngy + 1 < sy && state[nc + strideY] === 1) nbColours.push({ r: colR[nc + strideY], g: colG[nc + strideY], b: colB[nc + strideY], a: colA[nc + strideY] });
-
-            const resolvedColour = nbColours.length > 0 ?
-                RGBAUtil.averageLinearAlphaWeighted(...nbColours) :
-                { r: colR[c], g: colG[c], b: colB[c], a: colA[c] };
-
-            state[nc] = 1;
-            colR[nc] = resolvedColour.r;
-            colG[nc] = resolvedColour.g;
-            colB[nc] = resolvedColour.b;
-            colA[nc] = resolvedColour.a;
-            shellQueue[fillTail++] = nc;
-
-            addedInterior.push({
-                x: ngx + ox,
-                y: ngy + oy,
-                z: ngz + oz,
-                colour: resolvedColour,
-            });
-        }
+        if (gx > 0 && state[c - 1] === 0) resolveCell(c - 1, c);
+        if (gx + 1 < sx && state[c + 1] === 0) resolveCell(c + 1, c);
+        if (gz > 0 && state[c - strideZ] === 0) resolveCell(c - strideZ, c);
+        if (gz + 1 < sz && state[c + strideZ] === 0) resolveCell(c + strideZ, c);
+        if (gy > 0 && state[c - strideY] === 0) resolveCell(c - strideY, c);
+        if (gy + 1 < sy && state[c + strideY] === 0) resolveCell(c + strideY, c);
     }
 
     return addedInterior;

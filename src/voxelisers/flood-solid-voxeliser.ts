@@ -5,7 +5,12 @@ import { VoxelMesh } from '../voxel_mesh';
 import { computeFloodSolidInterior } from '../voxel_postprocess';
 import { VoxeliseParams } from '../worker_types';
 import { IVoxeliser } from './base-voxeliser';
-import { closestPointOnTriangle, triangleIntersectsAabb } from './voxel_algos_math';
+import {
+    closestPointOnTriangleCoords,
+    prepareTriSat,
+    SimpleVec3,
+    triSatIntersectsBoxPrecomputed,
+} from './voxel_algos_math';
 
 /**
  * Watertight 3D Flood-Fill Solid Volume voxeliser.
@@ -16,6 +21,8 @@ import { closestPointOnTriangle, triangleIntersectsAabb } from './voxel_algos_ma
 export class FloodSolidVoxeliser extends IVoxeliser {
     protected override _voxelise(mesh: Mesh, voxeliseParams: VoxeliseParams.Input): VoxelMesh {
         const voxelMesh = new VoxelMesh(voxeliseParams);
+        const multisample = voxeliseParams.useMultisampleColouring;
+        const isFirstRule = voxelMesh.getOverlapRule() === 'first';
 
         const meshDimensions = mesh.getBounds().getDimensions();
         let scale: number;
@@ -41,15 +48,17 @@ export class FloodSolidVoxeliser extends IVoxeliser {
 
         const numTris = mesh.getTriangleCount();
         const taskHandle = ProgressManager.Get.start('Voxelising');
+        const cp: SimpleVec3 = { x: 0, y: 0, z: 0 };
 
         for (let triIndex = 0; triIndex < numTris; ++triIndex) {
             if ((triIndex & 63) === 0) {
                 ProgressManager.Get.progress(taskHandle, 0.7 * (triIndex / Math.max(1, numTris)));
             }
 
-            const uvTri = mesh.getUVTriangle(triIndex);
-            const materialName = mesh.getMaterialByTriangle(triIndex);
+            const uvTri = this._getCachedUVTriangle(mesh, triIndex);
+            const materialName = this._getCachedMaterial(mesh, triIndex);
             const { v0, v1, v2 } = uvTri;
+            const sat = prepareTriSat(v0, v1, v2);
 
             const minX = Math.ceil(Math.min(v0.x, v1.x, v2.x) - 0.5);
             const maxX = Math.floor(Math.max(v0.x, v1.x, v2.x) + 0.5);
@@ -61,37 +70,44 @@ export class FloodSolidVoxeliser extends IVoxeliser {
             for (let gx = minX; gx <= maxX; ++gx) {
                 for (let gy = minY; gy <= maxY; ++gy) {
                     for (let gz = minZ; gz <= maxZ; ++gz) {
-                        const boxCenter = { x: gx, y: gy, z: gz };
-                        if (!triangleIntersectsAabb(v0, v1, v2, boxCenter, 0.5)) {
+                        if (isFirstRule && voxelMesh.isVoxelAtCoords(gx, gy, gz)) {
                             continue;
                         }
-                        const cp = closestPointOnTriangle(boxCenter, v0, v1, v2);
-                        const voxelColour = this._getVoxelColour(
+                        if (!triSatIntersectsBoxPrecomputed(sat, gx, gy, gz, 0.5)) {
+                            continue;
+                        }
+                        closestPointOnTriangleCoords(gx, gy, gz, sat.ax, sat.ay, sat.az, sat.bx, sat.by, sat.bz, sat.cx, sat.cy, sat.cz, cp);
+                        const voxelColour = this._getVoxelColourAtCoords(
                             mesh,
                             uvTri,
                             materialName,
-                            new Vector3(cp.x, cp.y, cp.z),
-                            voxeliseParams.useMultisampleColouring,
+                            cp.x, cp.y, cp.z,
+                            multisample,
                         );
-                        voxelMesh.addVoxel(new Vector3(gx, gy, gz), voxelColour);
+                        voxelMesh.addVoxelAtCoords(gx, gy, gz, voxelColour);
                     }
                 }
             }
         }
 
         ProgressManager.Get.progress(taskHandle, 0.75);
-        const shellVoxels = voxelMesh.getVoxels().map((v) => ({
-            x: v.position.x,
-            y: v.position.y,
-            z: v.position.z,
-            colour: v.colour,
-        }));
+        const existing = voxelMesh.getVoxels();
+        const shellVoxels = new Array<{ x: number; y: number; z: number; colour: typeof existing[0]['colour'] }>(existing.length);
+        for (let i = 0; i < existing.length; ++i) {
+            const v = existing[i];
+            shellVoxels[i] = {
+                x: v.position.x,
+                y: v.position.y,
+                z: v.position.z,
+                colour: v.colour,
+            };
+        }
         const interiorVoxels = computeFloodSolidInterior(shellVoxels);
         ProgressManager.Get.progress(taskHandle, 0.9);
 
         for (let i = 0; i < interiorVoxels.length; ++i) {
             const iv = interiorVoxels[i];
-            voxelMesh.addVoxel(new Vector3(iv.x, iv.y, iv.z), iv.colour);
+            voxelMesh.addVoxelAtCoords(iv.x, iv.y, iv.z, iv.colour);
         }
 
         ProgressManager.Get.end(taskHandle);

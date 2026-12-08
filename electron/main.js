@@ -1,9 +1,56 @@
-const { app, BrowserWindow, shell, Menu } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Menu } = require('electron');
 const path = require('path');
 
 let mainWindow = null;
 
 const fs = require('fs');
+const MAX_SETTINGS_BYTES = 1024 * 1024;
+
+function getSettingsFilePath() {
+    return path.join(app.getPath('userData'), 'experimental-settings.json');
+}
+
+function registerSettingsIpcHandlers() {
+    ipcMain.on('ots:read-settings-sync', (event) => {
+        try {
+            const filePath = getSettingsFilePath();
+            if (!fs.existsSync(filePath)) {
+                event.returnValue = null;
+                return;
+            }
+            const stat = fs.statSync(filePath);
+            if (!stat.isFile() || stat.size > MAX_SETTINGS_BYTES) {
+                event.returnValue = null;
+                return;
+            }
+            event.returnValue = fs.readFileSync(filePath, 'utf8');
+        } catch (err) {
+            console.error('[Electron] Failed to read experimental settings:', err);
+            event.returnValue = null;
+        }
+    });
+
+    ipcMain.handle('ots:write-settings', async (_event, rawJson) => {
+        try {
+            if (typeof rawJson !== 'string' || Buffer.byteLength(rawJson, 'utf8') > MAX_SETTINGS_BYTES) {
+                return false;
+            }
+            JSON.parse(rawJson);
+            const filePath = getSettingsFilePath();
+            const dir = path.dirname(filePath);
+            if (!fs.existsSync(dir)) {
+                fs.mkdirSync(dir, { recursive: true });
+            }
+            const tmpPath = `${filePath}.tmp`;
+            fs.writeFileSync(tmpPath, rawJson, 'utf8');
+            fs.renameSync(tmpPath, filePath);
+            return true;
+        } catch (err) {
+            console.error('[Electron] Failed to write experimental settings:', err);
+            return false;
+        }
+    });
+}
 
 function getIconPath() {
     const candidates = [
@@ -28,6 +75,7 @@ function createWindow() {
         ...(iconPath ? { icon: iconPath } : {}),
         backgroundColor: '#1a1a1a',
         webPreferences: {
+            preload: path.join(__dirname, 'preload.js'),
             nodeIntegration: false,
             contextIsolation: false,
             webSecurity: false, // Allows web workers and local assets with file:// protocol
@@ -67,6 +115,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+    registerSettingsIpcHandlers();
     createWindow();
 
     app.on('activate', () => {

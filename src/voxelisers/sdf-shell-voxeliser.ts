@@ -4,7 +4,7 @@ import { Vector3 } from '../vector';
 import { VoxelMesh } from '../voxel_mesh';
 import { VoxeliseParams } from '../worker_types';
 import { IVoxeliser } from './base-voxeliser';
-import { distanceSquaredToTriangle } from './voxel_algos_math';
+import { distanceSquaredToTriangleCoords, SimpleVec3 } from './voxel_algos_math';
 
 interface SdfCellEntry {
     gx: number;
@@ -27,6 +27,8 @@ interface SdfCellEntry {
 export class SdfShellVoxeliser extends IVoxeliser {
     protected override _voxelise(mesh: Mesh, voxeliseParams: VoxeliseParams.Input): VoxelMesh {
         const voxelMesh = new VoxelMesh(voxeliseParams);
+        const multisample = voxeliseParams.useMultisampleColouring;
+        const isFirstRule = voxelMesh.getOverlapRule() === 'first';
 
         const meshDimensions = mesh.getBounds().getDimensions();
         let scale: number;
@@ -52,73 +54,90 @@ export class SdfShellVoxeliser extends IVoxeliser {
 
         const surfaceRadius = Math.max(0.5, Math.min(2.5, voxeliseParams.surfaceRadius ?? 0.75));
         const radiusSq = surfaceRadius * surfaceRadius;
+        const planeRejectSq = radiusSq + 1e-9;
         const pad = Math.ceil(surfaceRadius);
         const tieEps = 1e-4;
 
-        const cells = new Map<number, Map<number, Map<number, SdfCellEntry>>>();
-        const getOrCreateCell = (gx: number, gy: number, gz: number): SdfCellEntry | undefined => {
-            return cells.get(gx)?.get(gy)?.get(gz);
-        };
-        const setCell = (entry: SdfCellEntry) => {
-            let yMap = cells.get(entry.gx);
-            if (!yMap) {
-                yMap = new Map();
-                cells.set(entry.gx, yMap);
-            }
-            let zMap = yMap.get(entry.gy);
-            if (!zMap) {
-                zMap = new Map();
-                yMap.set(entry.gy, zMap);
-            }
-            zMap.set(entry.gz, entry);
-        };
-
+        const cells = new Map<number, SdfCellEntry>();
         const numTris = mesh.getTriangleCount();
         const taskHandle = ProgressManager.Get.start('Voxelising');
+        const closestScratch: SimpleVec3 = { x: 0, y: 0, z: 0 };
 
         for (let triIndex = 0; triIndex < numTris; ++triIndex) {
             if ((triIndex & 63) === 0) {
                 ProgressManager.Get.progress(taskHandle, 0.75 * (triIndex / Math.max(1, numTris)));
             }
 
-            const uvTri = mesh.getUVTriangle(triIndex);
+            const uvTri = this._getCachedUVTriangle(mesh, triIndex);
             const { v0, v1, v2 } = uvTri;
+            const ax = v0.x; const ay = v0.y; const az = v0.z;
+            const bx = v1.x; const by = v1.y; const bz = v1.z;
+            const cx = v2.x; const cy = v2.y; const cz = v2.z;
 
-            const minX = Math.floor(Math.min(v0.x, v1.x, v2.x) - pad);
-            const maxX = Math.ceil(Math.max(v0.x, v1.x, v2.x) + pad);
-            const minY = Math.floor(Math.min(v0.y, v1.y, v2.y) - pad);
-            const maxY = Math.ceil(Math.max(v0.y, v1.y, v2.y) + pad);
-            const minZ = Math.floor(Math.min(v0.z, v1.z, v2.z) - pad);
-            const maxZ = Math.ceil(Math.max(v0.z, v1.z, v2.z) + pad);
+            // Precompute triangle unit normal for instant perpendicular plane distance rejection
+            const abx = bx - ax; const aby = by - ay; const abz = bz - az;
+            const acx = cx - ax; const acy = cy - ay; const acz = cz - az;
+            const nx = aby * acz - abz * acy;
+            const ny = abz * acx - abx * acz;
+            const nz = abx * acy - aby * acx;
+            const nLenSq = nx * nx + ny * ny + nz * nz;
+            let unx = 0; let uny = 0; let unz = 0;
+            const hasNormal = nLenSq > 1e-12;
+            if (hasNormal) {
+                const invN = 1.0 / Math.sqrt(nLenSq);
+                unx = nx * invN;
+                uny = ny * invN;
+                unz = nz * invN;
+            }
+
+            const minX = Math.floor(Math.min(ax, bx, cx) - pad);
+            const maxX = Math.ceil(Math.max(ax, bx, cx) + pad);
+            const minY = Math.floor(Math.min(ay, by, cy) - pad);
+            const maxY = Math.ceil(Math.max(ay, by, cy) + pad);
+            const minZ = Math.floor(Math.min(az, bz, cz) - pad);
+            const maxZ = Math.ceil(Math.max(az, bz, cz) + pad);
 
             for (let gx = minX; gx <= maxX; ++gx) {
+                const dxBase = (gx - ax) * unx;
                 for (let gy = minY; gy <= maxY; ++gy) {
+                    const dyBase = dxBase + (gy - ay) * uny;
                     for (let gz = minZ; gz <= maxZ; ++gz) {
-                        const { distSq, closest } = distanceSquaredToTriangle(
-                            { x: gx, y: gy, z: gz },
-                            v0,
-                            v1,
-                            v2,
+                        if (hasNormal) {
+                            const pd = dyBase + (gz - az) * unz;
+                            if (pd * pd > planeRejectSq) {
+                                continue;
+                            }
+                        }
+
+                        const hash = VoxelMesh.hashCoords(gx, gy, gz);
+                        const existing = cells.get(hash);
+                        const maxRelevantSq = existing ? Math.min(radiusSq, existing.bestDistSq + tieEps) : radiusSq;
+
+                        const distSq = distanceSquaredToTriangleCoords(
+                            gx, gy, gz,
+                            ax, ay, az,
+                            bx, by, bz,
+                            cx, cy, cz,
+                            closestScratch,
                         );
-                        if (distSq > radiusSq) {
+                        if (distSq > maxRelevantSq) {
                             continue;
                         }
 
-                        const existing = getOrCreateCell(gx, gy, gz);
-                        const hit = { triIndex, cpX: closest.x, cpY: closest.y, cpZ: closest.z };
                         if (!existing) {
-                            setCell({
+                            cells.set(hash, {
                                 gx,
                                 gy,
                                 gz,
                                 bestDistSq: distSq,
-                                hits: [hit],
+                                hits: [{ triIndex, cpX: closestScratch.x, cpY: closestScratch.y, cpZ: closestScratch.z }],
                             });
                         } else if (distSq < existing.bestDistSq - tieEps) {
                             existing.bestDistSq = distSq;
-                            existing.hits = [hit];
-                        } else if (Math.abs(distSq - existing.bestDistSq) <= tieEps && existing.hits.length < 4) {
-                            existing.hits.push(hit);
+                            existing.hits.length = 1;
+                            existing.hits[0] = { triIndex, cpX: closestScratch.x, cpY: closestScratch.y, cpZ: closestScratch.z };
+                        } else if (existing.hits.length < 4) {
+                            existing.hits.push({ triIndex, cpX: closestScratch.x, cpY: closestScratch.y, cpZ: closestScratch.z });
                         }
                     }
                 }
@@ -126,35 +145,30 @@ export class SdfShellVoxeliser extends IVoxeliser {
         }
 
         let processed = 0;
-        let totalEntries = 0;
-        cells.forEach((yMap) => yMap.forEach((zMap) => {
-            totalEntries += zMap.size;
-        }));
+        const totalEntries = Math.max(1, cells.size);
 
-        cells.forEach((yMap) => {
-            yMap.forEach((zMap) => {
-                zMap.forEach((entry) => {
-                    if ((processed & 255) === 0 && totalEntries > 0) {
-                        ProgressManager.Get.progress(taskHandle, 0.75 + 0.25 * (processed / totalEntries));
-                    }
-                    ++processed;
+        cells.forEach((entry) => {
+            if ((processed & 255) === 0) {
+                ProgressManager.Get.progress(taskHandle, 0.75 + 0.25 * (processed / totalEntries));
+            }
+            ++processed;
 
-                    const pos = new Vector3(entry.gx, entry.gy, entry.gz);
-                    for (let i = 0; i < entry.hits.length; ++i) {
-                        const hit = entry.hits[i];
-                        const uvTri = mesh.getUVTriangle(hit.triIndex);
-                        const materialName = mesh.getMaterialByTriangle(hit.triIndex);
-                        const voxelColour = this._getVoxelColour(
-                            mesh,
-                            uvTri,
-                            materialName,
-                            new Vector3(hit.cpX, hit.cpY, hit.cpZ),
-                            voxeliseParams.useMultisampleColouring,
-                        );
-                        voxelMesh.addVoxel(pos, voxelColour);
-                    }
-                });
-            });
+            for (let i = 0; i < entry.hits.length; ++i) {
+                const hit = entry.hits[i];
+                const uvTri = this._getCachedUVTriangle(mesh, hit.triIndex);
+                const materialName = this._getCachedMaterial(mesh, hit.triIndex);
+                const voxelColour = this._getVoxelColourAtCoords(
+                    mesh,
+                    uvTri,
+                    materialName,
+                    hit.cpX, hit.cpY, hit.cpZ,
+                    multisample,
+                );
+                voxelMesh.addVoxelAtCoords(entry.gx, entry.gy, entry.gz, voxelColour);
+                if (isFirstRule && voxelColour.a > 0) {
+                    break;
+                }
+            }
         });
 
         ProgressManager.Get.end(taskHandle);

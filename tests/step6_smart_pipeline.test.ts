@@ -6,12 +6,14 @@ import { Atlas, TAtlasBlock } from '../src/atlas';
 import { AtlasPalette, EFaceVisibility } from '../src/block_assigner';
 import { BlockMesh } from '../src/block_mesh';
 import { Localiser } from '../src/localiser';
+import { MaterialType, Mesh, SolidMaterial } from '../src/mesh';
 import { Renderer } from '../src/renderer';
 import { PreviewComponent } from '../src/ui/components/preview';
 import { UI } from '../src/ui/layout';
 import { ColourSpace, UV } from '../src/util';
 import { Vector3 } from '../src/vector';
 import { VoxelMesh } from '../src/voxel_mesh';
+import { VoxeliserFactory } from '../src/voxelisers/voxelisers';
 import { TEST_PREAMBLE } from './preamble';
 
 TEST_PREAMBLE();
@@ -382,7 +384,7 @@ test('Step 6: _pruneRareOutlierBlocks enforces fallable replacement and batch sw
     expect(swapRes.replacedCount).toBe(60);
 });
 
-test('BlockMesh Assign incorporates Block 2.5 sceneLighting shadows and delightMode for nearest-colour and dichrome', () => {
+test('Step 3 Voxelise bakes Block 2.5 sceneLighting & shadows so BlockMesh Assign selects shadowed vs lit blocks directly', () => {
     const mockBlocks = new Map<string, TAtlasBlock>([
         ['minecraft:black_concrete', makeMockAtlasBlock('minecraft:black_concrete', 0.08, 0.08, 0.10)],
         ['minecraft:gray_concrete', makeMockAtlasBlock('minecraft:gray_concrete', 0.30, 0.30, 0.32)],
@@ -395,11 +397,50 @@ test('BlockMesh Assign incorporates Block 2.5 sceneLighting shadows and delightM
     } as unknown as Atlas);
 
     try {
-        const voxelMesh = new VoxelMesh({ voxelOverlapRule: 'dominant', enableAmbientOcclusion: false });
-        // Roof blocker at (0, 4, 0) casting shadow down onto (0, 0, 0); (4, 0, 0) is open to light.
-        voxelMesh.addVoxel(new Vector3(0, 4, 0), { r: 0.72, g: 0.72, b: 0.72, a: 1 });
-        voxelMesh.addVoxel(new Vector3(0, 0, 0), { r: 0.72, g: 0.72, b: 0.72, a: 1 });
-        voxelMesh.addVoxel(new Vector3(4, 0, 0), { r: 0.72, g: 0.72, b: 0.72, a: 1 });
+        const vertices: Vector3[] = [];
+        const normals: Vector3[] = [];
+        const tris: Array<{
+            positionIndices: { x: number; y: number; z: number };
+            normalIndices: { x: number; y: number; z: number };
+            material: string;
+        }> = [];
+        const addBox = (minX: number, minY: number, minZ: number, maxX: number, maxY: number, maxZ: number) => {
+            const faces: Array<{ corners: [number, number, number][]; n: [number, number, number] }> = [
+                { corners: [[minX, maxY, minZ], [minX, maxY, maxZ], [maxX, maxY, maxZ], [maxX, maxY, minZ]], n: [0, 1, 0] },
+                { corners: [[minX, minY, maxZ], [minX, minY, minZ], [maxX, minY, minZ], [maxX, minY, maxZ]], n: [0, -1, 0] },
+                { corners: [[maxX, minY, minZ], [maxX, maxY, minZ], [maxX, maxY, maxZ], [maxX, minY, maxZ]], n: [1, 0, 0] },
+                { corners: [[minX, minY, maxZ], [minX, maxY, maxZ], [minX, maxY, minZ], [minX, minY, minZ]], n: [-1, 0, 0] },
+                { corners: [[minX, minY, maxZ], [minX, minY, maxZ], [maxX, maxY, maxZ], [minX, maxY, maxZ]], n: [0, 0, 1] },
+                { corners: [[maxX, minY, minZ], [minX, minY, minZ], [maxX, maxY, minZ], [maxX, maxY, minZ]], n: [0, 0, -1] },
+            ];
+            for (const f of faces) {
+                const vBase = vertices.length;
+                const nIdx = normals.length;
+                normals.push(new Vector3(f.n[0], f.n[1], f.n[2]));
+                for (const c of f.corners) {
+                    vertices.push(new Vector3(c[0], c[1], c[2]));
+                }
+                tris.push({
+                    positionIndices: { x: vBase, y: vBase + 1, z: vBase + 2 },
+                    normalIndices: { x: nIdx, y: nIdx, z: nIdx },
+                    material: 'mat',
+                });
+                tris.push({
+                    positionIndices: { x: vBase, y: vBase + 2, z: vBase + 3 },
+                    normalIndices: { x: nIdx, y: nIdx, z: nIdx },
+                    material: 'mat',
+                });
+            }
+        };
+        addBox(-0.5, -0.45, -0.5, 0.5, -0.25, 0.5);
+        addBox(-0.4, 0.05, -0.45, -0.15, 0.35, 0.45);
+        const mat: SolidMaterial = {
+            type: MaterialType.solid,
+            colour: { r: 0.72, g: 0.72, b: 0.72, a: 1 },
+            canBeTextured: false,
+            needsAttention: false,
+        };
+        const mesh = new Mesh(vertices, normals, [], tris, new Map([['mat', mat]]));
 
         const dirLight = {
             id: 'light-dir-1',
@@ -420,7 +461,36 @@ test('BlockMesh Assign incorporates Block 2.5 sceneLighting shadows and delightM
             shadowBias: 0.004,
         };
 
-        const nearestMesh = BlockMesh.createFromVoxelMesh(voxelMesh, {
+        const bakedVoxelMesh = VoxeliserFactory.GetVoxeliser('bvh-ray').voxelise(mesh, {
+            constraintAxis: 'y',
+            voxeliser: 'bvh-ray',
+            size: 20,
+            useMultisampleColouring: false,
+            enableAmbientOcclusion: false,
+            voxelOverlapRule: 'average',
+            sceneLighting: {
+                delightMode: false,
+                delightBrightness: 0,
+                lights: [dirLight],
+            },
+        });
+
+        let shadowedPos: Vector3 | null = null;
+        let litPos: Vector3 | null = null;
+        for (const v of bakedVoxelMesh.getVoxels()) {
+            if (v.position.y >= -7 && v.position.y <= -4 && Math.abs(v.position.z) <= 2) {
+                if (v.position.x <= -3 && v.position.x >= -7 && !shadowedPos) {
+                    shadowedPos = v.position;
+                }
+                if (v.position.x >= 4 && v.position.x <= 8 && !litPos) {
+                    litPos = v.position;
+                }
+            }
+        }
+        expect(shadowedPos).not.toBeNull();
+        expect(litPos).not.toBeNull();
+
+        const nearestMesh = BlockMesh.createFromVoxelMesh(bakedVoxelMesh, {
             textureAtlas: 'vanilla',
             blockPalette: [
                 'minecraft:black_concrete',
@@ -443,19 +513,13 @@ test('BlockMesh Assign incorporates Block 2.5 sceneLighting shadows and delightM
             lightingLightBlock: 'minecraft:glowstone',
             contextualAveraging: false,
             errorWeight: 0,
-            sceneLighting: {
-                delightMode: true,
-                lights: [dirLight],
-                gridOffset: { x: 0, y: 0, z: 0 },
-                voxelSize: 0.1,
-            },
         });
 
-        const shadowedBlock = nearestMesh.getBlockAt(new Vector3(0, 0, 0))!.blockInfo;
-        const litBlock = nearestMesh.getBlockAt(new Vector3(4, 0, 0))!.blockInfo;
+        const shadowedBlock = nearestMesh.getBlockAt(shadowedPos!)!.blockInfo;
+        const litBlock = nearestMesh.getBlockAt(litPos!)!.blockInfo;
         expect(litBlock.colour.r).toBeGreaterThan(shadowedBlock.colour.r + 0.35);
 
-        const dichromeMesh = BlockMesh.createFromVoxelMesh(voxelMesh, {
+        const dichromeMesh = BlockMesh.createFromVoxelMesh(bakedVoxelMesh, {
             textureAtlas: 'vanilla',
             blockPalette: ['minecraft:black_concrete', 'minecraft:white_concrete'],
             blockSelectionAlgorithm: 'dichrome',
@@ -474,15 +538,9 @@ test('BlockMesh Assign incorporates Block 2.5 sceneLighting shadows and delightM
             lightingLightBlock: 'minecraft:glowstone',
             contextualAveraging: false,
             errorWeight: 0,
-            sceneLighting: {
-                delightMode: false,
-                lights: [dirLight],
-                gridOffset: { x: 0, y: 0, z: 0 },
-                voxelSize: 0.1,
-            },
         });
-        expect(dichromeMesh.getBlockAt(new Vector3(0, 0, 0))!.blockInfo.name).toBe('minecraft:black_concrete');
-        expect(dichromeMesh.getBlockAt(new Vector3(4, 0, 0))!.blockInfo.name).toBe('minecraft:white_concrete');
+        expect(dichromeMesh.getBlockAt(shadowedPos!)!.blockInfo.name).toBe('minecraft:black_concrete');
+        expect(dichromeMesh.getBlockAt(litPos!)!.blockInfo.name).toBe('minecraft:white_concrete');
     } finally {
         spyAtlas.mockRestore();
     }

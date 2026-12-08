@@ -11,12 +11,14 @@ import {
     createDefaultSceneLight,
     delightRgb,
     directionToRotationDeg,
+    evaluateCpuSceneLightingForMeshSample,
     evaluateCpuSceneLightingForVoxel,
     getLightDirectionFromRotation,
     hitTestSceneLights,
     MAX_SCENE_LIGHTS,
     packSceneLightUniforms,
     patchSceneLight,
+    WorldShadowBvh,
 } from './scene_lights';
 import { Vector3 } from './vector';
 
@@ -278,3 +280,80 @@ test('computeLightShadowMatrix returns finite 16-element matrix and computeMonot
     assert.deepEqual(computeMonotoneLightButtonState(false), { pressed: false, ariaPressed: 'false' });
     assert.deepEqual(computeMonotoneLightButtonState(true), { pressed: true, ariaPressed: 'true' });
 });
+
+test('delightRgb preserves midtones at offset 0 and smoothly darkens/brightens via delightBrightness', () => {
+    const [mr0, mg0, mb0] = delightRgb(0.45, 0.35, 0.28, 0);
+    // Midtones should stay natural instead of washing out bright
+    assert.ok(Math.abs(mr0 - 0.45) < 0.04, `Expected midtone red ~0.45, got ${mr0}`);
+    assert.ok(Math.abs(mg0 - 0.35) < 0.04, `Expected midtone green ~0.35, got ${mg0}`);
+
+    const [mrDark, mgDark, mbDark] = delightRgb(0.45, 0.35, 0.28, -0.6);
+    const [mrBright, mgBright, mbBright] = delightRgb(0.45, 0.35, 0.28, 0.6);
+    assert.ok(mrDark < mr0 && mgDark < mg0 && mbDark < mb0, 'Negative brightness should darken');
+    assert.ok(mrBright > mr0 && mgBright > mg0 && mbBright > mb0, 'Positive brightness should brighten');
+
+    // Pure black stays black even with positive brightness boost
+    const [br, bg, bb] = delightRgb(0, 0, 0, 0.75);
+    assert.ok(br < 0.01 && bg < 0.01 && bb < 0.01);
+});
+
+test('evaluateCpuSceneLightingForMeshSample shades surface normals and applies shadow ray occlusion', () => {
+    const light = patchSceneLight(createDefaultSceneLight([], { x: 0, y: 0, z: 0 }, 1.0), {
+        type: 'directional',
+        rotationDeg: { x: 90, y: 0, z: 0 },
+        intensity: 2.0,
+        castShadows: true,
+        shadowStrength: 1.0,
+        shadowSoftness: 0.0,
+    });
+
+    const litTop = evaluateCpuSceneLightingForMeshSample({
+        worldPos: { x: 0, y: 0, z: 0 },
+        worldNormal: { x: 0, y: 1, z: 0 },
+        rawColour: { r: 0.8, g: 0.8, b: 0.8, a: 1 },
+        delightMode: false,
+        lights: [light],
+        isShadowRayBlocked: () => false,
+    });
+    const shadowedTop = evaluateCpuSceneLightingForMeshSample({
+        worldPos: { x: 0, y: 0, z: 0 },
+        worldNormal: { x: 0, y: 1, z: 0 },
+        rawColour: { r: 0.8, g: 0.8, b: 0.8, a: 1 },
+        delightMode: false,
+        lights: [light],
+        isShadowRayBlocked: () => true,
+    });
+    assert.ok(litTop.r > shadowedTop.r * 2.0);
+});
+
+test('WorldShadowBvh detects blockers, skips origin triangle, and respects maxDist', () => {
+    const tris = [
+        // Triangle 0: receiver floor at y = 0
+        { v0: { x: -1, y: 0, z: -1 }, v1: { x: 1, y: 0, z: -1 }, v2: { x: 0, y: 0, z: 1 } },
+        // Triangle 1: blocker quad half-1 at y = 0.5
+        { v0: { x: -0.5, y: 0.5, z: -0.5 }, v1: { x: 0.5, y: 0.5, z: -0.5 }, v2: { x: 0.5, y: 0.5, z: 0.5 } },
+    ];
+    const bvh = new WorldShadowBvh(tris.length, (i) => tris[i]);
+
+    // Straight up (dx=0, dz=0) from receiver should hit blocker
+    assert.equal(
+        bvh.isRayBlocked({ x: 0.1, y: 0.0, z: -0.1 }, { x: 0, y: 1, z: 0 }, 10, 0),
+        true,
+    );
+    // Skipping the blocker triangle itself should not self-occlude
+    assert.equal(
+        bvh.isRayBlocked({ x: 0.1, y: 0.5, z: -0.1 }, { x: 0, y: 1, z: 0 }, 10, 1),
+        false,
+    );
+    // Light closer than blocker (maxDist < 0.5) should not be occluded
+    assert.equal(
+        bvh.isRayBlocked({ x: 0.1, y: 0.0, z: -0.1 }, { x: 0, y: 1, z: 0 }, 0.3, 0),
+        false,
+    );
+    // Ray aimed outside blocker x/z should pass freely
+    assert.equal(
+        bvh.isRayBlocked({ x: 0.9, y: 0.0, z: -0.9 }, { x: 0, y: 1, z: 0 }, 10, 0),
+        false,
+    );
+});
+

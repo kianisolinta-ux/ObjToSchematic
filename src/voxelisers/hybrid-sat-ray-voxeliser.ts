@@ -1,7 +1,7 @@
-import { RGBA, RGBAUtil } from '../colour';
+import { RGBAUtil } from '../colour';
 import { Mesh } from '../mesh';
 import { ProgressManager } from '../progress';
-import { Axes, axesToDirection, Ray } from '../ray';
+import { Axes } from '../ray';
 import { LOG } from '../util/log_util';
 import { Vector3 } from '../vector';
 import { VoxelMesh } from '../voxel_mesh';
@@ -9,13 +9,26 @@ import { VoxeliseParams } from '../worker_types';
 import { IVoxeliser } from './base-voxeliser';
 import {
     buildSolidIntervalsFromCrossings,
-    closestPointOnTriangle,
-    interpolateSpanColour,
+    closestPointOnTriangleCoords,
+    prepareTriSat,
     ScanlineCrossing,
-    triangleIntersectsAabb,
+    SimpleVec3,
+    triSatIntersectsBoxPrecomputed,
 } from './voxel_algos_math';
+import { VoxelRayBvh } from './voxel_ray_bvh';
 
-const bvhtree = require('bvh-tree');
+const MAX_DENSE_VOTE_CELLS = 24_000_000;
+
+interface VoteEntry {
+    count: number;
+    x: number;
+    y: number;
+    z: number;
+    lr: number;
+    lg: number;
+    lb: number;
+    alphaSum: number;
+}
 
 /**
  * Hybrid SAT Surface + 3-Axis BVH Solid Voxeliser:
@@ -25,6 +38,8 @@ const bvhtree = require('bvh-tree');
 export class HybridSatRayVoxeliser extends IVoxeliser {
     protected override _voxelise(mesh: Mesh, voxeliseParams: VoxeliseParams.Input): VoxelMesh {
         const voxelMesh = new VoxelMesh(voxeliseParams);
+        const multisample = voxeliseParams.useMultisampleColouring;
+        const isFirstRule = voxelMesh.getOverlapRule() === 'first';
 
         const meshDimensions = mesh.getBounds().getDimensions();
         let scale: number;
@@ -50,20 +65,18 @@ export class HybridSatRayVoxeliser extends IVoxeliser {
 
         const numTris = mesh.getTriangleCount();
         const taskHandle = ProgressManager.Get.start('Voxelising');
+        const cp: SimpleVec3 = { x: 0, y: 0, z: 0 };
 
         // Pass 1: Conservative SAT surface rasterisation
-        const triangles = Array<{ x: number; y: number; z: number }[]>(numTris);
         for (let triIndex = 0; triIndex < numTris; ++triIndex) {
             if ((triIndex & 63) === 0) {
                 ProgressManager.Get.progress(taskHandle, 0.45 * (triIndex / Math.max(1, numTris)));
             }
 
-            const posData = mesh.getVertices(triIndex);
-            triangles[triIndex] = [posData.v0, posData.v1, posData.v2];
-
-            const uvTri = mesh.getUVTriangle(triIndex);
-            const materialName = mesh.getMaterialByTriangle(triIndex);
+            const uvTri = this._getCachedUVTriangle(mesh, triIndex);
+            const materialName = this._getCachedMaterial(mesh, triIndex);
             const { v0, v1, v2 } = uvTri;
+            const sat = prepareTriSat(v0, v1, v2);
 
             const minX = Math.ceil(Math.min(v0.x, v1.x, v2.x) - 0.5);
             const maxX = Math.floor(Math.max(v0.x, v1.x, v2.x) + 0.5);
@@ -75,19 +88,21 @@ export class HybridSatRayVoxeliser extends IVoxeliser {
             for (let gx = minX; gx <= maxX; ++gx) {
                 for (let gy = minY; gy <= maxY; ++gy) {
                     for (let gz = minZ; gz <= maxZ; ++gz) {
-                        const boxCenter = { x: gx, y: gy, z: gz };
-                        if (!triangleIntersectsAabb(v0, v1, v2, boxCenter, 0.5)) {
+                        if (isFirstRule && voxelMesh.isVoxelAtCoords(gx, gy, gz)) {
                             continue;
                         }
-                        const cp = closestPointOnTriangle(boxCenter, v0, v1, v2);
-                        const voxelColour = this._getVoxelColour(
+                        if (!triSatIntersectsBoxPrecomputed(sat, gx, gy, gz, 0.5)) {
+                            continue;
+                        }
+                        closestPointOnTriangleCoords(gx, gy, gz, sat.ax, sat.ay, sat.az, sat.bx, sat.by, sat.bz, sat.cx, sat.cy, sat.cz, cp);
+                        const voxelColour = this._getVoxelColourAtCoords(
                             mesh,
                             uvTri,
                             materialName,
-                            new Vector3(cp.x, cp.y, cp.z),
-                            voxeliseParams.useMultisampleColouring,
+                            cp.x, cp.y, cp.z,
+                            multisample,
                         );
-                        voxelMesh.addVoxel(new Vector3(gx, gy, gz), voxelColour);
+                        voxelMesh.addVoxelAtCoords(gx, gy, gz, voxelColour);
                     }
                 }
             }
@@ -95,89 +110,182 @@ export class HybridSatRayVoxeliser extends IVoxeliser {
 
         // Pass 2: BVH 3-axis scanline interior fill
         LOG('Creating BVH (hybrid-sat-ray)...');
-        const bvh = new bvhtree.BVH(triangles, 8);
+        const bvh = new VoxelRayBvh(mesh);
         const bounds = mesh.getBounds();
-        bounds.min.floor();
-        bounds.max.ceil();
+        const minX = Math.floor(bounds.min.x);
+        const minY = Math.floor(bounds.min.y);
+        const minZ = Math.floor(bounds.min.z);
+        const maxX = Math.ceil(bounds.max.x);
+        const maxY = Math.ceil(bounds.max.y);
+        const maxZ = Math.ceil(bounds.max.z);
 
-        const planeDims = Vector3.sub(bounds.max, bounds.min).add(1);
-        const numRays = (planeDims.x * planeDims.y) + (planeDims.x * planeDims.z) + (planeDims.y * planeDims.z);
-        const rays = new Array<Ray>(numRays);
+        const sx = maxX - minX + 1;
+        const sy = maxY - minY + 1;
+        const sz = maxZ - minZ + 1;
+        const totalRays = Math.max(1, (sx * sy) + (sx * sz) + (sy * sz));
+        const totalGridCells = sx * sy * sz;
+        const useDenseGrid = Number.isFinite(totalGridCells) && totalGridCells > 0 && totalGridCells <= MAX_DENSE_VOTE_CELLS;
+
+        let voteCount: Uint8Array | null = null;
+        let voteLr: Float32Array | null = null;
+        let voteLg: Float32Array | null = null;
+        let voteLb: Float32Array | null = null;
+        let voteA: Float32Array | null = null;
+        const candidateCells: number[] = [];
+        const sparseVotes = useDenseGrid ? null : new Map<number, VoteEntry>();
+
+        if (useDenseGrid) {
+            voteCount = new Uint8Array(totalGridCells);
+            voteLr = new Float32Array(totalGridCells);
+            voteLg = new Float32Array(totalGridCells);
+            voteLb = new Float32Array(totalGridCells);
+            voteA = new Float32Array(totalGridCells);
+        }
+
+        const strideY = sx * sz;
+        const strideZ = sx;
+        const addVote = (vx: number, vy: number, vz: number, lr: number, lg: number, lb: number, alpha: number) => {
+            if (useDenseGrid && voteCount !== null) {
+                const gx = vx - minX;
+                const gy = vy - minY;
+                const gz = vz - minZ;
+                if (gx < 0 || gx >= sx || gy < 0 || gy >= sy || gz < 0 || gz >= sz) return;
+                const c = gy * strideY + gz * strideZ + gx;
+                const prev = voteCount[c];
+                voteCount[c] = prev + 1;
+                voteLr![c] += lr;
+                voteLg![c] += lg;
+                voteLb![c] += lb;
+                voteA![c] += alpha;
+                if (prev === 1) {
+                    candidateCells.push(c);
+                }
+            } else if (sparseVotes !== null) {
+                const hash = VoxelMesh.hashCoords(vx, vy, vz);
+                let entry = sparseVotes.get(hash);
+                if (!entry) {
+                    entry = { count: 0, x: vx, y: vy, z: vz, lr: 0, lg: 0, lb: 0, alphaSum: 0 };
+                    sparseVotes.set(hash, entry);
+                }
+                entry.count += 1;
+                entry.lr += lr;
+                entry.lg += lg;
+                entry.lb += lb;
+                entry.alphaSum += alpha;
+            }
+        };
+
         let rayIndex = 0;
-        for (let y = bounds.min.y; y <= bounds.max.y; ++y) {
-            for (let z = bounds.min.z; z <= bounds.max.z; ++z) {
-                rays[rayIndex++] = { origin: new Vector3(bounds.min.x - 1, y, z), axis: Axes.x };
+        const processRay = (ox: number, oy: number, oz: number, axis: Axes) => {
+            if ((rayIndex & 127) === 0) {
+                ProgressManager.Get.progress(taskHandle, 0.45 + (rayIndex / totalRays) * 0.45);
             }
-        }
-        for (let x = bounds.min.x; x <= bounds.max.x; ++x) {
-            for (let z = bounds.min.z; z <= bounds.max.z; ++z) {
-                rays[rayIndex++] = { origin: new Vector3(x, bounds.min.y - 1, z), axis: Axes.y };
-            }
-        }
-        for (let x = bounds.min.x; x <= bounds.max.x; ++x) {
-            for (let y = bounds.min.y; y <= bounds.max.y; ++y) {
-                rays[rayIndex++] = { origin: new Vector3(x, y, bounds.min.z - 1), axis: Axes.z };
-            }
-        }
+            ++rayIndex;
 
-        const interiorVotes = new Map<number, { count: number; x: number; y: number; z: number; colours: RGBA[] }>();
-        for (let i = 0; i < rays.length; ++i) {
-            if ((i & 127) === 0) {
-                ProgressManager.Get.progress(taskHandle, 0.45 + (i / Math.max(1, rays.length)) * 0.45);
-            }
-            const ray = rays[i];
-            const intersections = bvh.intersectRay(ray.origin, axesToDirection(ray.axis), false);
-            if (!intersections || intersections.length < 2) {
-                continue;
-            }
+            const hitCount = bvh.intersectPositiveAxisRay(ox, oy, oz, axis);
+            if (hitCount < 2) return;
 
-            const crossings: ScanlineCrossing[] = [];
-            for (const intersection of intersections) {
-                const point = intersection.intersectionPoint;
-                const position = new Vector3(point.x, point.y, point.z);
-                const voxelColour = this._getVoxelColour(
+            const crossings: ScanlineCrossing[] = new Array(hitCount);
+            for (let k = 0; k < hitCount; ++k) {
+                const triIdx = bvh.hitTris[k];
+                const hitCoord = bvh.hitCoords[k];
+                const px = axis === Axes.x ? hitCoord : ox;
+                const py = axis === Axes.y ? hitCoord : oy;
+                const pz = axis === Axes.z ? hitCoord : oz;
+                const voxelColour = this._getVoxelColourAtCoords(
                     mesh,
-                    mesh.getUVTriangle(intersection.triangleIndex),
-                    mesh.getMaterialByTriangle(intersection.triangleIndex),
-                    position,
-                    voxeliseParams.useMultisampleColouring,
+                    this._getCachedUVTriangle(mesh, triIdx),
+                    this._getCachedMaterial(mesh, triIdx),
+                    px, py, pz,
+                    multisample,
                 );
-                const coord = ray.axis === Axes.x ? point.x : (ray.axis === Axes.y ? point.y : point.z);
-                crossings.push({ coord, colour: voxelColour });
+                crossings[k] = { coord: hitCoord, colour: voxelColour };
             }
 
             const intervals = buildSolidIntervalsFromCrossings(crossings);
-            for (const span of intervals) {
+            for (let i = 0; i < intervals.length; ++i) {
+                const span = intervals[i];
                 const spanLen = Math.max(1, span.end - span.start);
+                const eLr = RGBAUtil.srgbToLinear(span.entryColour.r);
+                const eLg = RGBAUtil.srgbToLinear(span.entryColour.g);
+                const eLb = RGBAUtil.srgbToLinear(span.entryColour.b);
+                const eA = span.entryColour.a;
+                const dLr = RGBAUtil.srgbToLinear(span.exitColour.r) - eLr;
+                const dLg = RGBAUtil.srgbToLinear(span.exitColour.g) - eLg;
+                const dLb = RGBAUtil.srgbToLinear(span.exitColour.b) - eLb;
+                const dA = span.exitColour.a - eA;
+                const invLen = 1.0 / spanLen;
+
                 for (let s = span.start; s <= span.end; ++s) {
-                    const vx = ray.axis === Axes.x ? s : Math.round(ray.origin.x);
-                    const vy = ray.axis === Axes.y ? s : Math.round(ray.origin.y);
-                    const vz = ray.axis === Axes.z ? s : Math.round(ray.origin.z);
-                    const p = new Vector3(vx, vy, vz);
-                    if (voxelMesh.isVoxelAt(p)) {
+                    const vx = axis === Axes.x ? s : ox;
+                    const vy = axis === Axes.y ? s : oy;
+                    const vz = axis === Axes.z ? s : oz;
+                    if (voxelMesh.isVoxelAtCoords(vx, vy, vz)) {
                         continue;
                     }
-                    const hash = p.hash();
-                    const sampleCol = interpolateSpanColour(span.entryColour, span.exitColour, (s - span.start) / spanLen);
-                    let entry = interiorVotes.get(hash);
-                    if (!entry) {
-                        entry = { count: 0, x: vx, y: vy, z: vz, colours: [] };
-                        interiorVotes.set(hash, entry);
-                    }
-                    entry.count += 1;
-                    entry.colours.push(sampleCol);
+                    const t = (s - span.start) * invLen;
+                    addVote(vx, vy, vz, eLr + dLr * t, eLg + dLg * t, eLb + dLb * t, eA + dA * t);
                 }
+            }
+        };
+
+        const ox = minX - 1;
+        for (let y = minY; y <= maxY; ++y) {
+            for (let z = minZ; z <= maxZ; ++z) {
+                processRay(ox, y, z, Axes.x);
+            }
+        }
+        const oy = minY - 1;
+        for (let x = minX; x <= maxX; ++x) {
+            for (let z = minZ; z <= maxZ; ++z) {
+                processRay(x, oy, z, Axes.y);
+            }
+        }
+        const oz = minZ - 1;
+        for (let x = minX; x <= maxX; ++x) {
+            for (let y = minY; y <= maxY; ++y) {
+                processRay(x, y, oz, Axes.z);
             }
         }
 
-        interiorVotes.forEach((entry) => {
-            if (entry.count >= 2) {
-                const avgCol = RGBAUtil.averageLinear(...entry.colours);
-                if (avgCol.a > 0) {
-                    voxelMesh.addVoxel(new Vector3(entry.x, entry.y, entry.z), avgCol);
+        if (useDenseGrid && voteCount !== null) {
+            for (let i = 0; i < candidateCells.length; ++i) {
+                const c = candidateCells[i];
+                const n = voteCount[c];
+                if (n < 2) continue;
+                const gx = c % sx;
+                const rem = (c - gx) / sx;
+                const gz = rem % sz;
+                const gy = (rem - gz) / sz;
+                const vx = minX + gx;
+                const vy = minY + gy;
+                const vz = minZ + gz;
+                if (voxelMesh.isVoxelAtCoords(vx, vy, vz)) continue;
+                const avgAlpha = voteA![c] / n;
+                if (avgAlpha > 0) {
+                    voxelMesh.addVoxelAtCoords(vx, vy, vz, {
+                        r: RGBAUtil.linearToSrgb(voteLr![c] / n),
+                        g: RGBAUtil.linearToSrgb(voteLg![c] / n),
+                        b: RGBAUtil.linearToSrgb(voteLb![c] / n),
+                        a: avgAlpha,
+                    });
                 }
             }
-        });
+        } else if (sparseVotes !== null) {
+            sparseVotes.forEach((entry) => {
+                if (entry.count >= 2 && !voxelMesh.isVoxelAtCoords(entry.x, entry.y, entry.z)) {
+                    const avgAlpha = entry.alphaSum / entry.count;
+                    if (avgAlpha > 0) {
+                        voxelMesh.addVoxelAtCoords(entry.x, entry.y, entry.z, {
+                            r: RGBAUtil.linearToSrgb(entry.lr / entry.count),
+                            g: RGBAUtil.linearToSrgb(entry.lg / entry.count),
+                            b: RGBAUtil.linearToSrgb(entry.lb / entry.count),
+                            a: avgAlpha,
+                        });
+                    }
+                }
+            });
+        }
 
         ProgressManager.Get.end(taskHandle);
         mesh.clearTransform();

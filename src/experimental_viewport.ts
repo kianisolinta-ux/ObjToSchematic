@@ -1,0 +1,453 @@
+import { m4, v3 } from 'twgl.js';
+
+import { AppConfig } from './config';
+import { between, clamp, degreesToRadians, roundToNearest, SmoothVariable, SmoothVectorVariable } from './math';
+import { Vector3 } from './vector';
+
+export interface ICameraUniformProvider {
+    setAspect(aspect: number): void;
+    getWorldViewProjection(): m4.Mat4;
+    getWorldInverseTranspose(): m4.Mat4;
+    getCameraPosition(azimuthOffset: number, elevationOffset: number): Vector3;
+    getCameraDirection(): Vector3;
+}
+
+export class ViewportCamera implements ICameraUniformProvider {
+    public isUserRotating = false;
+    public isUserTranslating = false;
+    public isRotationLocked = false;
+
+    private _isPerspective = true;
+    private _fov: number;
+    private _zNear: number;
+    private _zFar = 100.0;
+    private _aspect: number;
+
+    private _distance: SmoothVariable;
+    private _azimuth: SmoothVariable;
+    private _elevation: SmoothVariable;
+    private _target: SmoothVectorVariable;
+
+    private readonly _up: v3.Vec3 = [0, 1, 0];
+    private _eye: v3.Vec3 = [0, 0, 0];
+
+    private _azimuthRelief = 0.0;
+    private _elevationRelief = 0.0;
+    private _isAngleSnapped = false;
+    private _angleSnap = true;
+
+    private _azimuthVelocity = 0.0;
+    private _elevationVelocity = 0.0;
+    private _panVelocity = new Vector3(0, 0, 0);
+    private _zoomVelocity = 0.0;
+    private _dirty = true;
+
+    public constructor(options?: { aspect?: number }) {
+        this._fov = AppConfig.Get.CAMERA_FOV_DEGREES * degreesToRadians;
+        this._zNear = AppConfig.Get.CAMERA_Z_NEAR;
+        this._aspect = options?.aspect && options.aspect > 0 ? options.aspect : 16 / 9;
+
+        this._distance = new SmoothVariable(
+            AppConfig.Get.CAMERA_DEFAULT_DISTANCE_UNITS,
+            AppConfig.Get.CAMERA_SMOOTHING,
+        );
+        this._azimuth = new SmoothVariable(
+            AppConfig.Get.CAMERA_DEFAULT_AZIMUTH_RADIANS,
+            AppConfig.Get.CAMERA_SMOOTHING,
+        );
+        this._elevation = new SmoothVariable(
+            AppConfig.Get.CAMERA_DEFAULT_ELEVATION_RADIANS,
+            AppConfig.Get.CAMERA_SMOOTHING,
+        );
+        this._target = new SmoothVectorVariable(
+            new Vector3(0, 0, 0),
+            AppConfig.Get.CAMERA_SMOOTHING,
+        );
+
+        this._elevation.setClamp(0.001, Math.PI - 0.001);
+        this._distance.setClamp(AppConfig.Get.CAMERA_MINIMUM_DISTANCE, 100.0);
+        this._recomputeEye();
+    }
+
+    private _recomputeEye(): void {
+        const target = this._target.getActual().toArray();
+        const dist = this._distance.getActual();
+        const az = this._azimuth.getActual();
+        const el = this._elevation.getActual();
+        this._eye = [
+            dist * Math.cos(az) * -Math.sin(el) + target[0],
+            dist * Math.cos(el) + target[1],
+            dist * Math.sin(az) * -Math.sin(el) + target[2],
+        ];
+    }
+
+    public isPerspective(): boolean {
+        return this._isPerspective;
+    }
+
+    public isOrthographic(): boolean {
+        return !this._isPerspective;
+    }
+
+    public setCameraMode(mode: 'perspective' | 'orthographic'): void {
+        const nextPersp = mode === 'perspective';
+        if (this._isPerspective !== nextPersp) {
+            this._isPerspective = nextPersp;
+            this._dirty = true;
+        }
+    }
+
+    public onMouseDown(button: number): void {
+        if (button === 0) {
+            if (!this.isRotationLocked) {
+                this.isUserRotating = true;
+                this._azimuthVelocity = 0;
+                this._elevationVelocity = 0;
+            }
+        } else if (button === 2) {
+            this.isUserTranslating = true;
+            this._panVelocity.set(0, 0, 0);
+        }
+    }
+
+    public onMouseUp(): void {
+        this.isUserRotating = false;
+        this.isUserTranslating = false;
+    }
+
+    public onWheelScroll(deltaY: number): void {
+        const clampedDelta = clamp(deltaY, -150, 150);
+        this._zoomVelocity = clamp(
+            this._zoomVelocity + clampedDelta * AppConfig.Get.CAMERA_SENSITIVITY_ZOOM,
+            -0.06,
+            0.06,
+        );
+        this._dirty = true;
+    }
+
+    public onZoomIn(): void {
+        this._zoomVelocity -= 0.025;
+        this._dirty = true;
+    }
+
+    public onZoomOut(): void {
+        this._zoomVelocity += 0.025;
+        this._dirty = true;
+    }
+
+    public reset(): void {
+        this._azimuthVelocity = 0;
+        this._elevationVelocity = 0;
+        this._panVelocity.set(0, 0, 0);
+        this._zoomVelocity = 0;
+        this._isAngleSnapped = false;
+        this._azimuthRelief = 0;
+        this._elevationRelief = 0;
+        this._target.setTarget(new Vector3(0, 0, 0));
+        this._distance.setTarget(AppConfig.Get.CAMERA_DEFAULT_DISTANCE_UNITS);
+        this._azimuth.setTarget(AppConfig.Get.CAMERA_DEFAULT_AZIMUTH_RADIANS);
+        this._elevation.setTarget(AppConfig.Get.CAMERA_DEFAULT_ELEVATION_RADIANS);
+
+        while (this._azimuth.getActual() < AppConfig.Get.CAMERA_DEFAULT_AZIMUTH_RADIANS - Math.PI) {
+            this._azimuth.setActual(this._azimuth.getActual() + Math.PI * 2);
+        }
+        while (this._azimuth.getActual() > AppConfig.Get.CAMERA_DEFAULT_AZIMUTH_RADIANS + Math.PI) {
+            this._azimuth.setActual(this._azimuth.getActual() - Math.PI * 2);
+        }
+        this._dirty = true;
+    }
+
+    public setAspect(aspect: number): void {
+        if (Number.isFinite(aspect) && aspect > 0 && Math.abs(this._aspect - aspect) > 1e-6) {
+            this._aspect = aspect;
+            this._dirty = true;
+        }
+    }
+
+    public consumeDirty(): boolean {
+        const wasDirty = this._dirty;
+        this._dirty = false;
+        return wasDirty;
+    }
+
+    public markDirty(): void {
+        this._dirty = true;
+    }
+
+    public update(mouseDelta: { dx: number; dy: number }): boolean {
+        const hadDelta = Math.abs(mouseDelta.dx) > 0 || Math.abs(mouseDelta.dy) > 0;
+        const wasMoving = this.isMoving() || hadDelta || this._dirty;
+
+        const rotDeltaX = mouseDelta.dx * AppConfig.Get.CAMERA_SENSITIVITY_ROTATION;
+        const rotDeltaY = mouseDelta.dy * AppConfig.Get.CAMERA_SENSITIVITY_ROTATION;
+
+        if (this.isUserRotating && !this.isRotationLocked) {
+            this._azimuthVelocity = this._azimuthVelocity * 0.3 + rotDeltaX * 0.7;
+            this._elevationVelocity = this._elevationVelocity * 0.3 + rotDeltaY * 0.7;
+            this._azimuth.addToTarget(rotDeltaX);
+            this._elevation.addToTarget(rotDeltaY);
+        } else if (Math.abs(this._azimuthVelocity) > 0.00001 || Math.abs(this._elevationVelocity) > 0.00001) {
+            this._azimuth.addToTarget(this._azimuthVelocity);
+            this._elevation.addToTarget(this._elevationVelocity);
+            this._azimuthVelocity *= AppConfig.Get.CAMERA_DAMPING;
+            this._elevationVelocity *= AppConfig.Get.CAMERA_DAMPING;
+            if (Math.abs(this._azimuthVelocity) < 0.00001) {
+                this._azimuthVelocity = 0.0;
+            }
+            if (Math.abs(this._elevationVelocity) < 0.00001) {
+                this._elevationVelocity = 0.0;
+            }
+        }
+
+        if (this.isUserTranslating) {
+            const currentDist = this._distance.getTarget();
+            const panFactor = AppConfig.Get.CAMERA_SENSITIVITY_PAN * (
+                Math.max(currentDist, 0.05) / AppConfig.Get.CAMERA_DEFAULT_DISTANCE_UNITS
+            );
+            const my = mouseDelta.dy * panFactor;
+            const mx = mouseDelta.dx * panFactor;
+
+            const dy = -Math.cos(this._elevation.getTarget() - Math.PI / 2);
+            const df = Math.sin(this._elevation.getTarget() - Math.PI / 2);
+            const deltaY = new Vector3(
+                -Math.sin(this._azimuth.getTarget() - Math.PI / 2) * my * df,
+                dy * my,
+                Math.cos(this._azimuth.getTarget() - Math.PI / 2) * my * df,
+            );
+
+            const dx = Math.sin(this._azimuth.getTarget());
+            const dz = -Math.cos(this._azimuth.getTarget());
+            const deltaX = new Vector3(dx * mx, 0.0, dz * mx);
+            const panStep = Vector3.add(deltaY, deltaX);
+            this._panVelocity = Vector3.add(
+                Vector3.mulScalar(this._panVelocity, 0.3),
+                Vector3.mulScalar(panStep, 0.7),
+            );
+            this._target.addToTarget(panStep);
+        } else if (
+            Math.abs(this._panVelocity.x) > 0.00001 ||
+            Math.abs(this._panVelocity.y) > 0.00001 ||
+            Math.abs(this._panVelocity.z) > 0.00001
+        ) {
+            this._target.addToTarget(this._panVelocity);
+            this._panVelocity.mulScalar(0.65);
+            if (Math.abs(this._panVelocity.x) < 0.00001) this._panVelocity.x = 0;
+            if (Math.abs(this._panVelocity.y) < 0.00001) this._panVelocity.y = 0;
+            if (Math.abs(this._panVelocity.z) < 0.00001) this._panVelocity.z = 0;
+        }
+
+        if (Math.abs(this._zoomVelocity) > 0.00001) {
+            const currentDist = this._distance.getTarget();
+            const effectiveDist = Math.max(currentDist, 0.04);
+            this._distance.addToTarget(effectiveDist * this._zoomVelocity);
+            this._zoomVelocity *= 0.82;
+            if (Math.abs(this._zoomVelocity) < 0.00001) {
+                this._zoomVelocity = 0;
+            }
+        }
+
+        const axisSnapRadius = clamp(AppConfig.Get.ANGLE_SNAP_RADIUS_DEGREES, 0.0, 90.0) * degreesToRadians;
+        if (!this._isPerspective && this._angleSnap) {
+            let shouldSnapToAzimuth = false;
+            let shouldSnapToElevation = false;
+            let snapAngleAzimuth = 0.0;
+            let snapAngleElevation = 0.0;
+
+            const azimuth = this._azimuth.getTarget();
+            const elevation = this._elevation.getTarget();
+            const modAzimuth = Math.abs(azimuth % (90 * degreesToRadians));
+            if (modAzimuth < axisSnapRadius || modAzimuth > (90 * degreesToRadians - axisSnapRadius)) {
+                shouldSnapToAzimuth = true;
+                snapAngleAzimuth = roundToNearest(azimuth, 90 * degreesToRadians);
+            }
+
+            const elevationSnapPoints = [0, 90, 180].map((x) => x * degreesToRadians);
+            for (const elevationSnapPoint of elevationSnapPoints) {
+                if (elevationSnapPoint - axisSnapRadius <= elevation && elevation <= elevationSnapPoint + axisSnapRadius) {
+                    shouldSnapToElevation = true;
+                    snapAngleElevation = elevationSnapPoint;
+                    break;
+                }
+            }
+
+            if (shouldSnapToAzimuth && shouldSnapToElevation) {
+                this._azimuth.setTarget(snapAngleAzimuth);
+                this._elevation.setTarget(snapAngleElevation);
+                this._isAngleSnapped = true;
+            }
+        }
+
+        if (this._isAngleSnapped && this.isUserRotating) {
+            this._azimuthRelief += rotDeltaX;
+            this._elevationRelief += rotDeltaY;
+
+            if (
+                !between(this._azimuthRelief, -axisSnapRadius, axisSnapRadius) ||
+                !between(this._elevationRelief, -axisSnapRadius, axisSnapRadius)
+            ) {
+                this._azimuth.setTarget(this._azimuth.getTarget() + this._azimuthRelief * 2);
+                this._elevation.setTarget(this._elevation.getTarget() + this._elevationRelief * 2);
+                this._isAngleSnapped = false;
+            }
+        }
+
+        if (!this._isAngleSnapped) {
+            this._azimuthRelief = 0.0;
+            this._elevationRelief = 0.0;
+        }
+
+        this._distance.tick();
+        this._azimuth.tick();
+        this._elevation.tick();
+        this._target.tick();
+        this._recomputeEye();
+
+        const stillMoving = this.isMoving();
+        this._dirty = false;
+        return wasMoving || stillMoving;
+    }
+
+    public isMoving(): boolean {
+        return (
+            this.isUserRotating ||
+            this.isUserTranslating ||
+            Math.abs(this._azimuthVelocity) > 0.00001 ||
+            Math.abs(this._elevationVelocity) > 0.00001 ||
+            Math.abs(this._zoomVelocity) > 0.00001 ||
+            Math.abs(this._panVelocity.x) > 0.00001 ||
+            Math.abs(this._panVelocity.y) > 0.00001 ||
+            Math.abs(this._panVelocity.z) > 0.00001 ||
+            this._distance.isMoving() ||
+            this._azimuth.isMoving() ||
+            this._elevation.isMoving() ||
+            this._target.isMoving()
+        );
+    }
+
+    public getAzimuth(): number {
+        return this._azimuth.getActual();
+    }
+
+    public getElevation(): number {
+        return this._elevation.getActual();
+    }
+
+    public getDistance(): number {
+        return this._distance.getActual();
+    }
+
+    public getCameraPosition(azimuthOffset: number, elevationOffset: number): Vector3 {
+        const azimuth = this._azimuth.getActual() + azimuthOffset;
+        const elevation = this._elevation.getActual() + elevationOffset;
+        return new Vector3(
+            this._distance.getActual() * Math.cos(azimuth) * -Math.sin(elevation),
+            this._distance.getActual() * Math.cos(elevation),
+            this._distance.getActual() * Math.sin(azimuth) * -Math.sin(elevation),
+        );
+    }
+
+    public getCameraDirection(): Vector3 {
+        return this.getCameraPosition(0.0, 0.0)
+            .sub(this._target.getActual())
+            .normalise();
+    }
+
+    public getProjectionMatrix(): m4.Mat4 {
+        if (this._isPerspective) {
+            return m4.perspective(this._fov, this._aspect, this._zNear, this._zFar);
+        }
+        const zoom = this._distance.getActual() / 3.6;
+        return m4.ortho(-zoom * this._aspect, zoom * this._aspect, -zoom, zoom, -1000, 1000);
+    }
+
+    public getCameraMatrix(): m4.Mat4 {
+        return m4.lookAt(this._eye, this._target.getActual().toArray(), this._up);
+    }
+
+    public getViewMatrix(): m4.Mat4 {
+        return m4.inverse(this.getCameraMatrix());
+    }
+
+    public getViewProjection(): m4.Mat4 {
+        return m4.multiply(this.getProjectionMatrix(), this.getViewMatrix());
+    }
+
+    public getWorldMatrix(): m4.Mat4 {
+        return m4.identity();
+    }
+
+    public getWorldViewProjection(): m4.Mat4 {
+        return m4.multiply(this.getViewProjection(), this.getWorldMatrix());
+    }
+
+    public getWorldInverseTranspose(): m4.Mat4 {
+        return m4.transpose(m4.inverse(this.getWorldMatrix()));
+    }
+}
+
+export interface IViewerBindingInput {
+    panelId: string;
+    nodeId: string;
+    targetCameraPanelId?: string;
+    sourceNodeId: string;
+    runtimeVersion: number;
+}
+
+export interface IViewerBindingResolved {
+    viewerPanelId: string;
+    viewerNodeId: string;
+    sourceNodeId: string;
+    runtimeVersion: number;
+    sceneCacheKey: string;
+}
+
+export function resolveCameraPanelBindings(
+    cameraPanelIds: readonly string[],
+    viewers: readonly IViewerBindingInput[],
+): Map<string, IViewerBindingResolved | null> {
+    const result = new Map<string, IViewerBindingResolved | null>();
+    const cameraSet = new Set(cameraPanelIds);
+    for (let i = 0; i < cameraPanelIds.length; ++i) {
+        result.set(cameraPanelIds[i], null);
+    }
+
+    if (cameraPanelIds.length === 0) {
+        return result;
+    }
+
+    const toResolved = (v: IViewerBindingInput): IViewerBindingResolved => ({
+        viewerPanelId: v.panelId,
+        viewerNodeId: v.nodeId,
+        sourceNodeId: v.sourceNodeId,
+        runtimeVersion: v.runtimeVersion,
+        sceneCacheKey: `${v.sourceNodeId}:${v.runtimeVersion}`,
+    });
+
+    const autoViewers: IViewerBindingInput[] = [];
+    for (let i = 0; i < viewers.length; ++i) {
+        const viewer = viewers[i];
+        const targetId = viewer.targetCameraPanelId;
+        if (targetId && cameraSet.has(targetId)) {
+            result.set(targetId, toResolved(viewer));
+        } else {
+            autoViewers.push(viewer);
+        }
+    }
+
+    for (let i = 0; i < autoViewers.length; ++i) {
+        const viewer = autoViewers[i];
+        let freeCamId: string | null = null;
+        for (let c = 0; c < cameraPanelIds.length; ++c) {
+            const camId = cameraPanelIds[c];
+            if (result.get(camId) === null) {
+                freeCamId = camId;
+                break;
+            }
+        }
+        if (freeCamId) {
+            result.set(freeCamId, toResolved(viewer));
+        }
+    }
+
+    return result;
+}

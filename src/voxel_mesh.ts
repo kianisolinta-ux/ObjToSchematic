@@ -32,12 +32,48 @@ export interface Voxel {
     dichromeValue: number,
 }
 
+class VoxelRecord implements Voxel {
+    public position: Vector3;
+    public colour: RGBA;
+    public collisions: number;
+    public neighbours: number;
+    private _dichromeCache: number;
+
+    constructor(position: Vector3, colour: RGBA, collisions = 1, neighbours = 0, dichromeCache = -1) {
+        this.position = position;
+        this.colour = colour;
+        this.collisions = collisions;
+        this.neighbours = neighbours;
+        this._dichromeCache = dichromeCache;
+    }
+
+    public get dichromeValue(): number {
+        if (this._dichromeCache < 0) {
+            const lightness = RGBAUtil.toLab(this.colour)[0] / 100.0;
+            this._dichromeCache = Math.max(0.0, Math.min(1.0, lightness));
+        }
+        return this._dichromeCache;
+    }
+
+    public set dichromeValue(value: number) {
+        this._dichromeCache = value;
+    }
+
+    public invalidateDichrome(): void {
+        this._dichromeCache = -1;
+    }
+
+    public getCachedDichrome(): number {
+        return this._dichromeCache;
+    }
+}
+
 export type TVoxelOverlapRule = 'first' | 'average' | 'dominant';
 
 export type TVoxelMeshParams = Pick<VoxeliseParams.Input, 'voxelOverlapRule' | 'enableAmbientOcclusion'>;
 
 export class VoxelMesh {
-    private _voxels: Map<number, Voxel>;
+    private _voxels: Map<number, VoxelRecord>;
     private _linearAccumulators: Map<number, DominantColourCluster>;
     private _dominantClusters: Map<number, DominantColourCluster[]>;
     private _bounds: Bounds;
@@ -52,12 +88,29 @@ export class VoxelMesh {
         this._recreateBuffer = true;
     }
 
+    public static hashCoords(x: number, y: number, z: number): number {
+        return (x + 65536) * 17179869184 + (y + 65536) * 131072 + (z + 65536);
+    }
+
+    public getOverlapRule(): TVoxelOverlapRule {
+        return this._voxelMeshParams.voxelOverlapRule;
+    }
+
     public getVoxels(): Voxel[] {
         return Array.from(this._voxels.values());
     }
 
+    public isVoxelAtCoords(x: number, y: number, z: number): boolean {
+        return this._voxels.has(VoxelMesh.hashCoords(x, y, z));
+    }
+
+    public isOpaqueVoxelAtCoords(x: number, y: number, z: number): boolean {
+        const voxel = this._voxels.get(VoxelMesh.hashCoords(x, y, z));
+        return voxel !== undefined && voxel.colour.a >= 0.99;
+    }
+
     public isVoxelAt(pos: Vector3): boolean {
-        return this._voxels.has(pos.hash());
+        return this._voxels.has(VoxelMesh.hashCoords(pos.x, pos.y, pos.z));
     }
 
     public isOpaqueVoxelAt(pos: Vector3): boolean {
@@ -69,7 +122,7 @@ export class VoxelMesh {
     }
 
     public getVoxelAt(pos: Vector3): TOptional<Voxel> {
-        return this._voxels.get(pos.hash());
+        return this._voxels.get(VoxelMesh.hashCoords(pos.x, pos.y, pos.z));
     }
 
     public static getFullFaceVisibility(): EFaceVisibility {
@@ -77,39 +130,52 @@ export class VoxelMesh {
     }
 
     public getFaceVisibility(pos: Vector3) {
+        const x = pos.x;
+        const y = pos.y;
+        const z = pos.z;
         let visibility: EFaceVisibility = 0;
-        if (!this.isOpaqueVoxelAt(Vector3.add(pos, new Vector3(0, 1, 0)))) {
+        if (!this.isOpaqueVoxelAtCoords(x, y + 1, z)) {
             visibility += EFaceVisibility.Up;
         }
-        if (!this.isOpaqueVoxelAt(Vector3.add(pos, new Vector3(0, -1, 0)))) {
+        if (!this.isOpaqueVoxelAtCoords(x, y - 1, z)) {
             visibility += EFaceVisibility.Down;
         }
-        if (!this.isOpaqueVoxelAt(Vector3.add(pos, new Vector3(1, 0, 0)))) {
+        if (!this.isOpaqueVoxelAtCoords(x + 1, y, z)) {
             visibility += EFaceVisibility.North;
         }
-        if (!this.isOpaqueVoxelAt(Vector3.add(pos, new Vector3(-1, 0, 0)))) {
+        if (!this.isOpaqueVoxelAtCoords(x - 1, y, z)) {
             visibility += EFaceVisibility.South;
         }
-        if (!this.isOpaqueVoxelAt(Vector3.add(pos, new Vector3(0, 0, 1)))) {
+        if (!this.isOpaqueVoxelAtCoords(x, y, z + 1)) {
             visibility += EFaceVisibility.East;
         }
-        if (!this.isOpaqueVoxelAt(Vector3.add(pos, new Vector3(0, 0, -1)))) {
+        if (!this.isOpaqueVoxelAtCoords(x, y, z - 1)) {
             visibility += EFaceVisibility.West;
         }
         return visibility;
     }
 
     public addVoxel(inPos: Vector3, colour: RGBA) {
+        this.addVoxelAtCoords(inPos.x, inPos.y, inPos.z, colour);
+    }
+
+    public addVoxelAtCoords(inX: number, inY: number, inZ: number, colour: RGBA) {
         if (colour.a === 0) {
             return;
         }
 
-        const pos = inPos.copy().round();
-        const hash = pos.hash();
+        const gx = Math.round(inX);
+        const gy = Math.round(inY);
+        const gz = Math.round(inZ);
+        const hash = VoxelMesh.hashCoords(gx, gy, gz);
         const voxel = this._voxels.get(hash);
 
         if (voxel !== undefined) {
-            if (this._voxelMeshParams.voxelOverlapRule === 'average') {
+            const rule = this._voxelMeshParams.voxelOverlapRule;
+            if (rule === 'first') {
+                return;
+            }
+            if (rule === 'average') {
                 let accum = this._linearAccumulators.get(hash);
                 if (!accum) {
                     accum = {
@@ -132,8 +198,8 @@ export class VoxelMesh {
                 voxel.colour.b = RGBAUtil.linearToSrgb(accum.lb / accum.count);
                 voxel.colour.a = accum.alphaSum / accum.count;
                 ++voxel.collisions;
-                voxel.dichromeValue = VoxelMesh._getDichromeValue(voxel.colour);
-            } else if (this._voxelMeshParams.voxelOverlapRule === 'dominant') {
+                voxel.invalidateDichrome();
+            } else if (rule === 'dominant') {
                 let clusters = this._dominantClusters.get(hash);
                 if (!clusters) {
                     clusters = [{
@@ -147,24 +213,20 @@ export class VoxelMesh {
                 }
                 voxel.colour = mergeDominantColourSample(clusters, colour);
                 ++voxel.collisions;
-                voxel.dichromeValue = VoxelMesh._getDichromeValue(voxel.colour);
+                voxel.invalidateDichrome();
             }
         } else {
-            this._voxels.set(hash, {
-                position: pos,
-                colour: colour,
-                collisions: 1,
-                neighbours: 0,
-                dichromeValue: VoxelMesh._getDichromeValue(colour),
-            });
-            this._bounds.extendByPoint(pos);
+            const pos = new Vector3(gx, gy, gz);
+            this._voxels.set(hash, new VoxelRecord(pos, colour, 1, 0, -1));
+            const bMin = this._bounds.min;
+            const bMax = this._bounds.max;
+            if (gx < bMin.x) bMin.x = gx;
+            if (gy < bMin.y) bMin.y = gy;
+            if (gz < bMin.z) bMin.z = gz;
+            if (gx > bMax.x) bMax.x = gx;
+            if (gy > bMax.y) bMax.y = gy;
+            if (gz > bMax.z) bMax.z = gz;
         }
-    }
-
-    /** Convert a sampled voxel colour into a perceptual black-to-white tone. */
-    private static _getDichromeValue(colour: RGBA): number {
-        const lightness = RGBAUtil.toLab(colour)[0] / 100.0;
-        return Math.max(0.0, Math.min(1.0, lightness));
     }
 
     public getBounds() {
@@ -180,27 +242,35 @@ export class VoxelMesh {
      * of the specified wall thickness (1..4 blocks).
      */
     public hollow(wallThickness: number = 1): { removedCount: number; keptCount: number } {
-        const voxels = this.getVoxels();
+        const voxels = Array.from(this._voxels.values());
         if (voxels.length === 0) {
             return { removedCount: 0, keptCount: 0 };
         }
 
-        const positions = voxels.map((v) => ({
-            x: v.position.x,
-            y: v.position.y,
-            z: v.position.z,
-        }));
+        const positions = new Array<{ x: number; y: number; z: number }>(voxels.length);
+        for (let i = 0; i < voxels.length; ++i) {
+            const p = voxels[i].position;
+            positions[i] = { x: p.x, y: p.y, z: p.z };
+        }
         const { keptIndices, removedIndices } = computeHollowShellIndices(positions, wallThickness);
         if (removedIndices.length === 0) {
             return { removedCount: 0, keptCount: voxels.length };
         }
 
-        const nextVoxels = new Map<number, Voxel>();
+        const nextVoxels = new Map<number, VoxelRecord>();
         const nextBounds = Bounds.getInfiniteBounds();
-        for (const idx of keptIndices) {
-            const voxel = voxels[idx];
-            nextVoxels.set(voxel.position.hash(), voxel);
-            nextBounds.extendByPoint(voxel.position);
+        const bMin = nextBounds.min;
+        const bMax = nextBounds.max;
+        for (let i = 0; i < keptIndices.length; ++i) {
+            const voxel = voxels[keptIndices[i]];
+            const p = voxel.position;
+            nextVoxels.set(VoxelMesh.hashCoords(p.x, p.y, p.z), voxel);
+            if (p.x < bMin.x) bMin.x = p.x;
+            if (p.y < bMin.y) bMin.y = p.y;
+            if (p.z < bMin.z) bMin.z = p.z;
+            if (p.x > bMax.x) bMax.x = p.x;
+            if (p.y > bMax.y) bMax.y = p.y;
+            if (p.z > bMax.z) bMax.z = p.z;
         }
 
         this._voxels = nextVoxels;
@@ -223,27 +293,35 @@ export class VoxelMesh {
     public removeFloatingIslands(
         minIslandSize: number = 4,
     ): { removedCount: number; keptCount: number; removedComponents: number } {
-        const voxels = this.getVoxels();
+        const voxels = Array.from(this._voxels.values());
         if (voxels.length === 0) {
             return { removedCount: 0, keptCount: 0, removedComponents: 0 };
         }
 
-        const positions = voxels.map((v) => ({
-            x: v.position.x,
-            y: v.position.y,
-            z: v.position.z,
-        }));
+        const positions = new Array<{ x: number; y: number; z: number }>(voxels.length);
+        for (let i = 0; i < voxels.length; ++i) {
+            const p = voxels[i].position;
+            positions[i] = { x: p.x, y: p.y, z: p.z };
+        }
         const { keptIndices, removedIndices, removedComponents } = computeCleanVoxelIndices(positions, minIslandSize);
         if (removedIndices.length === 0) {
             return { removedCount: 0, keptCount: voxels.length, removedComponents: 0 };
         }
 
-        const nextVoxels = new Map<number, Voxel>();
+        const nextVoxels = new Map<number, VoxelRecord>();
         const nextBounds = Bounds.getInfiniteBounds();
-        for (const idx of keptIndices) {
-            const voxel = voxels[idx];
-            nextVoxels.set(voxel.position.hash(), voxel);
-            nextBounds.extendByPoint(voxel.position);
+        const bMin = nextBounds.min;
+        const bMax = nextBounds.max;
+        for (let i = 0; i < keptIndices.length; ++i) {
+            const voxel = voxels[keptIndices[i]];
+            const p = voxel.position;
+            nextVoxels.set(VoxelMesh.hashCoords(p.x, p.y, p.z), voxel);
+            if (p.x < bMin.x) bMin.x = p.x;
+            if (p.y < bMin.y) bMin.y = p.y;
+            if (p.z < bMin.z) bMin.z = p.z;
+            if (p.x > bMax.x) bMax.x = p.x;
+            if (p.y > bMax.y) bMax.y = p.y;
+            if (p.z > bMax.z) bMax.z = p.z;
         }
 
         this._voxels = nextVoxels;
@@ -261,28 +339,37 @@ export class VoxelMesh {
     }
 
     private _exportRecords(): VoxelColourRecord[] {
-        return this.getVoxels().map((v) => ({
-            x: v.position.x,
-            y: v.position.y,
-            z: v.position.z,
-            colour: v.colour,
-        }));
+        const out = new Array<VoxelColourRecord>(this._voxels.size);
+        let idx = 0;
+        this._voxels.forEach((v) => {
+            out[idx++] = {
+                x: v.position.x,
+                y: v.position.y,
+                z: v.position.z,
+                colour: v.colour,
+            };
+        });
+        return out;
     }
 
     private _replaceFromRecords(records: readonly VoxelColourRecord[]) {
-        const nextVoxels = new Map<number, Voxel>();
+        const nextVoxels = new Map<number, VoxelRecord>();
         const nextBounds = Bounds.getInfiniteBounds();
+        const bMin = nextBounds.min;
+        const bMax = nextBounds.max;
         for (let i = 0; i < records.length; ++i) {
             const rec = records[i];
-            const pos = new Vector3(rec.x, rec.y, rec.z).round();
-            nextVoxels.set(pos.hash(), {
-                position: pos,
-                colour: rec.colour,
-                collisions: 1,
-                neighbours: 0,
-                dichromeValue: VoxelMesh._getDichromeValue(rec.colour),
-            });
-            nextBounds.extendByPoint(pos);
+            const gx = Math.round(rec.x);
+            const gy = Math.round(rec.y);
+            const gz = Math.round(rec.z);
+            const pos = new Vector3(gx, gy, gz);
+            nextVoxels.set(VoxelMesh.hashCoords(gx, gy, gz), new VoxelRecord(pos, rec.colour, 1, 0, -1));
+            if (gx < bMin.x) bMin.x = gx;
+            if (gy < bMin.y) bMin.y = gy;
+            if (gz < bMin.z) bMin.z = gz;
+            if (gx > bMax.x) bMax.x = gx;
+            if (gy > bMax.y) bMax.y = gy;
+            if (gz > bMax.z) bMax.z = gz;
         }
         this._voxels = nextVoxels;
         this._linearAccumulators.clear();
@@ -296,10 +383,34 @@ export class VoxelMesh {
         this._replaceFromRecords(records);
     }
 
+    public setAmbientOcclusionEnabled(enabled: boolean): void {
+        if (this._voxelMeshParams.enableAmbientOcclusion === enabled) {
+            return;
+        }
+        this._voxelMeshParams.enableAmbientOcclusion = enabled;
+        this._recreateBuffer = true;
+        this._bufferChunks = [];
+    }
+
     public clone(): VoxelMesh {
         const copy = new VoxelMesh({ ...this._voxelMeshParams });
-        copy._replaceFromRecords(this._exportRecords());
-        copy.calculateNeighbours();
+        copy._bounds = new Bounds(
+            this._bounds.min.copy(),
+            this._bounds.max.copy(),
+        );
+        this._voxels.forEach((voxel, hash) => {
+            const pos = voxel.position.copy();
+            const col: RGBA = {
+                r: voxel.colour.r,
+                g: voxel.colour.g,
+                b: voxel.colour.b,
+                a: voxel.colour.a,
+            };
+            copy._voxels.set(
+                hash,
+                new VoxelRecord(pos, col, voxel.collisions, voxel.neighbours, voxel.getCachedDichrome()),
+            );
+        });
         return copy;
     }
 
@@ -374,7 +485,7 @@ export class VoxelMesh {
         };
     }
 
-    private static _Neighbours = [
+    private static _NeighbourOffsets = [
         new Vector3(1, 1, -1),
         new Vector3(0, 1, -1),
         new Vector3(-1, 1, -1),
@@ -395,15 +506,12 @@ export class VoxelMesh {
         new Vector3(1, -1, 1),
         new Vector3(0, -1, 1),
         new Vector3(-1, -1, 1),
-    ].map((neighbourOffset) => {
-        const inverseOffset = neighbourOffset.copy().negate();
-
-        return {
-            offset: neighbourOffset,
-            index: OcclusionManager.getNeighbourIndex(neighbourOffset),
-            inverseIndex: OcclusionManager.getNeighbourIndex(inverseOffset),
-        };
-    });
+    ].map((neighbourOffset) => ({
+        ox: neighbourOffset.x,
+        oy: neighbourOffset.y,
+        oz: neighbourOffset.z,
+        bitMask: 1 << OcclusionManager.getNeighbourIndex(neighbourOffset),
+    }));
 
     /**
      * Goes through each voxel and calculates what voxel neighbours it has.
@@ -416,24 +524,26 @@ export class VoxelMesh {
             return;
         }
 
-        const pos = new Vector3(0, 0, 0);
-
+        const offsets = VoxelMesh._NeighbourOffsets;
+        const numOffsets = offsets.length;
         this._voxels.forEach((voxel) => {
-            voxel.neighbours = 0;
+            let mask = 0;
+            const px = voxel.position.x;
+            const py = voxel.position.y;
+            const pz = voxel.position.z;
 
-            VoxelMesh._Neighbours.forEach((neighbour) => {
-                pos.setFrom(voxel.position);
-                pos.add(neighbour.offset);
-
-                if (this.isVoxelAt(pos)) {
-                    voxel.neighbours |= (1 << neighbour.index);
+            for (let i = 0; i < numOffsets; ++i) {
+                const n = offsets[i];
+                if (this._voxels.has(VoxelMesh.hashCoords(px + n.ox, py + n.oy, pz + n.oz))) {
+                    mask |= n.bitMask;
                 }
-            });
+            }
+            voxel.neighbours = mask;
         });
     }
 
     public getNeighbours(pos: Vector3) {
-        return this._voxels.get(pos.hash())?.neighbours ?? 0;
+        return this._voxels.get(VoxelMesh.hashCoords(pos.x, pos.y, pos.z))?.neighbours ?? 0;
     }
 
     /*
@@ -450,8 +560,16 @@ export class VoxelMesh {
 
     private _recomputeBounds(): void {
         const nextBounds = Bounds.getInfiniteBounds();
+        const bMin = nextBounds.min;
+        const bMax = nextBounds.max;
         this._voxels.forEach((voxel) => {
-            nextBounds.extendByPoint(voxel.position);
+            const p = voxel.position;
+            if (p.x < bMin.x) bMin.x = p.x;
+            if (p.y < bMin.y) bMin.y = p.y;
+            if (p.z < bMin.z) bMin.z = p.z;
+            if (p.x > bMax.x) bMax.x = p.x;
+            if (p.y > bMax.y) bMax.y = p.y;
+            if (p.z > bMax.z) bMax.z = p.z;
         });
         this._bounds = nextBounds;
     }
@@ -461,34 +579,37 @@ export class VoxelMesh {
             return;
         }
 
-        const touched = new Map<number, Vector3>();
+        const touched = new Set<number>();
         for (let i = 0; i < positions.length; ++i) {
             const p = positions[i];
             for (let ox = -1; ox <= 1; ++ox) {
                 for (let oy = -1; oy <= 1; ++oy) {
                     for (let oz = -1; oz <= 1; ++oz) {
-                        const np = new Vector3(p.x + ox, p.y + oy, p.z + oz);
-                        const nHash = np.hash();
+                        const nHash = VoxelMesh.hashCoords(p.x + ox, p.y + oy, p.z + oz);
                         if (!touched.has(nHash) && this._voxels.has(nHash)) {
-                            touched.set(nHash, np);
+                            touched.add(nHash);
                         }
                     }
                 }
             }
         }
 
-        const probe = new Vector3(0, 0, 0);
-        touched.forEach((pos, hash) => {
+        const offsets = VoxelMesh._NeighbourOffsets;
+        const numOffsets = offsets.length;
+        touched.forEach((hash) => {
             const voxel = this._voxels.get(hash);
             if (!voxel) return;
-            voxel.neighbours = 0;
-            VoxelMesh._Neighbours.forEach((neighbour) => {
-                probe.setFrom(voxel.position);
-                probe.add(neighbour.offset);
-                if (this.isVoxelAt(probe)) {
-                    voxel.neighbours |= (1 << neighbour.index);
+            let mask = 0;
+            const px = voxel.position.x;
+            const py = voxel.position.y;
+            const pz = voxel.position.z;
+            for (let i = 0; i < numOffsets; ++i) {
+                const n = offsets[i];
+                if (this._voxels.has(VoxelMesh.hashCoords(px + n.ox, py + n.oy, pz + n.oz))) {
+                    mask |= n.bitMask;
                 }
-            });
+            }
+            voxel.neighbours = mask;
         });
     }
 
@@ -506,7 +627,7 @@ export class VoxelMesh {
         for (let i = 0; i < deltas.length; ++i) {
             const d = deltas[i];
             const pos = new Vector3(d.x, d.y, d.z).round();
-            const hash = pos.hash();
+            const hash = VoxelMesh.hashCoords(pos.x, pos.y, pos.z);
             const existing = this._voxels.get(hash);
             this._linearAccumulators.delete(hash);
             this._dominantClusters.delete(hash);
@@ -534,17 +655,18 @@ export class VoxelMesh {
                 if (existing) {
                     existing.colour = colour;
                     existing.collisions = 1;
-                    existing.dichromeValue = VoxelMesh._getDichromeValue(colour);
+                    existing.invalidateDichrome();
                 } else {
-                    this._voxels.set(hash, {
-                        position: pos,
-                        colour,
-                        collisions: 1,
-                        neighbours: 0,
-                        dichromeValue: VoxelMesh._getDichromeValue(colour),
-                    });
+                    this._voxels.set(hash, new VoxelRecord(pos, colour, 1, 0, -1));
                     if (!needBoundsRecompute) {
-                        this._bounds.extendByPoint(pos);
+                        const bMin = this._bounds.min;
+                        const bMax = this._bounds.max;
+                        if (pos.x < bMin.x) bMin.x = pos.x;
+                        if (pos.y < bMin.y) bMin.y = pos.y;
+                        if (pos.z < bMin.z) bMin.z = pos.z;
+                        if (pos.x > bMax.x) bMax.x = pos.x;
+                        if (pos.y > bMax.y) bMax.y = pos.y;
+                        if (pos.z > bMax.z) bMax.z = pos.z;
                     }
                 }
                 touchedPositions.push(pos);
@@ -574,18 +696,6 @@ export class VoxelMesh {
         this._recreateBuffer = true;
         this._bufferChunks = [];
     }
-
-    /*
-    private _buffer?: TVoxelMeshBufferDescription;
-    public getBuffer(): TVoxelMeshBufferDescription {
-        ASSERT(this._renderParams, 'Called VoxelMesh.getBuffer() without setting render params');
-        if (this._buffer === undefined || this._recreateBuffer) {
-            this._buffer = BufferGenerator.fromVoxelMesh(this, this._renderParams);
-            this._recreateBuffer = false;
-        }
-        return this._buffer;
-    }
-    */
 
     private _bufferChunks: Array<TVoxelMeshBufferDescription & { moreVoxelsToBuffer: boolean, progress: number }> = [];
     public getChunkedBuffer(chunkIndex: number): TVoxelMeshBufferDescription & { moreVoxelsToBuffer: boolean, progress: number } {

@@ -52,6 +52,11 @@ export class WorkerClient {
     private _baseVoxelMesh?: VoxelMesh;
     private _loadedVoxelMesh?: VoxelMesh;
     private _loadedBlockMesh?: BlockMesh;
+    private _rawVoxelCache?: {
+        meshRef: Mesh;
+        key: string;
+        rawMesh: VoxelMesh;
+    };
 
     /**
      * This function should only be called if the client is using the worker.
@@ -110,6 +115,7 @@ export class WorkerClient {
         this._baseVoxelMesh = undefined;
         this._loadedVoxelMesh = undefined;
         this._loadedBlockMesh = undefined;
+        this._rawVoxelCache = undefined;
 
         this._loadedMesh.processMesh(params.rotation.y, params.rotation.x, params.rotation.z);
 
@@ -124,6 +130,7 @@ export class WorkerClient {
         ASSERT(this._loadedMesh !== undefined);
 
         this._loadedMesh.setMaterials(params.materials);
+        this._rawVoxelCache = undefined;
 
         return {
             materials: this._loadedMesh.getMaterials(),
@@ -155,11 +162,51 @@ export class WorkerClient {
         });
     }
 
+    private static _buildRawVoxelCacheKey(params: VoxeliseParams.Input): string {
+        const sl = params.sceneLighting;
+        const normalizedLighting = sl ? {
+            delightMode: Boolean(sl.delightMode),
+            delightBrightness: sl.delightBrightness ?? 0,
+            lights: (sl.lights ?? []).filter((l) => l.enabled && l.intensity > 0.001),
+        } : null;
+        return JSON.stringify({
+            constraintAxis: params.constraintAxis,
+            voxeliser: params.voxeliser,
+            size: params.size,
+            useMultisampleColouring: params.useMultisampleColouring,
+            voxelOverlapRule: params.voxelOverlapRule,
+            surfaceRadius: params.surfaceRadius ?? null,
+            coverageThreshold: params.coverageThreshold ?? null,
+            sceneLighting: normalizedLighting,
+        });
+    }
+
     public voxelise(params: VoxeliseParams.Input): VoxeliseParams.Output {
         ASSERT(this._loadedMesh !== undefined);
 
-        const voxeliser: IVoxeliser = VoxeliserFactory.GetVoxeliser(params.voxeliser);
-        this._loadedVoxelMesh = voxeliser.voxelise(this._loadedMesh, params);
+        const rawKey = WorkerClient._buildRawVoxelCacheKey(params);
+        let rawMesh: VoxelMesh;
+        if (
+            this._rawVoxelCache !== undefined &&
+            this._rawVoxelCache.meshRef === this._loadedMesh &&
+            this._rawVoxelCache.key === rawKey
+        ) {
+            rawMesh = this._rawVoxelCache.rawMesh;
+            StatusHandler.info(LOC('voxelise.voxel_count', { count: rawMesh.getVoxelCount() }));
+            const dim = rawMesh.getBounds().getDimensions().add(1);
+            StatusHandler.info(LOC('voxelise.voxel_mesh_dimensions', { x: dim.x, y: dim.y, z: dim.z }));
+        } else {
+            const voxeliser: IVoxeliser = VoxeliserFactory.GetVoxeliser(params.voxeliser);
+            rawMesh = voxeliser.voxelise(this._loadedMesh, params);
+            this._rawVoxelCache = {
+                meshRef: this._loadedMesh,
+                key: rawKey,
+                rawMesh,
+            };
+        }
+
+        this._loadedVoxelMesh = rawMesh.clone();
+        this._loadedVoxelMesh.setAmbientOcclusionEnabled(params.enableAmbientOcclusion);
         this._loadedBlockMesh = undefined;
 
         let modified = false;
@@ -363,6 +410,9 @@ export class WorkerClient {
     public renderChunkedVoxelMesh(params: RenderNextVoxelMeshChunkParams.Input): RenderNextVoxelMeshChunkParams.Output {
         ASSERT(this._loadedVoxelMesh !== undefined);
 
+        if (params.resetChunkIndex) {
+            this._voxelMeshChunkIndex = 0;
+        }
         const isFirstChunk = this._voxelMeshChunkIndex === 0;
         if (isFirstChunk) {
             this._voxelMeshProgressHandle = ProgressManager.Get.start('VoxelMeshBuffer');
@@ -407,6 +457,9 @@ export class WorkerClient {
     public renderChunkedBlockMesh(params: RenderNextBlockMeshChunkParams.Input): RenderNextBlockMeshChunkParams.Output {
         ASSERT(this._loadedBlockMesh !== undefined);
 
+        if (params.resetChunkIndex) {
+            this._blockMeshChunkIndex = 0;
+        }
         const isFirstChunk = this._blockMeshChunkIndex === 0;
         if (isFirstChunk) {
             //this._blockMeshProgressHandle = ProgressManager.Get.start('BlockMeshBuffer');

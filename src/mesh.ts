@@ -335,6 +335,52 @@ export class Mesh {
         });
     }
 
+    public getWorldVertices(triIndex: number) {
+        const tri = this._tris[triIndex];
+        return {
+            v0: this._vertices[tri.positionIndices.x],
+            v1: this._vertices[tri.positionIndices.y],
+            v2: this._vertices[tri.positionIndices.z],
+        };
+    }
+
+    public getWorldNormals(triIndex: number) {
+        const tri = this._tris[triIndex];
+        if (tri.normalIndices) {
+            const n0 = this._normals[tri.normalIndices.x];
+            const n1 = this._normals[tri.normalIndices.y];
+            const n2 = this._normals[tri.normalIndices.z];
+            const ok0 = n0 && n0.isNumber() && n0.magnitude() > 0.0001;
+            const ok1 = n1 && n1.isNumber() && n1.magnitude() > 0.0001;
+            const ok2 = n2 && n2.isNumber() && n2.magnitude() > 0.0001;
+            if (ok0 && ok1 && ok2) {
+                return {
+                    v0: n0.copy().normalise(),
+                    v1: n1.copy().normalise(),
+                    v2: n2.copy().normalise(),
+                };
+            }
+            const vertexData = this.getWorldVertices(triIndex);
+            const rawFaceNormal = new Triangle(vertexData.v0, vertexData.v1, vertexData.v2).getNormal();
+            const faceNormal = (rawFaceNormal && rawFaceNormal.isNumber() && rawFaceNormal.magnitude() > 0.0001) ?
+                rawFaceNormal.normalise() : new Vector3(0, 1, 0);
+            return {
+                v0: ok0 ? n0.copy().normalise() : faceNormal,
+                v1: ok1 ? n1.copy().normalise() : faceNormal,
+                v2: ok2 ? n2.copy().normalise() : faceNormal,
+            };
+        }
+        const vertexData = this.getWorldVertices(triIndex);
+        const rawFaceNormal = new Triangle(vertexData.v0, vertexData.v1, vertexData.v2).getNormal();
+        const faceNormal = (rawFaceNormal && rawFaceNormal.isNumber() && rawFaceNormal.magnitude() > 0.0001) ?
+            rawFaceNormal.normalise() : new Vector3(0, 1, 0);
+        return {
+            v0: faceNormal,
+            v1: faceNormal,
+            v2: faceNormal,
+        };
+    }
+
     public getVertices(triIndex: number) {
         const tri = this._tris[triIndex];
         if (this._transform) {
@@ -409,7 +455,7 @@ export class Mesh {
         const normals = this.getNormals(triIndex);
         const texcoords = this.getUVs(triIndex);
         const colours = this.getVertexColours(triIndex);
-        return new UVTriangle(
+        const uvTri = new UVTriangle(
             vertices.v0,
             vertices.v1,
             vertices.v2,
@@ -423,6 +469,8 @@ export class Mesh {
             colours.c1,
             colours.c2,
         );
+        uvTri.triIndex = triIndex;
+        return uvTri;
     }
 
     public getMaterialByTriangle(triIndex: number) {

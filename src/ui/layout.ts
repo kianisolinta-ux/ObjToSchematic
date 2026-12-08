@@ -95,6 +95,7 @@ import { TexturedMaterialComponent } from './components/textured_material';
 import { ToolbarItemComponent } from './components/toolbar_item';
 import { VectorComponent } from './components/vector';
 import { AppConsole } from './console';
+import { ExperimentalModeManager } from './experimental_mode';
 import { AppIcons } from './icons';
 import { HTMLBuilder, MiscComponents } from './misc';
 import { PaintingPanel } from './painting_panel';
@@ -1172,6 +1173,7 @@ export class UI {
     private _lastColorChartInspectKey: { gridPos: [number, number, number]; clientPos?: { x: number; y: number } } | null = null;
     private _editingLightId: string | null = null;
     private _lightModalPos: { x: number, y: number } | null = null;
+    private _lastLightingSyncKey = '';
     private _unscaledScrollTop = 0;
     private _isScalingSidebar = false;
     private _autoAssignEnabled = false;
@@ -1209,6 +1211,43 @@ export class UI {
         const toolbarItem = this._toolbarRight.groups.zoom.components.cameraSettings;
         if (toolbarItem) {
             toolbarItem.setActive(this._isCameraSettingsOpen);
+        }
+        ExperimentalModeManager.Get.syncCameraUI();
+    }
+
+    public isExperimentalMode(): boolean {
+        return ExperimentalModeManager.Get.isActive();
+    }
+
+    public enterExperimentalMode(): void {
+        if (ExperimentalModeManager.Get.isActive()) {
+            return;
+        }
+        this._setPreviewPanelOpen(false);
+        this._setMonochromePanelOpen(false);
+        this._hideColorChartInspector();
+        this._closeLightSettingsModal();
+        if (this._isCameraSettingsOpen) {
+            this._isCameraSettingsOpen = false;
+            document.getElementById('camera-settings-popover')?.classList.add('hide');
+            this._toolbarRight.groups.zoom.components.cameraSettings?.setActive(false);
+        }
+        ExperimentalModeManager.Get.enter();
+    }
+
+    public exitExperimentalMode(): void {
+        if (!ExperimentalModeManager.Get.isActive()) {
+            return;
+        }
+        if (this._isCameraSettingsOpen) {
+            this._isCameraSettingsOpen = false;
+            document.getElementById('camera-settings-popover')?.classList.add('hide');
+            this._toolbarRight.groups.zoom.components.cameraSettings?.setActive(false);
+        }
+        const hadRendererOverride = ExperimentalModeManager.Get.didModifyRenderer();
+        ExperimentalModeManager.Get.exit();
+        if (hadRendererOverride) {
+            void this._appContext?.restoreRendererState();
         }
     }
 
@@ -1249,6 +1288,9 @@ export class UI {
 
     private _positionCameraSettingsDefault(panel: HTMLElement) {
         if (typeof window === 'undefined') return;
+        const expRect = ExperimentalModeManager.Get.isActive() ?
+            ExperimentalModeManager.Get.getCameraSettingsAnchorRect() :
+            null;
         const cameraBtn = this._toolbarRight.groups.zoom.components.cameraSettings.getElement();
         const panelWidth = panel.offsetWidth || 250;
         const panelHeight = panel.offsetHeight || 180;
@@ -1256,8 +1298,8 @@ export class UI {
         let left = window.innerWidth - panelWidth - 20;
         let top = 68;
 
-        if (cameraBtn) {
-            const btnRect = cameraBtn.getBoundingClientRect();
+        const btnRect = expRect ?? (cameraBtn ? cameraBtn.getBoundingClientRect() : null);
+        if (btnRect) {
             top = Math.round(btnRect.bottom + 8);
             left = Math.round(btnRect.right - panelWidth);
         }
@@ -1410,6 +1452,8 @@ export class UI {
 
         this._syncSliceReadout();
         this._syncMonochromeToolbarState();
+        this._syncLightingAvailabilityIfChanged();
+        ExperimentalModeManager.Get.syncCameraUI();
         if (this._lastColorChartInspectKey && !Renderer.Get.isColorChartEnabled()) {
             this._hideColorChartInspector();
         }
@@ -1632,6 +1676,7 @@ export class UI {
         if (typeof window !== 'undefined') {
             window.addEventListener('resize', () => {
                 this._updateSidebarScale();
+                ExperimentalModeManager.Get.onWorkspaceResize();
                 this._repositionPopoversOnResize();
             });
         }
@@ -1864,6 +1909,7 @@ export class UI {
         this._refreshMonochromePopoverTranslations();
         this._refreshColorChartInspectorTranslations();
         this._refreshLightingSectionTranslations();
+        ExperimentalModeManager.Get.refreshTranslations();
 
         AppConsole.success(LOC('settings.changed_language'));
     }
@@ -2116,6 +2162,28 @@ export class UI {
     }
 
     public registerEvents() {
+        HeaderComponent.Get.setOnEnterExperimental(() => {
+            this.enterExperimentalMode();
+        });
+        ExperimentalModeManager.Get.setHooks({
+            onExitRequested: () => {
+                this.exitExperimentalMode();
+            },
+            onToggleCameraSettings: () => {
+                this._toggleCameraSettings();
+            },
+            onCloseCameraSettings: () => {
+                if (this._isCameraSettingsOpen) {
+                    this._isCameraSettingsOpen = false;
+                    document.getElementById('camera-settings-popover')?.classList.add('hide');
+                    this._toolbarRight.groups.zoom.components.cameraSettings?.setActive(false);
+                }
+            },
+            isCameraSettingsOpen: () => this._isCameraSettingsOpen,
+            onLayoutChanged: () => {
+                this._repositionPopoversOnResize();
+            },
+        });
         HeaderComponent.Get.registerEvents();
         HeaderComponent.Get.finalise();
 
@@ -2320,6 +2388,7 @@ export class UI {
         }
         this.syncVoxelIOButtons();
         this._syncVoxelPostActionButtons();
+        this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
     }
 
     /**
@@ -2346,6 +2415,7 @@ export class UI {
         }
         this.syncVoxelIOButtons();
         this._syncVoxelPostActionButtons();
+        this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
     }
 
     public resetVoxelPostControls(): void {
@@ -4271,6 +4341,24 @@ export class UI {
                             <span class="lighting-btn-icon">${AppIcons.LIGHT_BULB_OFF}</span>
                         </button>
                     </div>
+                    <div class="lighting-delight-row" id="lighting-delight-brightness-row">
+                        <div class="lighting-delight-head">
+                            <label class="light-field-label" for="lighting-delight-brightness-range" id="lighting-delight-brightness-label">${this._escapeMonoHTML(LOC('lighting.delight_brightness_label'))}</label>
+                            <div class="lighting-delight-meta">
+                                <span class="lighting-delight-val" id="lighting-delight-brightness-val">0%</span>
+                                <button type="button" class="lighting-delight-reset" id="lighting-delight-brightness-reset">${this._escapeMonoHTML(LOC('lighting.delight_brightness_reset'))}</button>
+                            </div>
+                        </div>
+                        <input
+                            type="range"
+                            id="lighting-delight-brightness-range"
+                            min="-0.75"
+                            max="0.75"
+                            step="0.05"
+                            value="0"
+                        />
+                    </div>
+                    <div class="lighting-mesh-only-note hide" id="lighting-mesh-only-note">${this._escapeMonoHTML(LOC('lighting.mesh_only_hint'))}</div>
                 </div>
             </div>
         `;
@@ -4514,7 +4602,7 @@ export class UI {
     }
 
     private _openLightSettingsModal(lightId: string, clientPos?: { x: number; y: number }): void {
-        if (typeof document === 'undefined') return;
+        if (typeof document === 'undefined' || Renderer.Get.getActiveMeshType() !== MeshType.TriangleMesh) return;
         const light = Renderer.Get.getSceneLight(lightId);
         if (!light) return;
 
@@ -4538,14 +4626,45 @@ export class UI {
         this._lightModalPos = { x: left, y: top };
     }
 
+    public syncLightingUI(): void {
+        this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
+    }
+
+    private _syncLightingAvailabilityIfChanged(): void {
+        const hasImportedMesh = this._appContext?.hasImportedMesh() ?? false;
+        const isBusy = this._appContext?.isActionBusy() ?? false;
+        const activeType = Renderer.Get.getActiveMeshType();
+        const key = `${hasImportedMesh ? 1 : 0}|${isBusy ? 1 : 0}|${activeType}`;
+        if (key !== this._lastLightingSyncKey) {
+            this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
+        }
+    }
+
     private _syncLightingUI(lights: readonly ISceneLight[], _selectedLightId: string | null): void {
         if (typeof document === 'undefined') return;
 
-        const unlitBtn = document.getElementById('lighting-monotone-unlit-btn');
+        const hasImportedMesh = this._appContext?.hasImportedMesh() ?? false;
+        const isBusy = this._appContext?.isActionBusy() ?? false;
+        const activeType = Renderer.Get.getActiveMeshType();
+        this._lastLightingSyncKey = `${hasImportedMesh ? 1 : 0}|${isBusy ? 1 : 0}|${activeType}`;
+        const canConfigureLighting = hasImportedMesh && !isBusy && activeType === MeshType.TriangleMesh;
+
+        const groupEl = document.getElementById('group_lighting');
+        if (groupEl) {
+            groupEl.classList.toggle('is-disabled', !canConfigureLighting);
+        }
+
+        const noteEl = document.getElementById('lighting-mesh-only-note');
+        if (noteEl) {
+            noteEl.classList.toggle('hide', !(hasImportedMesh && activeType !== MeshType.TriangleMesh));
+        }
+
+        const unlitBtn = document.getElementById('lighting-monotone-unlit-btn') as HTMLButtonElement | null;
         if (unlitBtn) {
             const state = computeMonotoneLightButtonState(Renderer.Get.isUnlitFlatMode());
             unlitBtn.classList.toggle('active', state.pressed);
             unlitBtn.setAttribute('aria-pressed', state.ariaPressed);
+            unlitBtn.disabled = !canConfigureLighting;
         }
 
         const addBtn = document.getElementById('lighting-add-bulb-btn') as HTMLButtonElement | null;
@@ -4555,11 +4674,32 @@ export class UI {
             badge.classList.toggle('hide', lights.length === 0);
         }
         if (addBtn) {
+            addBtn.disabled = !canConfigureLighting;
             addBtn.classList.toggle('has-lights', lights.length > 0);
             addBtn.classList.toggle('at-limit', lights.length >= MAX_SCENE_LIGHTS);
         }
 
-        if (this._editingLightId) {
+        const brightnessVal = Renderer.Get.getDelightBrightness();
+        const brightnessPct = Math.round(brightnessVal * 100);
+        const brightnessRange = document.getElementById('lighting-delight-brightness-range') as HTMLInputElement | null;
+        if (brightnessRange) {
+            brightnessRange.value = String(brightnessVal);
+            brightnessRange.disabled = !canConfigureLighting;
+        }
+        const brightnessReadout = document.getElementById('lighting-delight-brightness-val');
+        if (brightnessReadout) {
+            brightnessReadout.textContent = brightnessPct > 0 ? `+${brightnessPct}%` : `${brightnessPct}%`;
+        }
+        const brightnessReset = document.getElementById('lighting-delight-brightness-reset') as HTMLButtonElement | null;
+        if (brightnessReset) {
+            brightnessReset.disabled = !canConfigureLighting || Math.abs(brightnessVal) < 0.001;
+        }
+
+        if (!canConfigureLighting) {
+            if (this._editingLightId) {
+                this._closeLightSettingsModal();
+            }
+        } else if (this._editingLightId) {
             const target = lights.find((l) => l.id === this._editingLightId);
             if (!target) {
                 this._closeLightSettingsModal();
@@ -4590,6 +4730,9 @@ export class UI {
             const el = document.getElementById(id);
             if (el) el.textContent = text;
         };
+        setText('lighting-delight-brightness-label', LOC('lighting.delight_brightness_label'));
+        setText('lighting-delight-brightness-reset', LOC('lighting.delight_brightness_reset'));
+        setText('lighting-mesh-only-note', LOC('lighting.mesh_only_hint'));
         setText('light-settings-title', LOC('lighting.modal_title'));
         setText('light-label-name', LOC('lighting.field_name'));
         setText('light-label-enabled', LOC('lighting.field_enabled'));
@@ -4623,6 +4766,9 @@ export class UI {
         });
 
         document.getElementById('lighting-add-bulb-btn')?.addEventListener('click', () => {
+            if (Renderer.Get.getActiveMeshType() !== MeshType.TriangleMesh) {
+                return;
+            }
             const added = Renderer.Get.addSceneLight();
             if (!added) {
                 AppConsole.warning(LOC('lighting.max_lights_reached'));
@@ -4632,7 +4778,31 @@ export class UI {
         });
 
         document.getElementById('lighting-monotone-unlit-btn')?.addEventListener('click', () => {
+            if (Renderer.Get.getActiveMeshType() !== MeshType.TriangleMesh) {
+                return;
+            }
             Renderer.Get.toggleUnlitFlatMode();
+        });
+
+        document.getElementById('lighting-delight-brightness-range')?.addEventListener('input', (e) => {
+            if (Renderer.Get.getActiveMeshType() !== MeshType.TriangleMesh) {
+                return;
+            }
+            const nextVal = parseFloat((e.target as HTMLInputElement).value);
+            if (!Number.isFinite(nextVal)) {
+                return;
+            }
+            if (!Renderer.Get.isUnlitFlatMode()) {
+                Renderer.Get.setUnlitFlatMode(true);
+            }
+            Renderer.Get.setDelightBrightness(nextVal);
+        });
+
+        document.getElementById('lighting-delight-brightness-reset')?.addEventListener('click', () => {
+            if (Renderer.Get.getActiveMeshType() !== MeshType.TriangleMesh) {
+                return;
+            }
+            Renderer.Get.setDelightBrightness(0);
         });
 
         document.getElementById('light-settings-close')?.addEventListener('click', (e) => {

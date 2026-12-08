@@ -1,14 +1,12 @@
 import { Mesh } from '../mesh';
 import { ProgressManager } from '../progress';
-import { Axes, axesToDirection, Ray } from '../ray';
-import { ASSERT } from '../util/error_util';
+import { Axes } from '../ray';
 import { LOG } from '../util/log_util';
 import { Vector3 } from '../vector';
 import { VoxelMesh } from '../voxel_mesh';
 import { VoxeliseParams } from '../worker_types';
 import { IVoxeliser } from './base-voxeliser';
-
-const bvhtree = require('bvh-tree');
+import { VoxelRayBvh } from './voxel_ray_bvh';
 
 /**
  * This voxeliser works by projecting rays onto each triangle
@@ -17,6 +15,8 @@ const bvhtree = require('bvh-tree');
 export class BVHRayVoxeliser extends IVoxeliser {
     protected override _voxelise(mesh: Mesh, voxeliseParams: VoxeliseParams.Input): VoxelMesh {
         const voxelMesh = new VoxelMesh(voxeliseParams);
+        const multisample = voxeliseParams.useMultisampleColouring;
+        const isFirstRule = voxelMesh.getOverlapRule() === 'first';
 
         const meshDimensions = mesh.getBounds().getDimensions();
         let scale: number;
@@ -40,83 +40,102 @@ export class BVHRayVoxeliser extends IVoxeliser {
             return vertex.copy().mulScalar(scale).add(offset);
         });
 
-        // Build BVH
-        const triangles = Array<{ x: number, y: number, z: number }[]>(mesh._tris.length);
-        for (let triIndex = 0; triIndex < mesh.getTriangleCount(); ++triIndex) {
-            const positionData = mesh.getVertices(triIndex);
-            triangles[triIndex] = [positionData.v0, positionData.v1, positionData.v2];
-        }
-
-        const MAX_TRIANGLES_PER_NODE = 8;
         LOG('Creating BVH...');
-        const bvh = new bvhtree.BVH(triangles, MAX_TRIANGLES_PER_NODE);
+        const bvh = new VoxelRayBvh(mesh);
         LOG('BVH created...');
 
-        // Generate rays
         const bounds = mesh.getBounds();
-        bounds.min.floor();
-        bounds.max.ceil();
+        const minX = Math.floor(bounds.min.x);
+        const minY = Math.floor(bounds.min.y);
+        const minZ = Math.floor(bounds.min.z);
+        const maxX = Math.ceil(bounds.max.x);
+        const maxY = Math.ceil(bounds.max.y);
+        const maxZ = Math.ceil(bounds.max.z);
 
-        const planeDims = Vector3.sub(bounds.max, bounds.min).add(1);
-        const numRays = (planeDims.x * planeDims.y) + (planeDims.x * planeDims.z) + (planeDims.y * planeDims.z);
-        const rays = new Array<Ray>(numRays);
+        const dimX = maxX - minX + 1;
+        const dimY = maxY - minY + 1;
+        const dimZ = maxZ - minZ + 1;
+        const totalRays = Math.max(1, (dimX * dimY) + (dimX * dimZ) + (dimY * dimZ));
         let rayIndex = 0;
-        {
-            // Generate x-plane rays
-            for (let y = bounds.min.y; y <= bounds.max.y; ++y) {
-                for (let z = bounds.min.z; z <= bounds.max.z; ++z) {
-                    rays[rayIndex++] = {
-                        origin: new Vector3(bounds.min.x - 1, y, z),
-                        axis: Axes.x,
-                    };
-                }
-            }
-            // Generate y-plane rays
-            for (let x = bounds.min.x; x <= bounds.max.x; ++x) {
-                for (let z = bounds.min.z; z <= bounds.max.z; ++z) {
-                    rays[rayIndex++] = {
-                        origin: new Vector3(x, bounds.min.y - 1, z),
-                        axis: Axes.y,
-                    };
-                }
-            }
-            // Generate z-plane rays
-            for (let x = bounds.min.x; x <= bounds.max.x; ++x) {
-                for (let y = bounds.min.y; y <= bounds.max.y; ++y) {
-                    rays[rayIndex++] = {
-                        origin: new Vector3(x, y, bounds.min.z - 1),
-                        axis: Axes.z,
-                    };
-                }
-            }
-        }
-        ASSERT(rays.length === rayIndex);
-        LOG('Rays created...');
 
-        // Ray test BVH
         const taskHandle = ProgressManager.Get.start('Voxelising');
-        for (rayIndex = 0; rayIndex < rays.length; ++rayIndex) {
-            ProgressManager.Get.progress(taskHandle, rayIndex / rays.length);
 
-            const ray = rays[rayIndex];
-            const intersections = bvh.intersectRay(ray.origin, axesToDirection(ray.axis), false);
-            for (const intersection of intersections) {
-                const point = intersection.intersectionPoint;
-                const position = new Vector3(point.x, point.y, point.z);
-
-                const voxelColour = this._getVoxelColour(
-                    mesh,
-                    mesh.getUVTriangle(intersection.triangleIndex),
-                    mesh.getMaterialByTriangle(intersection.triangleIndex),
-                    position,
-                    voxeliseParams.useMultisampleColouring,
-                );
-
-                voxelMesh.addVoxel(position, voxelColour);
+        const ox = minX - 1;
+        for (let y = minY; y <= maxY; ++y) {
+            for (let z = minZ; z <= maxZ; ++z) {
+                if ((rayIndex & 127) === 0) {
+                    ProgressManager.Get.progress(taskHandle, rayIndex / totalRays);
+                }
+                ++rayIndex;
+                const hitCount = bvh.intersectPositiveAxisRay(ox, y, z, Axes.x);
+                for (let k = 0; k < hitCount; ++k) {
+                    const hitX = bvh.hitCoords[k];
+                    const gx = Math.round(hitX);
+                    if (isFirstRule && voxelMesh.isVoxelAtCoords(gx, y, z)) continue;
+                    const triIdx = bvh.hitTris[k];
+                    const voxelColour = this._getVoxelColourAtCoords(
+                        mesh,
+                        this._getCachedUVTriangle(mesh, triIdx),
+                        this._getCachedMaterial(mesh, triIdx),
+                        hitX, y, z,
+                        multisample,
+                    );
+                    voxelMesh.addVoxelAtCoords(gx, y, z, voxelColour);
+                }
             }
         }
-        ProgressManager.Get.end(taskHandle);
 
+        const oy = minY - 1;
+        for (let x = minX; x <= maxX; ++x) {
+            for (let z = minZ; z <= maxZ; ++z) {
+                if ((rayIndex & 127) === 0) {
+                    ProgressManager.Get.progress(taskHandle, rayIndex / totalRays);
+                }
+                ++rayIndex;
+                const hitCount = bvh.intersectPositiveAxisRay(x, oy, z, Axes.y);
+                for (let k = 0; k < hitCount; ++k) {
+                    const hitY = bvh.hitCoords[k];
+                    const gy = Math.round(hitY);
+                    if (isFirstRule && voxelMesh.isVoxelAtCoords(x, gy, z)) continue;
+                    const triIdx = bvh.hitTris[k];
+                    const voxelColour = this._getVoxelColourAtCoords(
+                        mesh,
+                        this._getCachedUVTriangle(mesh, triIdx),
+                        this._getCachedMaterial(mesh, triIdx),
+                        x, hitY, z,
+                        multisample,
+                    );
+                    voxelMesh.addVoxelAtCoords(x, gy, z, voxelColour);
+                }
+            }
+        }
+
+        const oz = minZ - 1;
+        for (let x = minX; x <= maxX; ++x) {
+            for (let y = minY; y <= maxY; ++y) {
+                if ((rayIndex & 127) === 0) {
+                    ProgressManager.Get.progress(taskHandle, rayIndex / totalRays);
+                }
+                ++rayIndex;
+                const hitCount = bvh.intersectPositiveAxisRay(x, y, oz, Axes.z);
+                for (let k = 0; k < hitCount; ++k) {
+                    const hitZ = bvh.hitCoords[k];
+                    const gz = Math.round(hitZ);
+                    if (isFirstRule && voxelMesh.isVoxelAtCoords(x, y, gz)) continue;
+                    const triIdx = bvh.hitTris[k];
+                    const voxelColour = this._getVoxelColourAtCoords(
+                        mesh,
+                        this._getCachedUVTriangle(mesh, triIdx),
+                        this._getCachedMaterial(mesh, triIdx),
+                        x, y, hitZ,
+                        multisample,
+                    );
+                    voxelMesh.addVoxelAtCoords(x, y, gz, voxelColour);
+                }
+            }
+        }
+
+        ProgressManager.Get.end(taskHandle);
         mesh.clearTransform();
 
         return voxelMesh;

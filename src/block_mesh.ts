@@ -23,11 +23,6 @@ import {
     selectPolychromeBlockIndex,
 } from './polychrome_assigner';
 import { ProgressManager } from './progress';
-import {
-    computeVoxelOutwardNormalFromVisibility,
-    delightRgb,
-    evaluateCpuSceneLightingForVoxel,
-} from './scene_lights';
 import { canReplaceInFilterPass, computeEdgeAwareDiffusionFactor, pickBestRetainedBlock, selectRetainedBlockNamesForCap } from './smart_replace';
 import { StatusHandler } from './status';
 import { AppUtil, ColourSpace, TOptional } from './util';
@@ -35,7 +30,7 @@ import { ASSERT } from './util/error_util';
 import { LOGF } from './util/log_util';
 import { TBlockSelectionAlgorithm } from './util/type_util';
 import { Vector3 } from './vector';
-import { encodeVoxelKey, raycastVoxelGrid, VoxelEditGrid } from './voxel_edit_engine';
+import { encodeVoxelKey } from './voxel_edit_engine';
 import { Voxel, VoxelMesh } from './voxel_mesh';
 import { AssignParams, ReplaceBlockParams, TAssignInspectMeta, TBlockInspectChunkEntry, TReplaceScope } from './worker_types';
 
@@ -71,7 +66,6 @@ export class BlockMesh {
     private _lighting: BlockMeshLighting;
     private _undoHistory: Array<Map<number, BlockInfo>> = [];
     private _luminanceRemap: PaletteLuminanceRemap | null = null;
-    private _litVoxelColours: Map<number, RGBA> | null = null;
     private _assignMeta?: TAssignInspectMeta;
     private _blockAssignMeta: Map<number, {
         faceVisibility: number;
@@ -100,6 +94,84 @@ export class BlockMesh {
         return blockMesh;
     }
 
+    public static createFromBlockRecords(
+        records: ReadonlyArray<{ x: number; y: number; z: number; blockName: string }>,
+        textureAtlas: string = 'vanilla',
+    ): BlockMesh {
+        const loadedAtlas = Atlas.load(textureAtlas) ?? Atlas.load('vanilla') ?? Atlas.getVanillaAtlas();
+        ASSERT(loadedAtlas !== undefined, 'Could not load texture atlas for imported blocks');
+        const atlasBlocks = loadedAtlas.getBlocks();
+        const fallbackInfo = (
+            atlasBlocks.get('minecraft:stone') ??
+            atlasBlocks.values().next().value
+        ) as BlockInfo;
+        ASSERT(fallbackInfo !== undefined, 'Texture atlas contains no blocks');
+
+        const resolveBlockInfo = (rawName: string): BlockInfo => {
+            const trimmed = rawName.trim();
+            const nsFull = AppUtil.Text.namespaceBlock(trimmed);
+            const exact = atlasBlocks.get(nsFull) ?? atlasBlocks.get(trimmed);
+            if (exact) {
+                return {
+                    name: nsFull,
+                    colour: exact.colour,
+                    faces: exact.faces,
+                };
+            }
+            const bracketIdx = nsFull.indexOf('[');
+            if (bracketIdx !== -1) {
+                const baseName = nsFull.substring(0, bracketIdx);
+                const baseInfo = atlasBlocks.get(baseName);
+                if (baseInfo) {
+                    return {
+                        name: nsFull,
+                        colour: baseInfo.colour,
+                        faces: baseInfo.faces,
+                    };
+                }
+            }
+            return {
+                name: nsFull,
+                colour: fallbackInfo.colour,
+                faces: fallbackInfo.faces,
+            };
+        };
+
+        const voxelMesh = new VoxelMesh({
+            voxelOverlapRule: 'first',
+            enableAmbientOcclusion: false,
+        });
+        const resolvedEntries: Array<{ x: number; y: number; z: number; blockInfo: BlockInfo }> = [];
+        const voxelRecords = new Array<{ x: number; y: number; z: number; colour: RGBA }>(records.length);
+
+        for (let i = 0; i < records.length; ++i) {
+            const rec = records[i];
+            const gx = Math.round(rec.x);
+            const gy = Math.round(rec.y);
+            const gz = Math.round(rec.z);
+            const blockInfo = resolveBlockInfo(rec.blockName);
+            voxelRecords[i] = { x: gx, y: gy, z: gz, colour: blockInfo.colour };
+            resolvedEntries.push({ x: gx, y: gy, z: gz, blockInfo });
+        }
+
+        voxelMesh.loadSavedVoxels(voxelRecords);
+        const blockMesh = new BlockMesh(voxelMesh);
+        blockMesh._atlas = loadedAtlas;
+
+        for (let i = 0; i < resolvedEntries.length; ++i) {
+            const entry = resolvedEntries[i];
+            const voxel = voxelMesh.getVoxelAt(new Vector3(entry.x, entry.y, entry.z));
+            if (!voxel) continue;
+            blockMesh._blocks.set(voxel.position.hash(), {
+                voxel,
+                blockInfo: entry.blockInfo,
+            });
+            blockMesh._blocksUsed.add(entry.blockInfo.name);
+        }
+
+        return blockMesh;
+    }
+
     private constructor(voxelMesh: VoxelMesh) {
         this._blocksUsed = new Set();
         this._blocks = new Map();
@@ -109,76 +181,8 @@ export class BlockMesh {
         this._undoHistory = [];
     }
 
-    private _precomputeLitVoxelColours(blockMeshParams: AssignParams.Input): void {
-        const sl = blockMeshParams.sceneLighting;
-        if (!sl) {
-            this._litVoxelColours = null;
-            return;
-        }
-        const activeLights = (sl.lights ?? []).filter((l) => l.enabled && l.intensity > 0.001);
-        if (!sl.delightMode && activeLights.length === 0) {
-            this._litVoxelColours = null;
-            return;
-        }
-
-        const voxels = this._voxelMesh.getVoxels();
-        const litMap = new Map<number, RGBA>();
-        if (activeLights.length === 0) {
-            for (let i = 0; i < voxels.length; ++i) {
-                const v = voxels[i];
-                const [dr, dg, db] = delightRgb(v.colour.r, v.colour.g, v.colour.b);
-                litMap.set(v.position.hash(), { r: dr, g: dg, b: db, a: v.colour.a });
-            }
-            this._litVoxelColours = litMap;
-            return;
-        }
-
-        const needsShadows = activeLights.some((l) => l.castShadows !== false && (l.shadowStrength ?? 0.92) > 0.001);
-        let grid: VoxelEditGrid | null = null;
-        if (needsShadows) {
-            grid = new VoxelEditGrid();
-            for (let i = 0; i < voxels.length; ++i) {
-                const v = voxels[i];
-                grid.setVoxel(v.position.x, v.position.y, v.position.z, v.colour, false);
-            }
-        }
-
-        const gridOffset = sl.gridOffset;
-        const voxelSize = Math.max(1e-5, sl.voxelSize);
-        for (let i = 0; i < voxels.length; ++i) {
-            const v = voxels[i];
-            const faceVis = this._voxelMesh.getFaceVisibility(v.position);
-            const outwardNormal = computeVoxelOutwardNormalFromVisibility(faceVis);
-            const lit = evaluateCpuSceneLightingForVoxel({
-                voxelPos: { x: v.position.x, y: v.position.y, z: v.position.z },
-                rawColour: v.colour,
-                outwardNormal,
-                delightMode: sl.delightMode,
-                lights: activeLights,
-                gridOffset,
-                voxelSize,
-                isShadowRayBlocked: grid ?
-                    (originWorld, dirUnit, maxDistWorld, originVoxel) => {
-                        const hit = raycastVoxelGrid({
-                            grid: grid!,
-                            rayOrigin: originWorld,
-                            rayDir: dirUnit,
-                            voxelSize,
-                            gridOffset,
-                            maxDistance: maxDistWorld,
-                            predicate: (c) => !(c.x === originVoxel.x && c.y === originVoxel.y && c.z === originVoxel.z),
-                        });
-                        return hit !== null && hit.distance < maxDistWorld;
-                    } :
-                    undefined,
-            });
-            litMap.set(v.position.hash(), lit);
-        }
-        this._litVoxelColours = litMap;
-    }
-
     private _getEffectiveVoxelColour(voxel: Voxel): RGBA {
-        return this._litVoxelColours?.get(voxel.position.hash()) ?? voxel.colour;
+        return voxel.colour;
     }
 
     public getTargetVoxelColour(voxel: Voxel): RGBA {
@@ -307,19 +311,15 @@ export class BlockMesh {
             const hasGrading = (blockMeshParams.brightnessOffset ?? 0) !== 0 ||
                 (blockMeshParams.contrastOffset ?? 0) !== 0 ||
                 (blockMeshParams.colourStyle && blockMeshParams.colourStyle !== 'none');
-            const hasSceneLight = this._litVoxelColours !== null;
-            if (!hasGrading && !hasSceneLight) {
+            if (!hasGrading) {
                 return voxel.dichromeValue;
             }
-            const effCol = this._getEffectiveVoxelColour(voxel);
-            const adj = hasGrading ?
-                applyColourGrading(effCol, {
-                    brightnessOffset: blockMeshParams.brightnessOffset,
-                    contrastOffset: blockMeshParams.contrastOffset,
-                    colourStyle: blockMeshParams.colourStyle,
-                    colourStyleStrength: blockMeshParams.colourStyleStrength,
-                }) :
-                effCol;
+            const adj = applyColourGrading(voxel.colour, {
+                brightnessOffset: blockMeshParams.brightnessOffset,
+                contrastOffset: blockMeshParams.contrastOffset,
+                colourStyle: blockMeshParams.colourStyle,
+                colourStyleStrength: blockMeshParams.colourStyleStrength,
+            });
             return Math.max(0.0, Math.min(1.0, RGBAUtil.toLab(adj)[0] / 100.0));
         };
 
@@ -554,7 +554,6 @@ export class BlockMesh {
     }
 
     private _assignBlocks(blockMeshParams: AssignParams.Input) {
-        this._precomputeLitVoxelColours(blockMeshParams);
         const isMultiBlockWeighted =
             blockMeshParams.blockSelectionAlgorithm === 'dichrome' ||
             blockMeshParams.blockSelectionAlgorithm === 'polychrome';

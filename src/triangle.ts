@@ -64,6 +64,8 @@ export class UVTriangle extends Triangle {
     public c1?: RGBA;
     public c2?: RGBA;
 
+    public triIndex?: number;
+
     constructor(
         v0: Vector3,
         v1: Vector3,

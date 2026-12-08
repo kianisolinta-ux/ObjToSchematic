@@ -4,8 +4,7 @@ import { Vector3 } from '../vector';
 import { VoxelMesh } from '../voxel_mesh';
 import { VoxeliseParams } from '../worker_types';
 import { IVoxeliser } from './base-voxeliser';
-
-const bvhtree = require('bvh-tree');
+import { VoxelRayBvh } from './voxel_ray_bvh';
 
 /**
  * 2.5D Heightmap / Relief Voxeliser:
@@ -16,6 +15,7 @@ const bvhtree = require('bvh-tree');
 export class HeightmapReliefVoxeliser extends IVoxeliser {
     protected override _voxelise(mesh: Mesh, voxeliseParams: VoxeliseParams.Input): VoxelMesh {
         const voxelMesh = new VoxelMesh(voxeliseParams);
+        const multisample = voxeliseParams.useMultisampleColouring;
 
         const meshDimensions = mesh.getBounds().getDimensions();
         let scale: number;
@@ -39,14 +39,7 @@ export class HeightmapReliefVoxeliser extends IVoxeliser {
             return vertex.copy().mulScalar(scale).add(offset);
         });
 
-        const numTris = mesh.getTriangleCount();
-        const triangles = Array<{ x: number; y: number; z: number }[]>(numTris);
-        for (let triIndex = 0; triIndex < numTris; ++triIndex) {
-            const posData = mesh.getVertices(triIndex);
-            triangles[triIndex] = [posData.v0, posData.v1, posData.v2];
-        }
-
-        const bvh = new bvhtree.BVH(triangles, 8);
+        const bvh = new VoxelRayBvh(mesh);
         const bounds = mesh.getBounds();
         const minX = Math.floor(bounds.min.x);
         const maxX = Math.ceil(bounds.max.x);
@@ -55,12 +48,12 @@ export class HeightmapReliefVoxeliser extends IVoxeliser {
         const minZ = Math.floor(bounds.min.z);
         const maxZ = Math.ceil(bounds.max.z);
 
-        const downDir = new Vector3(0, -1, 0);
         const colsX = Math.max(1, maxX - minX + 1);
         const colsZ = Math.max(1, maxZ - minZ + 1);
         const totalColumns = colsX * colsZ;
         let done = 0;
 
+        const topHit = { triIndex: -1, y: -Infinity };
         const taskHandle = ProgressManager.Get.start('Voxelising');
 
         for (let gx = minX; gx <= maxX; ++gx) {
@@ -70,33 +63,21 @@ export class HeightmapReliefVoxeliser extends IVoxeliser {
                 }
                 ++done;
 
-                const origin = new Vector3(gx, rayStartY, gz);
-                const intersections = bvh.intersectRay(origin, downDir, false);
-                if (!intersections || intersections.length === 0) {
+                if (!bvh.intersectDownwardYRayTopHit(gx, rayStartY, gz, topHit)) {
                     continue;
                 }
 
-                // Highest surface intersection in this column
-                let topHit = intersections[0];
-                for (let k = 1; k < intersections.length; ++k) {
-                    if (intersections[k].intersectionPoint.y > topHit.intersectionPoint.y) {
-                        topHit = intersections[k];
-                    }
-                }
-
-                const pt = topHit.intersectionPoint;
-                const topY = Math.round(pt.y);
-                const surfacePos = new Vector3(pt.x, pt.y, pt.z);
-                const topColour = this._getVoxelColour(
+                const topY = Math.round(topHit.y);
+                const topColour = this._getVoxelColourAtCoords(
                     mesh,
-                    mesh.getUVTriangle(topHit.triangleIndex),
-                    mesh.getMaterialByTriangle(topHit.triangleIndex),
-                    surfacePos,
-                    voxeliseParams.useMultisampleColouring,
+                    this._getCachedUVTriangle(mesh, topHit.triIndex),
+                    this._getCachedMaterial(mesh, topHit.triIndex),
+                    gx, topHit.y, gz,
+                    multisample,
                 );
 
                 for (let gy = minY; gy <= topY; ++gy) {
-                    voxelMesh.addVoxel(new Vector3(gx, gy, gz), {
+                    voxelMesh.addVoxelAtCoords(gx, gy, gz, {
                         r: topColour.r,
                         g: topColour.g,
                         b: topColour.b,

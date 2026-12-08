@@ -10,6 +10,7 @@ import { LitematicExportOptions } from './exporters/litematic_exporter';
 import { MaterialMap } from './mesh';
 import { MeshRepairStats } from './mesh_repair';
 import { IMonochromeAssignSnapshot } from './monochrome_patterns';
+import { ISceneLightingBakeParams } from './scene_lights';
 import { TMessage } from './ui/console';
 import { ColourSpace } from './util';
 import { AppError } from './util/error_util';
@@ -93,6 +94,7 @@ export namespace VoxeliseParams {
         wallThickness?: number,
         removeFloatingIslands?: boolean,
         minIslandSize?: number,
+        sceneLighting?: ISceneLightingBakeParams,
     }
 
     export type Output = {
@@ -119,6 +121,7 @@ export namespace RenderNextVoxelMeshChunkParams {
     export type Input = {
         desiredHeight: number,
         enableAmbientOcclusion: boolean,
+        resetChunkIndex?: boolean,
     }
 
     export type Output = {
@@ -237,29 +240,6 @@ export namespace AssignParams {
             coords: Int32Array;
             states: Uint8Array;
         },
-        sceneLighting?: {
-            delightMode: boolean;
-            lights: Array<{
-                id: string;
-                name: string;
-                enabled: boolean;
-                type: 'spot' | 'point' | 'directional';
-                transformMode: 'move' | 'rotate';
-                position: { x: number; y: number; z: number };
-                rotationDeg: { x: number; y: number; z: number };
-                lockedTarget: { x: number; y: number; z: number } | null;
-                colorHex: string;
-                intensity: number;
-                range: number;
-                spotAngleDeg: number;
-                castShadows: boolean;
-                shadowStrength: number;
-                shadowSoftness: number;
-                shadowBias: number;
-            }>;
-            gridOffset: { x: number; y: number; z: number };
-            voxelSize: number;
-        },
     }
 
     export type Output = {
@@ -292,6 +272,7 @@ export type TBlockInspectChunkEntry = {
 export namespace RenderNextBlockMeshChunkParams {
     export type Input = {
         textureAtlas: TAtlasId,
+        resetChunkIndex?: boolean,
     }
 
     export type Output = {
