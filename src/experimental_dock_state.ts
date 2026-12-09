@@ -1229,11 +1229,11 @@ export interface IPersistedExperimentalWorkspaceState {
 
 function resolveDefaultTitles(titles?: string | Partial<IDefaultPanelTitles>): IDefaultPanelTitles {
     if (typeof titles === 'string') {
-        return { nodes: titles || 'Nodes', camera: 'Viewport Camera' };
+        return { nodes: titles || 'Nodes', camera: 'Camera' };
     }
     return {
         nodes: titles?.nodes && titles.nodes.trim() ? titles.nodes : 'Nodes',
-        camera: titles?.camera && titles.camera.trim() ? titles.camera : 'Viewport Camera',
+        camera: titles?.camera && titles.camera.trim() ? titles.camera : 'Camera',
     };
 }
 
@@ -1254,8 +1254,13 @@ function sanitizePanelItem(
     }
     seenIds.add(obj.id);
     const fallbackTitle = obj.kind === 'viewport-camera' ? defaultTitles.camera : defaultTitles.nodes;
-    const title = typeof obj.title === 'string' && obj.title.trim().length > 0 ?
-        obj.title.trim().slice(0, 80) :
+    const rawTitle = typeof obj.title === 'string' ? obj.title.trim() : '';
+    const isLegacyCameraTitle = obj.kind === 'viewport-camera' && (
+        rawTitle === 'Viewport Camera' ||
+        rawTitle === 'Видовая камера'
+    );
+    const title = rawTitle.length > 0 && !isLegacyCameraTitle ?
+        rawTitle.slice(0, 80) :
         fallbackTitle;
     return {
         id: obj.id,

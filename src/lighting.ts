@@ -41,6 +41,15 @@ export class BlockMeshLighting {
         this._skips = 0;
     }
 
+    public cloneForOwner(owner: BlockMesh): BlockMeshLighting {
+        const cloned = new BlockMeshLighting(owner);
+        cloned._limits = new Map(this._limits);
+        cloned._sunLightValues = new Map(this._sunLightValues);
+        cloned._blockLightValues = new Map(this._blockLightValues);
+        cloned._bounds = new Bounds(this._bounds.min.copy(), this._bounds.max.copy());
+        return cloned;
+    }
+
     public getLightLevel(vec: Vector3): TLightLevel {
         const hash = vec.hash();
         return {

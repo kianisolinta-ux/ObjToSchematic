@@ -13,7 +13,7 @@ import { AppRuntimeConstants } from './constants';
 import { ICameraUniformProvider } from './experimental_viewport';
 import { DebugGeometryTemplates } from './geometry';
 import { InteractionManager } from './interaction';
-import { MaterialType, Mesh, SolidMaterial, TexturedMaterial } from './mesh';
+import { IExperimentalMeshMonochromeModifier, MaterialType, Mesh, SolidMaterial, TexturedMaterial } from './mesh';
 import {
     buildMonochromeSnapshotSignature,
     clampMonoBrightness,
@@ -154,6 +154,16 @@ export type IExperimentalGpuScene =
         kind: 'mesh';
         monoCenter: [number, number, number];
         monoScale: number;
+        boundsCenter: [number, number, number];
+        boundsRadius: number;
+        delight: {
+            enabled: boolean;
+            brightness: number;
+        };
+        sceneLights: ISceneLight[];
+        packedLights?: ISceneLightUniformArrays;
+        shadowDirty: boolean;
+        monochrome?: IExperimentalMeshMonochromeModifier;
         parts: Array<{
             material: InternalSolidMaterial | InternalTextureMaterial;
             buffer: twgl.BufferInfo;
@@ -175,6 +185,8 @@ export type IExperimentalGpuScene =
         voxelSize: number;
         gridOffset: [number, number, number];
         atlasSize: number;
+        colorChart: boolean;
+        useBlockLighting: boolean;
         chunks: Array<{
             buffer: twgl.BufferInfo;
             numElements: number;
@@ -345,6 +357,7 @@ export class Renderer {
     private _sceneBoundsCenter: { x: number; y: number; z: number } = { x: 0, y: 0, z: 0 };
     private _sceneBoundsRadius: number = 1.2;
     private _experimentalTextureRevision: number = 0;
+    private _experimentalShadowOwner: IExperimentalGpuScene | null = null;
 
     private static _instance: Renderer;
     public static get Get() {
@@ -3717,12 +3730,16 @@ export class Renderer {
                 if (z > maxZ) maxZ = z;
             }
         }
-        const monoCenter: [number, number, number] = Number.isFinite(minX) ?
+        const hasBounds = Number.isFinite(minX);
+        const monoCenter: [number, number, number] = hasBounds ?
             [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5] :
             [0, 0, 0];
-        const monoScale = Number.isFinite(minX) ?
+        const monoScale = hasBounds ?
             Math.max(0.001, maxX - minX, maxY - minY, maxZ - minZ) :
             1.0;
+        const boundsRadius = hasBounds ?
+            Math.max(0.5, Math.hypot((maxX - minX) * 0.5, (maxY - minY) * 0.5, (maxZ - minZ) * 0.5)) :
+            1.2;
 
         const onTexLoaded = () => {
             this._experimentalTextureRevision++;
@@ -3734,10 +3751,31 @@ export class Renderer {
             numElements,
         }));
 
+        const mods = mesh.experimentalModifiers;
+        const delight = mods?.delight ?
+            {
+                enabled: Boolean(mods.delight.enabled),
+                brightness: clampDelightBrightness(mods.delight.brightness),
+            } :
+            { enabled: false, brightness: 0 };
+        const sceneLights: ISceneLight[] = (mods?.sceneLights ?? []).map((light) => ({
+            ...light,
+            position: { ...light.position },
+            rotationDeg: { ...light.rotationDeg },
+            lockedTarget: light.lockedTarget ? { ...light.lockedTarget } : null,
+        }));
+        const monochrome = mods?.monochrome ? { ...mods.monochrome } : undefined;
+
         return {
             kind: 'mesh',
             monoCenter,
             monoScale,
+            boundsCenter: monoCenter,
+            boundsRadius,
+            delight,
+            sceneLights,
+            shadowDirty: sceneLights.length > 0,
+            monochrome,
             parts,
         };
     }
@@ -3818,12 +3856,17 @@ export class Renderer {
             voxelSize,
             gridOffset,
             atlasSize: atlas.getAtlasSize(),
+            colorChart: Boolean(blockMesh.experimentalShowHeatmap),
+            useBlockLighting: Boolean(blockMesh.experimentalHasLighting),
             chunks,
         };
     }
 
     public disposeExperimentalScene(scene: IExperimentalGpuScene | null | undefined): void {
         if (!scene) return;
+        if (this._experimentalShadowOwner === scene) {
+            this._experimentalShadowOwner = null;
+        }
         if (scene.kind === 'mesh') {
             const textures = new Set<WebGLTexture>();
             for (let i = 0; i < scene.parts.length; ++i) {
@@ -3846,6 +3889,82 @@ export class Renderer {
         }
     }
 
+    private _renderExperimentalShadowAtlas(
+        parts: Array<{ buffer: twgl.BufferInfo; numElements: number }>,
+        lightUniforms: ISceneLightUniformArrays,
+    ): void {
+        const { fbo } = this._ensureShadowResources();
+        if (lightUniforms.u_sceneLightCount <= 0) {
+            return;
+        }
+
+        let anyShadowLight = false;
+        for (let i = 0; i < lightUniforms.u_sceneLightCount; ++i) {
+            if (lightUniforms.u_sceneLightShadowParams[i * 4] > 0.001) {
+                anyShadowLight = true;
+                break;
+            }
+        }
+        if (!anyShadowLight) {
+            return;
+        }
+
+        const gl = this._gl;
+        const shadowShader = ShaderManager.Get.shadowProgram;
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.disable(gl.BLEND);
+        gl.disable(gl.CULL_FACE);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthMask(true);
+        gl.depthFunc(gl.LESS);
+        gl.enable(gl.SCISSOR_TEST);
+        gl.enable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(1.5, 2.0);
+
+        gl.viewport(0, 0, 2048, 1024);
+        gl.scissor(0, 0, 2048, 1024);
+        gl.clearColor(1.0, 1.0, 1.0, 1.0);
+        gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+        gl.useProgram(shadowShader.program);
+        const gridOffsetArr = [0, 0, 0];
+
+        for (let i = 0; i < lightUniforms.u_sceneLightCount; ++i) {
+            if (lightUniforms.u_sceneLightShadowParams[i * 4] <= 0.001) {
+                continue;
+            }
+            const col = i % 4;
+            const row = Math.floor(i / 4);
+            gl.viewport(col * 512, row * 512, 512, 512);
+            gl.scissor(col * 512, row * 512, 512, 512);
+            gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+
+            const vpSlice = lightUniforms.u_sceneLightViewProj.subarray(i * 16, i * 16 + 16);
+            const commonUniforms = {
+                u_lightViewProj: vpSlice,
+                u_voxelSize: 1.0,
+                u_gridOffset: gridOffsetArr,
+                u_isVoxelShadow: false,
+            };
+
+            for (let p = 0; p < parts.length; ++p) {
+                const part = parts[p];
+                disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
+                twgl.setBuffersAndAttributes(gl, shadowShader, part.buffer);
+                twgl.setUniforms(shadowShader, commonUniforms);
+                gl.drawElements(gl.TRIANGLES, part.numElements, gl.UNSIGNED_INT, 0);
+            }
+        }
+
+        gl.disable(gl.SCISSOR_TEST);
+        gl.disable(gl.POLYGON_OFFSET_FILL);
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.enable(gl.BLEND);
+        // Mark standard-mode shadow atlas dirty so exiting Experimental Mode re-renders cleanly
+        this._shadowAtlasDirty = true;
+    }
+
     public renderExperimentalView(
         scene: IExperimentalGpuScene | null,
         camera: ICameraUniformProvider,
@@ -3861,6 +3980,27 @@ export class Renderer {
         if (glCanvas.width !== targetW || glCanvas.height !== targetH) {
             glCanvas.width = targetW;
             glCanvas.height = targetH;
+        }
+
+        let packedMeshLights: ISceneLightUniformArrays | undefined;
+        if (scene && scene.kind === 'mesh') {
+            if (!scene.packedLights) {
+                scene.packedLights = packSceneLightUniforms(
+                    scene.sceneLights,
+                    {
+                        x: scene.boundsCenter[0],
+                        y: scene.boundsCenter[1],
+                        z: scene.boundsCenter[2],
+                    },
+                    scene.boundsRadius,
+                );
+            }
+            packedMeshLights = scene.packedLights;
+            if (scene.sceneLights.length > 0 && (scene.shadowDirty || this._experimentalShadowOwner !== scene)) {
+                this._renderExperimentalShadowAtlas(scene.parts, packedMeshLights);
+                scene.shadowDirty = false;
+                this._experimentalShadowOwner = scene;
+            }
         }
 
         gl.bindFramebuffer(gl.FRAMEBUFFER, null);
@@ -3884,30 +4024,45 @@ export class Renderer {
                 const wit = camera.getWorldInverseTranspose();
                 const lightPos = camera.getCameraPosition(-Math.PI / 4, 0.0).toArray();
                 const camDir = camera.getCameraDirection().toArray();
-                const monoTex = this._getOrCreateMonoPatternTexture('circles');
                 const shadowTex = this._ensureShadowResources().texture;
-                const neutralLightingUniforms = {
-                    u_unlitFlatMode: false,
-                    u_delightBrightness: 0.0,
-                    u_sceneLightCount: 0,
-                    u_sceneLightPos: new Float32Array(32),
-                    u_sceneLightDir: new Float32Array(32),
-                    u_sceneLightColor: new Float32Array(32),
-                    u_sceneLightParams: new Float32Array(32),
-                    u_sceneLightShadowParams: new Float32Array(32),
-                    u_sceneLightViewProj: new Float32Array(128),
+
+                const mono = scene.monochrome;
+                const colourFilterMode = mono?.mode === 'monochrome' ? 2 : (mono?.mode === 'grayscale' ? 1 : 0);
+                const patternId = mono?.patternId ?? 'circles';
+                const customPatterns = loadCustomMonochromePatterns();
+                const patternDesc = getMonochromePatternDescriptor(patternId, customPatterns);
+                const monoTex = this._getOrCreateMonoPatternTexture(patternId);
+                const monoScale = clampMonoScale(mono?.scale ?? 1.0);
+                const monoTileSize = computeMonoTileSizeFromDefaultPx(patternDesc.defaultTilePx, monoScale);
+                const monoRad = (clampMonoRotationDeg(mono?.rotationDeg ?? 0) * Math.PI) / 180.0;
+                const monoProjection = projectionToInt(mono?.projection ?? 'triplanar');
+
+                const lightArrays = packedMeshLights ?? packSceneLightUniforms(
+                    scene.sceneLights,
+                    {
+                        x: scene.boundsCenter[0],
+                        y: scene.boundsCenter[1],
+                        z: scene.boundsCenter[2],
+                    },
+                    scene.boundsRadius,
+                );
+
+                const meshUniforms = {
+                    u_unlitFlatMode: scene.delight.enabled,
+                    u_delightBrightness: scene.delight.enabled ? clampDelightBrightness(scene.delight.brightness) : 0.0,
+                    ...lightArrays,
                     u_shadowAtlas: shadowTex,
-                    u_colourFilterMode: 0,
+                    u_colourFilterMode: colourFilterMode,
                     u_monoPatternTex: monoTex,
-                    u_monoTileSize: 1.0,
+                    u_monoTileSize: monoTileSize,
                     u_monoModelCenter: scene.monoCenter,
                     u_monoModelScale: scene.monoScale,
-                    u_monoCosSin: [1, 0],
-                    u_monoContrast: 1.0,
-                    u_monoBrightness: 0.0,
-                    u_monoProjection: 0,
-                    u_monoUse3DNoise: false,
-                    u_monoPatternScale: 1.0,
+                    u_monoCosSin: [Math.cos(monoRad), Math.sin(monoRad)],
+                    u_monoContrast: clampMonoContrast(mono?.contrast ?? 1.0),
+                    u_monoBrightness: clampMonoBrightness(mono?.brightness ?? 0.0),
+                    u_monoProjection: monoProjection,
+                    u_monoUse3DNoise: patternDesc.use3DNoise,
+                    u_monoPatternScale: monoScale,
                 };
 
                 for (let i = 0; i < scene.parts.length; ++i) {
@@ -3926,7 +4081,7 @@ export class Renderer {
                             u_cameraDir: camDir,
                             u_fresnelExponent: AppConfig.Get.FRESNEL_EXPONENT,
                             u_fresnelMix: AppConfig.Get.FRESNEL_MIX,
-                            ...neutralLightingUniforms,
+                            ...meshUniforms,
                         });
                     } else {
                         this._drawMeshBuffer(part.buffer, part.numElements, ShaderManager.Get.solidTriProgram, {
@@ -3937,7 +4092,7 @@ export class Renderer {
                             u_cameraDir: camDir,
                             u_fresnelExponent: AppConfig.Get.FRESNEL_EXPONENT,
                             u_fresnelMix: AppConfig.Get.FRESNEL_MIX,
-                            ...neutralLightingUniforms,
+                            ...meshUniforms,
                         });
                     }
                 }
@@ -3965,12 +4120,12 @@ export class Renderer {
                 const shader = ShaderManager.Get.blockProgram;
                 const uniforms = {
                     u_worldViewProjection: wvp,
-                    u_colorChart: false,
+                    u_colorChart: scene.colorChart,
                     u_texture: this._atlasTexture,
                     u_voxelSize: scene.voxelSize,
                     u_atlasSize: scene.atlasSize,
                     u_gridOffset: scene.gridOffset,
-                    u_nightVision: true,
+                    u_nightVision: !scene.useBlockLighting,
                     u_sliceHeight: Infinity,
                     u_focusEnabled: false,
                     u_selectedBlockIds: new Float32Array(64),

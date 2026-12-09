@@ -72,6 +72,8 @@ export class BlockMesh {
         isFallableBlocked: boolean;
         isGrassBlocked: boolean;
     }> = new Map();
+    public experimentalShowHeatmap?: boolean;
+    public experimentalHasLighting?: boolean;
 
     public static createFromVoxelMesh(voxelMesh: VoxelMesh, blockMeshParams: AssignParams.Input) {
         const blockMesh = new BlockMesh(voxelMesh);
@@ -179,6 +181,74 @@ export class BlockMesh {
         this._atlas = Atlas.getVanillaAtlas()!;
         this._lighting = new BlockMeshLighting(this);
         this._undoHistory = [];
+    }
+
+    public cloneWithOverrides(options: {
+        blockOverrides?: Map<number, BlockInfo>;
+        voxelMeshOverride?: VoxelMesh;
+        contextualAveragingOverride?: boolean;
+        experimentalShowHeatmap?: boolean;
+        experimentalHasLighting?: boolean;
+    } = {}): BlockMesh {
+        const nextVoxelMesh = options.voxelMeshOverride ?? this._voxelMesh;
+        const clone = new BlockMesh(nextVoxelMesh);
+        clone._atlas = this._atlas;
+        clone._lighting = this._lighting.cloneForOwner(clone);
+        clone._luminanceRemap = this._luminanceRemap;
+        clone.experimentalShowHeatmap = options.experimentalShowHeatmap ?? this.experimentalShowHeatmap;
+        clone.experimentalHasLighting = options.experimentalHasLighting ?? this.experimentalHasLighting;
+
+        if (this._assignMeta) {
+            clone._assignMeta = {
+                ...this._assignMeta,
+                activePalette: this._assignMeta.activePalette.slice(),
+                ...(options.contextualAveragingOverride !== undefined ? { contextualAveraging: options.contextualAveragingOverride } : {}),
+            };
+        } else if (options.contextualAveragingOverride !== undefined) {
+            clone._assignMeta = {
+                algorithm: 'ciede2000',
+                dithering: 'off',
+                errorWeight: 0.2,
+                contextualAveraging: options.contextualAveragingOverride,
+                fallable: 'do-nothing',
+                resolution: 8,
+                materialFilter: 'all',
+                blockFilter: false,
+                maxBlockTypes: 0,
+                calculateLighting: Boolean(this.experimentalHasLighting),
+                hasColourGrading: false,
+                activePalette: [],
+            };
+        }
+
+        this._blockAssignMeta.forEach((meta, hash) => {
+            clone._blockAssignMeta.set(hash, { ...meta });
+        });
+
+        this._blocks.forEach((entry, hash) => {
+            const overrideInfo = options.blockOverrides?.get(hash);
+            const blockInfo = overrideInfo ? {
+                name: overrideInfo.name,
+                colour: overrideInfo.colour,
+                faces: overrideInfo.faces,
+            } : entry.blockInfo;
+
+            let targetVoxel = entry.voxel;
+            if (options.voxelMeshOverride) {
+                const extVoxel = options.voxelMeshOverride.getVoxelAt(entry.voxel.position);
+                if (extVoxel) {
+                    targetVoxel = extVoxel;
+                }
+            }
+
+            clone._blocks.set(hash, {
+                voxel: targetVoxel,
+                blockInfo,
+            });
+            clone._blocksUsed.add(blockInfo.name);
+        });
+
+        return clone;
     }
 
     private _getEffectiveVoxelColour(voxel: Voxel): RGBA {

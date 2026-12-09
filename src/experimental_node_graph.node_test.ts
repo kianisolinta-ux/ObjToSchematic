@@ -4,7 +4,9 @@ import test from 'node:test';
 import {
     addGraphNode,
     canConnectGraphSockets,
+    clampNodeGraphZoom,
     connectGraphSockets,
+    createDefaultNodeGraphView,
     createEmptyNodeGraph,
     deserializeNodeGraph,
     disconnectGraphEdge,
@@ -12,18 +14,38 @@ import {
     EXPERIMENTAL_NODE_DEFINITIONS,
     EXPERIMENTAL_NODE_ORDER,
     getConnectedSourceForInput,
+    getNodeGraphView,
+    getTopologicalNodeOrder,
+    IAssignBlocksNodeSettings,
+    IDelightNodeSettings,
+    IMonochromeNodeSettings,
+    IVoxeliseNodeSettings,
     moveGraphNode,
+    NODE_GRAPH_MAX_ZOOM,
+    NODE_GRAPH_MIN_ZOOM,
+    panNodeGraphViewBy,
     removeGraphNode,
+    resolveNodeOutputDataType,
     serializeNodeGraph,
     setGraphNodeExportFormat,
     setGraphNodeTargetCamera,
+    setNodeGraphView,
+    updateGraphNodeSettings,
+    zoomNodeGraphViewAtPoint,
 } from './experimental_node_graph';
 
-test('catalog defines all 7 required nodes with expected ports and formats', () => {
+test('catalog defines all 14 required nodes with expected ports and formats', () => {
     assert.deepEqual(EXPERIMENTAL_NODE_ORDER, [
         'load-mesh',
         'load-voxels',
         'load-blocks',
+        'voxelise',
+        'voxel-rotate',
+        'assign-blocks',
+        'monochrome',
+        'delight',
+        'scene-lights',
+        'block-diagram',
         'viewer',
         'export-blocks',
         'export-voxels',
@@ -38,6 +60,32 @@ test('catalog defines all 7 required nodes with expected ports and formats', () 
 
     assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['load-blocks'].inputs.length, 0);
     assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['load-blocks'].outputs[0].dataType, 'blocks');
+
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS.voxelise.inputs[0].dataType, 'mesh');
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS.voxelise.outputs[0].dataType, 'voxels');
+
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['voxel-rotate'].inputs[0].dataType, 'voxels');
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['voxel-rotate'].outputs[0].dataType, 'voxels');
+
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['assign-blocks'].inputs[0].dataType, 'voxels');
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['assign-blocks'].outputs[0].dataType, 'blocks');
+
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS.monochrome.inputs[0].dataType, 'any');
+    assert.deepEqual(EXPERIMENTAL_NODE_DEFINITIONS.monochrome.inputs[0].acceptedTypes, ['mesh', 'voxels', 'blocks']);
+
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS.delight.inputs[0].dataType, 'any');
+    assert.deepEqual(EXPERIMENTAL_NODE_DEFINITIONS.delight.inputs[0].acceptedTypes, ['mesh', 'voxels']);
+
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['scene-lights'].inputs[0].dataType, 'any');
+    assert.deepEqual(EXPERIMENTAL_NODE_DEFINITIONS['scene-lights'].inputs[0].acceptedTypes, ['mesh', 'voxels']);
+
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['block-diagram'].inputs.length, 2);
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['block-diagram'].inputs[0].id, 'blocks');
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['block-diagram'].inputs[0].dataType, 'blocks');
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['block-diagram'].inputs[1].id, 'voxels');
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['block-diagram'].inputs[1].dataType, 'voxels');
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['block-diagram'].inputs[1].optional, true);
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['block-diagram'].outputs[0].dataType, 'blocks');
 
     assert.equal(EXPERIMENTAL_NODE_DEFINITIONS.viewer.inputs.length, 1);
     assert.equal(EXPERIMENTAL_NODE_DEFINITIONS.viewer.inputs[0].dataType, 'any');
@@ -54,12 +102,15 @@ test('catalog defines all 7 required nodes with expected ports and formats', () 
     assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['export-mesh'].outputs.length, 0);
 });
 
-test('socket compatibility enforces strict types for exporters and polymorphic input for viewer', () => {
+test('socket compatibility enforces strict types for exporters/processors and polymorphic propagation', () => {
     let graph = createEmptyNodeGraph();
     const loadMesh = addGraphNode(graph, 'load-mesh');
     const loadVoxels = addGraphNode(loadMesh.graph, 'load-voxels');
     const loadBlocks = addGraphNode(loadVoxels.graph, 'load-blocks');
-    const viewer = addGraphNode(loadBlocks.graph, 'viewer');
+    const delight = addGraphNode(loadBlocks.graph, 'delight');
+    const mono = addGraphNode(delight.graph, 'monochrome');
+    const voxelise = addGraphNode(mono.graph, 'voxelise');
+    const viewer = addGraphNode(voxelise.graph, 'viewer');
     const exportBlocks = addGraphNode(viewer.graph, 'export-blocks');
     const exportVoxels = addGraphNode(exportBlocks.graph, 'export-voxels');
     const exportMesh = addGraphNode(exportVoxels.graph, 'export-mesh');
@@ -70,13 +121,54 @@ test('socket compatibility enforces strict types for exporters and polymorphic i
     assert.equal(canConnectGraphSockets(graph, loadVoxels.nodeId, 'out', viewer.nodeId, 'in'), true);
     assert.equal(canConnectGraphSockets(graph, loadBlocks.nodeId, 'out', viewer.nodeId, 'in'), true);
 
-    // Exporters require matching types
+    // Delight accepts mesh & voxels, rejects blocks
+    assert.equal(canConnectGraphSockets(graph, loadMesh.nodeId, 'out', delight.nodeId, 'in'), true);
+    assert.equal(canConnectGraphSockets(graph, loadVoxels.nodeId, 'out', delight.nodeId, 'in'), true);
+    assert.equal(canConnectGraphSockets(graph, loadBlocks.nodeId, 'out', delight.nodeId, 'in'), false);
+
+    // Exporters require matching concrete types
     assert.equal(canConnectGraphSockets(graph, loadBlocks.nodeId, 'out', exportBlocks.nodeId, 'in'), true);
     assert.equal(canConnectGraphSockets(graph, loadMesh.nodeId, 'out', exportBlocks.nodeId, 'in'), false);
     assert.equal(canConnectGraphSockets(graph, loadVoxels.nodeId, 'out', exportVoxels.nodeId, 'in'), true);
     assert.equal(canConnectGraphSockets(graph, loadBlocks.nodeId, 'out', exportVoxels.nodeId, 'in'), false);
     assert.equal(canConnectGraphSockets(graph, loadMesh.nodeId, 'out', exportMesh.nodeId, 'in'), true);
     assert.equal(canConnectGraphSockets(graph, loadVoxels.nodeId, 'out', exportMesh.nodeId, 'in'), false);
+
+    // Polymorphic propagation: load-mesh -> delight -> monochrome resolves to mesh and feeds voxelise!
+    assert.equal(resolveNodeOutputDataType(graph, delight.nodeId), 'any');
+    graph = connectGraphSockets(graph, loadMesh.nodeId, 'out', delight.nodeId, 'in');
+    assert.equal(resolveNodeOutputDataType(graph, delight.nodeId), 'mesh');
+    graph = connectGraphSockets(graph, delight.nodeId, 'out', mono.nodeId, 'in');
+    assert.equal(resolveNodeOutputDataType(graph, mono.nodeId), 'mesh');
+    assert.equal(canConnectGraphSockets(graph, mono.nodeId, 'out', voxelise.nodeId, 'in'), true);
+    assert.equal(canConnectGraphSockets(graph, mono.nodeId, 'out', exportBlocks.nodeId, 'in'), false);
+
+    // Connect mono -> voxelise, then rewire mono upstream to load-voxels -> edge mono->voxelise prunes automatically!
+    graph = connectGraphSockets(graph, mono.nodeId, 'out', voxelise.nodeId, 'in');
+    assert.equal(getConnectedSourceForInput(graph, voxelise.nodeId, 'in')?.sourceNode.id, mono.nodeId);
+    graph = connectGraphSockets(graph, loadVoxels.nodeId, 'out', mono.nodeId, 'in');
+    assert.equal(resolveNodeOutputDataType(graph, mono.nodeId), 'voxels');
+    assert.equal(getConnectedSourceForInput(graph, voxelise.nodeId, 'in'), null);
+});
+
+test('cycle detection rejects direct and transitive self-loops and topological order sorts dependencies', () => {
+    let graph = createEmptyNodeGraph();
+    const l = addGraphNode(graph, 'load-voxels', 20, 20);
+    const d = addGraphNode(l.graph, 'delight', 220, 20);
+    const s = addGraphNode(d.graph, 'scene-lights', 420, 20);
+    const r = addGraphNode(s.graph, 'voxel-rotate', 620, 20);
+    graph = connectGraphSockets(r.graph, l.nodeId, 'out', d.nodeId, 'in');
+    graph = connectGraphSockets(graph, d.nodeId, 'out', s.nodeId, 'in');
+    graph = connectGraphSockets(graph, s.nodeId, 'out', r.nodeId, 'in');
+
+    // Cycle attempts: s -> d or r -> d must be rejected
+    assert.equal(canConnectGraphSockets(graph, s.nodeId, 'out', d.nodeId, 'in'), false);
+    assert.equal(canConnectGraphSockets(graph, r.nodeId, 'out', d.nodeId, 'in'), false);
+
+    const topo = getTopologicalNodeOrder(graph).map((n) => n.id);
+    assert.ok(topo.indexOf(l.nodeId) < topo.indexOf(d.nodeId));
+    assert.ok(topo.indexOf(d.nodeId) < topo.indexOf(s.nodeId));
+    assert.ok(topo.indexOf(s.nodeId) < topo.indexOf(r.nodeId));
 });
 
 test('connecting to an occupied input replaces previous incoming wire cleanly and removes edges on delete', () => {
@@ -111,28 +203,87 @@ test('connecting to an occupied input replaces previous incoming wire cleanly an
     assert.equal(graph.edges.length, 0);
 });
 
-test('moveGraphNode, setGraphNodeExportFormat, disconnectGraphEdge, and serialization round-trip preserve valid graph', () => {
+test('moveGraphNode, node settings update, setGraphNodeExportFormat, disconnectGraphEdge, and serialization round-trip preserve valid graph', () => {
     let graph = createEmptyNodeGraph();
     const b = addGraphNode(graph, 'load-blocks', 50, 60);
     const view = addGraphNode(b.graph, 'viewer', 220, 60);
     const exp = addGraphNode(view.graph, 'export-blocks', 340, 80);
-    graph = moveGraphNode(exp.graph, exp.nodeId, 420, 140);
+    const vox = addGraphNode(exp.graph, 'voxelise', 100, 300);
+    const assign = addGraphNode(vox.graph, 'assign-blocks', 360, 300);
+    const mono = addGraphNode(assign.graph, 'monochrome', 620, 300);
+    const del = addGraphNode(mono.graph, 'delight', 880, 300);
+
+    graph = moveGraphNode(del.graph, exp.nodeId, 420, 140);
     graph = setGraphNodeExportFormat(graph, exp.nodeId, 'schem');
     graph = setGraphNodeTargetCamera(graph, view.nodeId, 'exp-panel-9');
     graph = connectGraphSockets(graph, b.nodeId, 'out', exp.nodeId, 'in');
+    graph = setNodeGraphView(graph, { zoom: 0.75, panX: -120, panY: 45 });
+
+    graph = updateGraphNodeSettings(graph, vox.nodeId, { voxeliser: 'sdf-shell', size: 96, surfaceRadius: 1.5, hollow: true });
+    graph = updateGraphNodeSettings(graph, assign.nodeId, { blockSelectionAlgorithm: 'dichrome', palettePreset: 'survival-33', calculateLighting: true });
+    graph = updateGraphNodeSettings(graph, mono.nodeId, { mode: 'grayscale', patternId: 'stripes', contrast: 1.8 });
+    graph = updateGraphNodeSettings(graph, del.nodeId, { enabled: false, brightness: 0.4 });
 
     const snapshot = serializeNodeGraph(graph);
     const restored = deserializeNodeGraph(JSON.parse(JSON.stringify(snapshot)));
-    assert.equal(restored.nodes.length, 3);
+    assert.equal(restored.nodes.length, 7);
     assert.equal(restored.nodes[1].targetCameraPanelId, 'exp-panel-9');
     assert.equal(restored.nodes[2].x, 420);
     assert.equal(restored.nodes[2].exportFormat, 'schem');
     assert.equal(restored.edges.length, 1);
     assert.equal(restored.nextNodeSeq, graph.nextNodeSeq);
+    assert.deepEqual(getNodeGraphView(restored), { zoom: 0.75, panX: -120, panY: 45 });
+
+    const voxSettings = restored.nodes.find((n) => n.id === vox.nodeId)?.settings as IVoxeliseNodeSettings;
+    assert.equal(voxSettings.voxeliser, 'sdf-shell');
+    assert.equal(voxSettings.size, 96);
+    assert.equal(voxSettings.surfaceRadius, 1.5);
+    assert.equal(voxSettings.hollow, true);
+
+    const assignSettings = restored.nodes.find((n) => n.id === assign.nodeId)?.settings as IAssignBlocksNodeSettings;
+    assert.equal(assignSettings.blockSelectionAlgorithm, 'dichrome');
+    assert.equal(assignSettings.palettePreset, 'survival-33');
+    assert.equal(assignSettings.calculateLighting, true);
+
+    const monoSettings = restored.nodes.find((n) => n.id === mono.nodeId)?.settings as IMonochromeNodeSettings;
+    assert.equal(monoSettings.mode, 'grayscale');
+    assert.equal(monoSettings.patternId, 'stripes');
+    assert.equal(monoSettings.contrast, 1.8);
+
+    const delSettings = restored.nodes.find((n) => n.id === del.nodeId)?.settings as IDelightNodeSettings;
+    assert.equal(delSettings.enabled, false);
+    assert.ok(Math.abs(delSettings.brightness - 0.4) < 1e-6);
 
     const clearedCam = setGraphNodeTargetCamera(restored, view.nodeId, '');
     assert.equal(clearedCam.nodes[1].targetCameraPanelId, undefined);
 
     const disconnected = disconnectGraphEdge(restored, restored.edges[0].id);
     assert.equal(disconnected.edges.length, 0);
+});
+
+test('zoomNodeGraphViewAtPoint keeps world point under cursor anchored and clamps zoom bounds', () => {
+    assert.equal(clampNodeGraphZoom(0.05), NODE_GRAPH_MIN_ZOOM);
+    assert.equal(clampNodeGraphZoom(5.0), NODE_GRAPH_MAX_ZOOM);
+    assert.equal(clampNodeGraphZoom(Number.NaN), 1);
+
+    const initial = createDefaultNodeGraphView();
+    const anchorX = 320;
+    const anchorY = 180;
+    const worldBeforeX = (anchorX - initial.panX) / initial.zoom;
+    const worldBeforeY = (anchorY - initial.panY) / initial.zoom;
+
+    const zoomedOut = zoomNodeGraphViewAtPoint(initial, 0.5, anchorX, anchorY);
+    assert.equal(zoomedOut.zoom, 0.5);
+    assert.equal((anchorX - zoomedOut.panX) / zoomedOut.zoom, worldBeforeX);
+    assert.equal((anchorY - zoomedOut.panY) / zoomedOut.zoom, worldBeforeY);
+
+    const zoomedIn = zoomNodeGraphViewAtPoint(zoomedOut, 1.5, anchorX, anchorY);
+    assert.equal(zoomedIn.zoom, 1.5);
+    assert.ok(Math.abs((anchorX - zoomedIn.panX) / zoomedIn.zoom - worldBeforeX) < 0.02);
+    assert.ok(Math.abs((anchorY - zoomedIn.panY) / zoomedIn.zoom - worldBeforeY) < 0.02);
+
+    const panned = panNodeGraphViewBy(zoomedIn, 40, -25);
+    assert.equal(panned.zoom, 1.5);
+    assert.equal(panned.panX, zoomedIn.panX + 40);
+    assert.equal(panned.panY, zoomedIn.panY - 25);
 });

@@ -41,28 +41,67 @@ import {
 } from '../experimental_dock_state';
 import {
     addGraphNode,
+    ALL_BLOCK_SELECTION_ALGORITHMS,
+    ALL_COLOUR_STYLES,
+    ALL_DITHERING_MODES,
+    ALL_MATERIAL_FILTERS,
+    ALL_MIRROR_AXES,
+    ALL_MORPH_MODES,
+    ALL_PALETTE_PRESETS,
+    ALL_VOXELISER_ALGORITHMS,
     canConnectGraphSockets,
     connectGraphSockets,
+    createDefaultNodeGraphView,
     createEmptyNodeGraph,
     disconnectGraphEdge,
     disconnectInputSocket,
+    EXPERIMENTAL_CATALOG_GROUPS,
     EXPERIMENTAL_NODE_DEFINITIONS,
-    EXPERIMENTAL_NODE_ORDER,
     getConnectedSourceForInput,
+    getNodeGraphView,
+    getNodeSettings,
+    getTopologicalNodeOrder,
+    IAssignBlocksNodeSettings,
+    IBlockDiagramNodeSettings,
+    IDelightNodeSettings,
     IExperimentalGraphNode,
     IExperimentalNodeGraphState,
+    IMonochromeNodeSettings,
+    ISceneLightsNodeSettings,
     isSocketDataTypeCompatible,
+    IVoxeliseNodeSettings,
+    IVoxelRotateNodeSettings,
     moveGraphNode,
     NODE_CARD_WIDTH,
+    NODE_GRAPH_MAX_ZOOM,
+    NODE_GRAPH_MIN_ZOOM,
     NODE_STAGE_MIN_HEIGHT,
     NODE_STAGE_MIN_WIDTH,
+    panNodeGraphViewBy,
     removeGraphNode,
+    resolveNodeInputDataType,
+    resolveNodeOutputAcceptedTypes,
+    resolveNodeOutputDataType,
     setGraphNodeExportFormat,
     setGraphNodeTargetCamera,
+    setNodeGraphView,
     TConcreteNodeDataType,
     TExperimentalNodeType,
     TNodeSocketDataType,
+    updateGraphNodeSettings,
+    zoomNodeGraphViewAtPoint,
 } from '../experimental_node_graph';
+import {
+    bakeMeshModifiersForExport,
+    executeAssignBlocksNode,
+    executeBlockDiagramNode,
+    executeDelightNode,
+    executeMonochromeNode,
+    executeSceneLightsNode,
+    executeVoxeliseNode,
+    executeVoxelRotateNode,
+    IBlockDiagramMetrics,
+} from '../experimental_pipeline';
 import {
     IViewerBindingInput,
     resolveCameraPanelBindings,
@@ -75,10 +114,19 @@ import { GltfLoader } from '../importers/gltf_loader';
 import { ObjImporter } from '../importers/obj_importer';
 import { LOC, TLocalisedKey } from '../localiser';
 import { Mesh } from '../mesh';
+import { BUILTIN_MONOCHROME_PATTERN_IDS, loadCustomMonochromePatterns } from '../monochrome_patterns';
 import { IExperimentalGpuScene, Renderer } from '../renderer';
+import {
+    createDefaultSceneLight,
+    ISceneLight,
+    MAX_SCENE_LIGHTS,
+    patchSceneLight,
+    TSceneLightType,
+} from '../scene_lights';
 import { download, downloadAsZip } from '../util/file_util';
 import { VoxelMesh } from '../voxel_mesh';
 import { deriveModelNameFromVoxelFilename, parseVoxelModelJson, serializeVoxelModel } from '../voxel_model_io';
+import { ALL_VOXEL_ROTATION_ALGORITHMS } from '../voxel_rotate_types';
 import { loadExperimentalWorkspaceState, saveExperimentalWorkspaceState } from './experimental_storage';
 import { AppIcons } from './icons';
 
@@ -116,9 +164,11 @@ interface INodeRuntimeState {
     filename: string;
     summary: string;
     version: number;
+    cacheKey?: string;
     loading?: boolean;
     error?: string;
     data?: Mesh | VoxelMesh | BlockMesh;
+    diagramMetrics?: IBlockDiagramMetrics;
 }
 
 interface IPendingSocketSelection {
@@ -180,6 +230,9 @@ export class ExperimentalModeManager {
     private _prevAxesEnabled: boolean | null = null;
     private _activeDrag: IActiveDragSession | null = null;
     private _actionBarDrag: IActionBarDragSession | null = null;
+    private _viewPersistTimer: number | null = null;
+    private _evalDebounceTimer: number | null = null;
+    private _pendingEvalPanelIds: Set<string> = new Set();
     private _outsideClickBound = false;
 
     private constructor() {}
@@ -267,6 +320,15 @@ export class ExperimentalModeManager {
             window.clearTimeout(this._actionBarDrag.dwellTimer);
         }
         this._actionBarDrag = null;
+        if (this._viewPersistTimer !== null) {
+            window.clearTimeout(this._viewPersistTimer);
+            this._viewPersistTimer = null;
+        }
+        if (this._evalDebounceTimer !== null) {
+            window.clearTimeout(this._evalDebounceTimer);
+            this._evalDebounceTimer = null;
+        }
+        this._pendingEvalPanelIds.clear();
         this._activeCameraDragPanelId = null;
         this._activeCameraPanelId = null;
 
@@ -425,12 +487,62 @@ export class ExperimentalModeManager {
     }
 
     private _persistWorkspace(): void {
+        if (this._viewPersistTimer !== null) {
+            window.clearTimeout(this._viewPersistTimer);
+            this._viewPersistTimer = null;
+        }
         saveExperimentalWorkspaceState({
             isActive: this._isActive,
             dockState: this._state,
             graphsByPanelId: this._graphsByPanelId,
             actionBar: this._actionBar,
         });
+    }
+
+    private _scheduleViewPersist(): void {
+        if (this._viewPersistTimer !== null) {
+            window.clearTimeout(this._viewPersistTimer);
+        }
+        this._viewPersistTimer = window.setTimeout(() => {
+            this._viewPersistTimer = null;
+            if (this._isActive) {
+                this._persistWorkspace();
+            }
+        }, 180);
+    }
+
+    private _applyNodeStageTransformDOM(panelId: string): void {
+        if (!this._rootEl) return;
+        const graph = this._getOrCreateGraph(panelId);
+        const view = getNodeGraphView(graph);
+
+        const stageEl = this._rootEl.querySelector<HTMLElement>(`[data-exp-nodes-stage="${panelId}"]`);
+        if (stageEl) {
+            const gridStep = Math.max(4, Math.round(20 * view.zoom * 100) / 100);
+            stageEl.style.backgroundSize = `${gridStep}px ${gridStep}px`;
+            stageEl.style.backgroundPosition = `${view.panX}px ${view.panY}px`;
+        }
+
+        const surfaceEl = this._rootEl.querySelector<HTMLElement>(`[data-exp-nodes-surface="${panelId}"]`);
+        if (surfaceEl) {
+            surfaceEl.style.transform = `translate(${view.panX}px, ${view.panY}px) scale(${view.zoom})`;
+            surfaceEl.dataset.zoom = String(view.zoom);
+        }
+
+        const resetBtn = this._rootEl.querySelector<HTMLButtonElement>(`[data-exp-nodes-zoom-reset="${panelId}"]`);
+        if (resetBtn) {
+            resetBtn.textContent = `${Math.round(view.zoom * 100)}%`;
+        }
+
+        const outBtn = this._rootEl.querySelector<HTMLButtonElement>(`[data-exp-nodes-zoom-out="${panelId}"]`);
+        if (outBtn) {
+            outBtn.disabled = view.zoom <= NODE_GRAPH_MIN_ZOOM + 1e-4;
+        }
+
+        const inBtn = this._rootEl.querySelector<HTMLButtonElement>(`[data-exp-nodes-zoom-in="${panelId}"]`);
+        if (inBtn) {
+            inBtn.disabled = view.zoom >= NODE_GRAPH_MAX_ZOOM - 1e-4;
+        }
     }
 
     private _getAllPanelItems(): IExperimentalPanelItem[] {
@@ -778,14 +890,229 @@ export class ExperimentalModeManager {
         }
     }
 
+    private _getVoxeliserLabelKey(id: string): TLocalisedKey {
+        const map: Record<string, TLocalisedKey> = {
+            'ray-based': 'voxelise.components.ray_based',
+            'bvh-ray': 'voxelise.components.bvh_ray',
+            'bvh-ray-plus-thickness': 'voxelise.components.bvh_ray_plus_thickness',
+            'conservative-surface': 'voxelise.components.conservative_surface',
+            'solid-fill': 'voxelise.components.solid_fill',
+            'hybrid-sat-ray': 'voxelise.components.hybrid_sat_ray',
+            'sdf-shell': 'voxelise.components.sdf_shell',
+            'supersample-grid': 'voxelise.components.supersample_grid',
+            'flood-solid': 'voxelise.components.flood_solid',
+            'heightmap-relief': 'voxelise.components.heightmap_relief',
+            'ncrb': 'voxelise.components.ncrb',
+        };
+        return map[id] ?? ('voxelise.components.bvh_ray' as TLocalisedKey);
+    }
+
+    private _getVoxelRotateAlgoLabelKey(id: string): TLocalisedKey {
+        const map: Record<string, TLocalisedKey> = {
+            'forward': 'voxel_post.components.algo_forward',
+            'nearest': 'voxel_post.components.algo_nearest',
+            'trilinear': 'voxel_post.components.algo_trilinear',
+            'shear': 'voxel_post.components.algo_shear',
+            'sdf': 'voxel_post.components.algo_sdf',
+            'rotsprite': 'voxel_post.components.algo_rotsprite',
+            'surface-nets': 'voxel_post.components.algo_surface_nets',
+        };
+        return map[id] ?? ('voxel_post.components.algo_rotsprite' as TLocalisedKey);
+    }
+
+    private _getBlockAlgoLabelKey(id: string): TLocalisedKey {
+        const map: Record<string, TLocalisedKey> = {
+            'nearest-color': 'assign.components.nearest_color',
+            'color-chart-match': 'assign.components.color_chart_match',
+            'ciede2000': 'assign.components.ciede2000',
+            'hue-preserve': 'assign.components.hue_preserve',
+            'texture-smooth': 'assign.components.texture_smooth',
+            'edge-contour': 'assign.components.edge_contour',
+            'spatial-coherent': 'assign.components.spatial_coherent',
+            'palette-quantized': 'assign.components.palette_quantized',
+            'character-statue': 'assign.components.character_statue',
+            'dichrome': 'assign.components.dichrome',
+            'polychrome': 'assign.components.polychrome',
+        };
+        return map[id] ?? ('assign.components.ciede2000' as TLocalisedKey);
+    }
+
+    private _getPalettePresetLabelKey(id: string): TLocalisedKey {
+        const map: Record<string, TLocalisedKey> = {
+            'all': 'assign.components.preset_all',
+            'survival-33': 'assign.components.preset_survival_33',
+            'colourful': 'assign.components.preset_colourful',
+            'greyscale': 'assign.components.preset_greyscale',
+            'schematic-friendly': 'assign.components.preset_schematic_friendly',
+        };
+        return map[id] ?? ('assign.components.preset_all' as TLocalisedKey);
+    }
+
+    private _getMaterialFilterLabelKey(id: string): TLocalisedKey {
+        const map: Record<string, TLocalisedKey> = {
+            'all': 'assign.components.material_all',
+            'smooth-only': 'assign.components.material_smooth_only',
+            'architectural': 'assign.components.material_architectural',
+            'no-translucent': 'assign.components.material_no_translucent',
+            'organic-nature': 'assign.components.material_organic_nature',
+        };
+        return map[id] ?? ('assign.components.material_all' as TLocalisedKey);
+    }
+
+    private _getDitheringLabelKey(id: string): TLocalisedKey {
+        const map: Record<string, TLocalisedKey> = {
+            'off': 'assign.components.off',
+            'ordered': 'assign.components.ordered',
+            'error-diffusion': 'assign.components.error_diffusion',
+            'atkinson': 'assign.components.atkinson',
+            'random': 'assign.components.random',
+        };
+        return map[id] ?? ('assign.components.off' as TLocalisedKey);
+    }
+
+    private _getColourStyleLabelKey(id: string): TLocalisedKey {
+        const map: Record<string, TLocalisedKey> = {
+            'none': 'assign.components.style_none',
+            'vibrant': 'assign.components.style_vibrant',
+            'pastel': 'assign.components.style_pastel',
+            'cel-shaded': 'assign.components.style_cel_shaded',
+            'warm-vintage': 'assign.components.style_warm_vintage',
+            'cool-noir': 'assign.components.style_cool_noir',
+            'sepia': 'assign.components.style_sepia',
+            'cyberpunk': 'assign.components.style_cyberpunk',
+        };
+        return map[id] ?? ('assign.components.style_none' as TLocalisedKey);
+    }
+
+    private _getMorphModeLabelKey(id: string): TLocalisedKey {
+        const map: Record<string, TLocalisedKey> = {
+            'none': 'voxelise.components.morph_none',
+            'close': 'voxelise.components.morph_close',
+            'smooth': 'voxelise.components.morph_smooth',
+            'bevel': 'voxelise.components.morph_bevel',
+            'fill-cavities': 'voxelise.components.morph_fill_cavities',
+            'dilate': 'voxelise.components.morph_dilate',
+            'erode': 'voxelise.components.morph_erode',
+        };
+        return map[id] ?? ('voxelise.components.morph_none' as TLocalisedKey);
+    }
+
+    private _getMirrorLabelKey(id: string): TLocalisedKey {
+        const map: Record<string, TLocalisedKey> = {
+            'none': 'voxelise.components.mirror_none',
+            'x': 'voxelise.components.mirror_x',
+            'z': 'voxelise.components.mirror_z',
+            'xz': 'voxelise.components.mirror_xz',
+        };
+        return map[id] ?? ('voxelise.components.mirror_none' as TLocalisedKey);
+    }
+
+    private _getSocketConcreteLabel(type: TConcreteNodeDataType): string {
+        switch (type) {
+            case 'mesh': return LOC('experimental.socket_mesh');
+            case 'voxels': return LOC('experimental.socket_voxels');
+            case 'blocks': return LOC('experimental.socket_blocks');
+        }
+    }
+
+    private _renderBlockDiagramMetricsHTML(node: IExperimentalGraphNode, runtime?: INodeRuntimeState): string {
+        const m = runtime?.diagramMetrics;
+        if (!m) {
+            return `<div class="exp-diagram-empty">${this._escapeHTML(LOC('experimental.diagram_empty'))}</div>`;
+        }
+        const total = Math.max(1, m.totalBlocks);
+        const wExc = (m.excellentCount / total) * 100;
+        const wGood = (m.goodCount / total) * 100;
+        const wFair = (m.fairCount / total) * 100;
+        const wPoor = Math.max(0, 100 - wExc - wGood - wFair);
+
+        const xExc = 0;
+        const xGood = wExc * 2.6;
+        const xFair = (wExc + wGood) * 2.6;
+        const xPoor = (wExc + wGood + wFair) * 2.6;
+
+        const topHTML = m.topBlocks.slice(0, 4).map((b) => `
+            <div class="exp-diagram-item">
+                <span class="exp-diagram-swatch" style="background: ${b.hexColour};"></span>
+                <span class="exp-diagram-name" title="${this._escapeHTML(b.name)}">${this._escapeHTML(b.name.replace(/^minecraft:/, ''))}</span>
+                <span class="exp-diagram-val">${b.count} (${b.pct.toFixed(0)}%)</span>
+            </div>
+        `).join('');
+
+        const worstHTML = m.worstShifts.slice(0, 3).map((s) => `
+            <div class="exp-diagram-item">
+                <span class="exp-diagram-pair">
+                    <span class="exp-diagram-swatch" style="background: ${s.sourceHex};" title="${s.sourceHex}"></span>
+                    <span class="exp-diagram-arrow">→</span>
+                    <span class="exp-diagram-swatch" style="background: ${s.blockHex};" title="${s.blockHex}"></span>
+                </span>
+                <span class="exp-diagram-name" title="${this._escapeHTML(s.blockName)}">${this._escapeHTML(s.blockName.replace(/^minecraft:/, ''))}</span>
+                <span class="exp-diagram-val is-warn">Δ${s.deltaE00.toFixed(1)}</span>
+            </div>
+        `).join('');
+
+        return `
+            <div class="exp-diagram-card">
+                <div class="exp-diagram-kpis">
+                    <div class="exp-diagram-kpi">
+                        <span class="exp-diagram-kpi-lbl">${this._escapeHTML(LOC('experimental.diagram_matched'))}</span>
+                        <span class="exp-diagram-kpi-num">${m.totalBlocks}</span>
+                    </div>
+                    <div class="exp-diagram-kpi">
+                        <span class="exp-diagram-kpi-lbl">${this._escapeHTML(LOC('experimental.diagram_avg_delta'))}</span>
+                        <span class="exp-diagram-kpi-num">${m.avgDeltaE00.toFixed(2)}</span>
+                    </div>
+                    <div class="exp-diagram-kpi">
+                        <span class="exp-diagram-kpi-lbl">${this._escapeHTML(LOC('experimental.diagram_max_delta'))}</span>
+                        <span class="exp-diagram-kpi-num">${m.maxDeltaE00.toFixed(1)}</span>
+                    </div>
+                </div>
+                <svg class="exp-diagram-bar" viewBox="0 0 260 12" preserveAspectRatio="none" role="img" aria-label="ΔE00 distribution">
+                    <rect x="${xExc}" y="0" width="${(wExc * 2.6).toFixed(2)}" height="12" fill="#10b981"></rect>
+                    <rect x="${xGood.toFixed(2)}" y="0" width="${(wGood * 2.6).toFixed(2)}" height="12" fill="#84cc16"></rect>
+                    <rect x="${xFair.toFixed(2)}" y="0" width="${(wFair * 2.6).toFixed(2)}" height="12" fill="#f59e0b"></rect>
+                    <rect x="${xPoor.toFixed(2)}" y="0" width="${(wPoor * 2.6).toFixed(2)}" height="12" fill="#ef4444"></rect>
+                </svg>
+                <div class="exp-diagram-legend">
+                    <span><i style="background:#10b981"></i>${this._escapeHTML(LOC('experimental.diagram_excellent'))}: ${m.excellentCount}</span>
+                    <span><i style="background:#84cc16"></i>${this._escapeHTML(LOC('experimental.diagram_good'))}: ${m.goodCount}</span>
+                    <span><i style="background:#f59e0b"></i>${this._escapeHTML(LOC('experimental.diagram_fair'))}: ${m.fairCount}</span>
+                    <span><i style="background:#ef4444"></i>${this._escapeHTML(LOC('experimental.diagram_poor'))}: ${m.poorCount}</span>
+                </div>
+                ${topHTML ? `<div class="exp-diagram-subhead">${this._escapeHTML(LOC('experimental.diagram_top_blocks'))}</div><div class="exp-diagram-list">${topHTML}</div>` : ''}
+                ${worstHTML ? `<div class="exp-diagram-subhead">${this._escapeHTML(LOC('experimental.diagram_worst_blocks'))}</div><div class="exp-diagram-list">${worstHTML}</div>` : ''}
+            </div>
+        `;
+    }
+
+    private _renderStatusBadgeHTML(runtime: INodeRuntimeState | undefined, emptyText: string, waitingText: string, hasInput: boolean): string {
+        let statusClass = 'is-empty';
+        let statusText = emptyText;
+        if (runtime?.loading) {
+            statusClass = 'is-loading';
+            statusText = LOC('experimental.status_loading');
+        } else if (runtime?.error) {
+            statusClass = 'is-error';
+            statusText = runtime.error;
+        } else if (runtime?.data) {
+            statusClass = 'is-ready';
+            statusText = runtime.summary || runtime.filename;
+        } else if (hasInput) {
+            statusClass = 'is-waiting';
+            statusText = waitingText;
+        }
+        return `<div class="exp-node-status ${statusClass}" title="${this._escapeHTML(statusText)}">${this._escapeHTML(statusText)}</div>`;
+    }
+
     private _renderNodeBodyHTML(
         panelId: string,
         node: IExperimentalGraphNode,
         graph: IExperimentalNodeGraphState,
     ): string {
         const def = EXPERIMENTAL_NODE_DEFINITIONS[node.type];
+        const runtime = this._runtimeByNodeId.get(node.id);
+
         if (def.category === 'input') {
-            const runtime = this._runtimeByNodeId.get(node.id);
             let statusClass = 'is-empty';
             let statusText: string = LOC('experimental.status_not_loaded');
             if (runtime?.loading) {
@@ -810,18 +1137,655 @@ export class ExperimentalModeManager {
             `;
         }
 
+        if (node.type === 'voxelise') {
+            const s = getNodeSettings<IVoxeliseNodeSettings>(node);
+            const hasIn = Boolean(getConnectedSourceForInput(graph, node.id, 'in'));
+            const algoOpts = ALL_VOXELISER_ALGORITHMS.map((id) =>
+                `<option value="${id}" ${s.voxeliser === id ? 'selected' : ''}>${this._escapeHTML(LOC(this._getVoxeliserLabelKey(id)))}</option>`,
+            ).join('');
+            const morphOpts = ALL_MORPH_MODES.map((id) =>
+                `<option value="${id}" ${s.morphMode === id ? 'selected' : ''}>${this._escapeHTML(LOC(this._getMorphModeLabelKey(id)))}</option>`,
+            ).join('');
+            const mirrorOpts = ALL_MIRROR_AXES.map((id) =>
+                `<option value="${id}" ${s.voxelMirror === id ? 'selected' : ''}>${this._escapeHTML(LOC(this._getMirrorLabelKey(id)))}</option>`,
+            ).join('');
+
+            return `
+                <div class="exp-node-controls exp-node-params">
+                    <label class="exp-param-row">
+                        <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_algorithm'))}</span>
+                        <select class="exp-node-select" data-exp-param="voxeliser" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                            ${algoOpts}
+                        </select>
+                    </label>
+                    <div class="exp-param-split">
+                        <label class="exp-param-row">
+                            <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_axis'))}</span>
+                            <select class="exp-node-select" data-exp-param="constraintAxis" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                                <option value="x" ${s.constraintAxis === 'x' ? 'selected' : ''}>X</option>
+                                <option value="y" ${s.constraintAxis === 'y' ? 'selected' : ''}>Y</option>
+                                <option value="z" ${s.constraintAxis === 'z' ? 'selected' : ''}>Z</option>
+                            </select>
+                        </label>
+                        <div class="exp-param-row is-grow">
+                            <div class="exp-param-head">
+                                <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_size'))}</span>
+                                <span class="exp-param-val" data-exp-val-for="${node.id}:size">${s.size}</span>
+                            </div>
+                            <input type="range" class="exp-node-range" min="3" max="512" step="1" value="${s.size}" data-exp-param="size" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                        </div>
+                    </div>
+                    ${s.voxeliser === 'sdf-shell' ? `
+                        <div class="exp-param-row">
+                            <div class="exp-param-head">
+                                <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_surface_radius'))}</span>
+                                <span class="exp-param-val" data-exp-val-for="${node.id}:surfaceRadius">${s.surfaceRadius.toFixed(2)}</span>
+                            </div>
+                            <input type="range" class="exp-node-range" min="0.5" max="2.0" step="0.05" value="${s.surfaceRadius}" data-exp-param="surfaceRadius" data-exp-ptype="float" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                        </div>
+                    ` : ''}
+                    ${s.voxeliser === 'supersample-grid' ? `
+                        <div class="exp-param-row">
+                            <div class="exp-param-head">
+                                <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_coverage_threshold'))}</span>
+                                <span class="exp-param-val" data-exp-val-for="${node.id}:coverageThreshold">${s.coverageThreshold.toFixed(2)}</span>
+                            </div>
+                            <input type="range" class="exp-node-range" min="0.125" max="0.875" step="0.0625" value="${s.coverageThreshold}" data-exp-param="coverageThreshold" data-exp-ptype="float" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                        </div>
+                    ` : ''}
+                    <div class="exp-param-checks">
+                        <label class="exp-param-check">
+                            <input type="checkbox" ${s.enableAmbientOcclusion ? 'checked' : ''} data-exp-param="enableAmbientOcclusion" data-exp-ptype="bool" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            <span>${this._escapeHTML(LOC('experimental.param_ao'))}</span>
+                        </label>
+                        <label class="exp-param-check">
+                            <input type="checkbox" ${s.useMultisampleColouring ? 'checked' : ''} data-exp-param="useMultisampleColouring" data-exp-ptype="bool" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            <span>${this._escapeHTML(LOC('experimental.param_multisample'))}</span>
+                        </label>
+                    </div>
+                    <button type="button" class="exp-node-adv-toggle ${s.advancedOpen ? 'is-open' : ''}" data-exp-adv-toggle="${node.id}" data-panel-id="${panelId}">
+                        <span>${s.advancedOpen ? '▾' : '▸'} ${this._escapeHTML(LOC('experimental.node_advanced'))}</span>
+                    </button>
+                    ${s.advancedOpen ? `
+                        <div class="exp-node-adv-body">
+                            <label class="exp-param-row">
+                                <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_overlap'))}</span>
+                                <select class="exp-node-select" data-exp-param="voxelOverlapRule" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                                    <option value="average" ${s.voxelOverlapRule === 'average' ? 'selected' : ''}>${this._escapeHTML(LOC('voxelise.components.average_recommended'))}</option>
+                                    <option value="dominant" ${s.voxelOverlapRule === 'dominant' ? 'selected' : ''}>${this._escapeHTML(LOC('voxelise.components.dominant'))}</option>
+                                    <option value="first" ${s.voxelOverlapRule === 'first' ? 'selected' : ''}>${this._escapeHTML(LOC('voxelise.components.first'))}</option>
+                                </select>
+                            </label>
+                            <div class="exp-param-split">
+                                <label class="exp-param-check">
+                                    <input type="checkbox" ${s.hollow ? 'checked' : ''} data-exp-param="hollow" data-exp-ptype="bool" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                    <span>${this._escapeHTML(LOC('experimental.param_hollow'))}</span>
+                                </label>
+                                ${s.hollow ? `
+                                    <label class="exp-param-mini">
+                                        <span>${this._escapeHTML(LOC('experimental.param_wall_thickness'))}</span>
+                                        <input type="number" class="exp-node-num" min="1" max="4" step="1" value="${s.wallThickness}" data-exp-param="wallThickness" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                    </label>
+                                ` : ''}
+                            </div>
+                            <div class="exp-param-split">
+                                <label class="exp-param-check">
+                                    <input type="checkbox" ${s.removeFloatingIslands ? 'checked' : ''} data-exp-param="removeFloatingIslands" data-exp-ptype="bool" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                    <span>${this._escapeHTML(LOC('experimental.param_clean_islands'))}</span>
+                                </label>
+                                ${s.removeFloatingIslands ? `
+                                    <label class="exp-param-mini">
+                                        <span>${this._escapeHTML(LOC('experimental.param_min_island_size'))}</span>
+                                        <input type="number" class="exp-node-num" min="2" max="64" step="1" value="${s.minIslandSize}" data-exp-param="minIslandSize" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                    </label>
+                                ` : ''}
+                            </div>
+                            <label class="exp-param-row">
+                                <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_morph_mode'))}</span>
+                                <select class="exp-node-select" data-exp-param="morphMode" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                                    ${morphOpts}
+                                </select>
+                            </label>
+                            ${s.morphMode !== 'none' ? `
+                                <label class="exp-param-split">
+                                    <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_morph_passes'))}</span>
+                                    <input type="number" class="exp-node-num" min="1" max="3" step="1" value="${s.morphPasses}" data-exp-param="morphPasses" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                </label>
+                            ` : ''}
+                            <label class="exp-param-row">
+                                <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_mirror'))}</span>
+                                <select class="exp-node-select" data-exp-param="voxelMirror" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                                    ${mirrorOpts}
+                                </select>
+                            </label>
+                            <div class="exp-param-split">
+                                <label class="exp-param-check">
+                                    <input type="checkbox" ${s.addBasePlinth ? 'checked' : ''} data-exp-param="addBasePlinth" data-exp-ptype="bool" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                    <span>${this._escapeHTML(LOC('experimental.param_plinth'))}</span>
+                                </label>
+                                ${s.addBasePlinth ? `
+                                    <label class="exp-param-mini">
+                                        <span>${this._escapeHTML(LOC('experimental.param_plinth_thickness'))}</span>
+                                        <input type="number" class="exp-node-num" min="1" max="4" step="1" value="${s.plinthThickness}" data-exp-param="plinthThickness" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                    </label>
+                                ` : ''}
+                            </div>
+                        </div>
+                    ` : ''}
+                </div>
+                ${this._renderStatusBadgeHTML(runtime, LOC('experimental.status_connect_input'), LOC('experimental.status_export_waiting'), hasIn)}
+            `;
+        }
+
+        if (node.type === 'voxel-rotate') {
+            const s = getNodeSettings<IVoxelRotateNodeSettings>(node);
+            const hasIn = Boolean(getConnectedSourceForInput(graph, node.id, 'in'));
+            const algoOpts = ALL_VOXEL_ROTATION_ALGORITHMS.map((id) =>
+                `<option value="${id}" ${s.algorithm === id ? 'selected' : ''}>${this._escapeHTML(LOC(this._getVoxelRotateAlgoLabelKey(id)))}</option>`,
+            ).join('');
+            return `
+                <div class="exp-node-controls exp-node-params">
+                    <label class="exp-param-row">
+                        <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_algorithm'))}</span>
+                        <select class="exp-node-select" data-exp-param="algorithm" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                            ${algoOpts}
+                        </select>
+                    </label>
+                    ${(['rotX', 'rotY', 'rotZ'] as const).map((axisKey, idx) => {
+                        const labelKey = idx === 0 ? 'experimental.param_rot_x' : (idx === 1 ? 'experimental.param_rot_y' : 'experimental.param_rot_z');
+                        const val = s[axisKey];
+                        return `
+                            <div class="exp-param-row">
+                                <div class="exp-param-head">
+                                    <span class="exp-param-label">${this._escapeHTML(LOC(labelKey))}</span>
+                                    <span class="exp-param-val" data-exp-val-for="${node.id}:${axisKey}">${val}°</span>
+                                </div>
+                                <input type="range" class="exp-node-range" min="-180" max="180" step="1" value="${val}" data-exp-param="${axisKey}" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            </div>
+                        `;
+                    }).join('')}
+                    <div class="exp-param-split">
+                        <label class="exp-param-check">
+                            <input type="checkbox" ${s.closeHoles ? 'checked' : ''} data-exp-param="closeHoles" data-exp-ptype="bool" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            <span>${this._escapeHTML(LOC('experimental.param_close_holes'))}</span>
+                        </label>
+                        <button type="button" class="exp-node-mini-btn" data-exp-rotate-reset="${node.id}" data-panel-id="${panelId}">${this._escapeHTML(LOC('voxel_post.reset_button'))}</button>
+                    </div>
+                </div>
+                ${this._renderStatusBadgeHTML(runtime, LOC('experimental.status_connect_input'), LOC('experimental.status_export_waiting'), hasIn)}
+            `;
+        }
+
+        if (node.type === 'assign-blocks') {
+            const s = getNodeSettings<IAssignBlocksNodeSettings>(node);
+            const hasIn = Boolean(getConnectedSourceForInput(graph, node.id, 'in'));
+            const algoOpts = ALL_BLOCK_SELECTION_ALGORITHMS.map((id) =>
+                `<option value="${id}" ${s.blockSelectionAlgorithm === id ? 'selected' : ''}>${this._escapeHTML(LOC(this._getBlockAlgoLabelKey(id)))}</option>`,
+            ).join('');
+            const presetOpts = ALL_PALETTE_PRESETS.map((id) =>
+                `<option value="${id}" ${s.palettePreset === id ? 'selected' : ''}>${this._escapeHTML(LOC(this._getPalettePresetLabelKey(id)))}</option>`,
+            ).join('');
+            const dithOpts = ALL_DITHERING_MODES.map((id) =>
+                `<option value="${id}" ${s.dithering === id ? 'selected' : ''}>${this._escapeHTML(LOC(this._getDitheringLabelKey(id)))}</option>`,
+            ).join('');
+            const matOpts = ALL_MATERIAL_FILTERS.map((id) =>
+                `<option value="${id}" ${s.materialFilter === id ? 'selected' : ''}>${this._escapeHTML(LOC(this._getMaterialFilterLabelKey(id)))}</option>`,
+            ).join('');
+            const styleOpts = ALL_COLOUR_STYLES.map((id) =>
+                `<option value="${id}" ${s.colourStyle === id ? 'selected' : ''}>${this._escapeHTML(LOC(this._getColourStyleLabelKey(id)))}</option>`,
+            ).join('');
+            const isDichrome = s.blockSelectionAlgorithm === 'dichrome';
+
+            return `
+                <div class="exp-node-controls exp-node-params">
+                    <label class="exp-param-row">
+                        <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_algorithm'))}</span>
+                        <select class="exp-node-select" data-exp-param="blockSelectionAlgorithm" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                            ${algoOpts}
+                        </select>
+                    </label>
+                    ${isDichrome ? `
+                        <label class="exp-param-row">
+                            <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_mono_dark_block'))}</span>
+                            <input type="text" class="exp-node-input" value="${this._escapeHTML(s.dichromeDarkBlock)}" data-exp-param="dichromeDarkBlock" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                        </label>
+                        <label class="exp-param-row">
+                            <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_mono_light_block'))}</span>
+                            <input type="text" class="exp-node-input" value="${this._escapeHTML(s.dichromeLightBlock)}" data-exp-param="dichromeLightBlock" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                        </label>
+                        <div class="exp-param-row">
+                            <div class="exp-param-head">
+                                <span class="exp-param-label">${this._escapeHTML(LOC('assign.components.dichrome_tone_bias'))}</span>
+                                <span class="exp-param-val" data-exp-val-for="${node.id}:dichromeToneBias">${s.dichromeToneBias}</span>
+                            </div>
+                            <input type="range" class="exp-node-range" min="-100" max="100" step="2" value="${s.dichromeToneBias}" data-exp-param="dichromeToneBias" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                        </div>
+                    ` : `
+                        <label class="exp-param-row">
+                            <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_palette'))}</span>
+                            <select class="exp-node-select" data-exp-param="palettePreset" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                                ${presetOpts}
+                            </select>
+                        </label>
+                    `}
+                    <div class="exp-param-split">
+                        <label class="exp-param-row is-grow">
+                            <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_dithering'))}</span>
+                            <select class="exp-node-select" data-exp-param="dithering" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                                ${dithOpts}
+                            </select>
+                        </label>
+                        ${s.dithering !== 'off' ? `
+                            <label class="exp-param-mini">
+                                <span>${this._escapeHTML(LOC('experimental.param_dithering_mag'))}</span>
+                                <input type="number" class="exp-node-num" min="1" max="64" step="1" value="${s.ditheringMagnitude}" data-exp-param="ditheringMagnitude" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            </label>
+                        ` : ''}
+                    </div>
+                    <div class="exp-param-row">
+                        <div class="exp-param-head">
+                            <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_colour_accuracy'))}</span>
+                            <span class="exp-param-val" data-exp-val-for="${node.id}:colourAccuracy">${s.colourAccuracy}</span>
+                        </div>
+                        <input type="range" class="exp-node-range" min="1" max="8" step="0.5" value="${s.colourAccuracy}" data-exp-param="colourAccuracy" data-exp-ptype="float" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                    </div>
+                    <div class="exp-param-checks">
+                        <label class="exp-param-check">
+                            <input type="checkbox" ${s.contextualAveraging ? 'checked' : ''} data-exp-param="contextualAveraging" data-exp-ptype="bool" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            <span>${this._escapeHTML(LOC('experimental.param_contextual_avg'))}</span>
+                        </label>
+                        <label class="exp-param-check">
+                            <input type="checkbox" ${s.calculateLighting ? 'checked' : ''} data-exp-param="calculateLighting" data-exp-ptype="bool" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            <span>${this._escapeHTML(LOC('experimental.param_block_lighting'))}</span>
+                        </label>
+                    </div>
+                    ${s.calculateLighting ? `
+                        <div class="exp-node-subbox">
+                            <div class="exp-param-row">
+                                <div class="exp-param-head">
+                                    <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_light_threshold'))}</span>
+                                    <span class="exp-param-val" data-exp-val-for="${node.id}:lightThreshold">${s.lightThreshold}</span>
+                                </div>
+                                <input type="range" class="exp-node-range" min="0" max="14" step="1" value="${s.lightThreshold}" data-exp-param="lightThreshold" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            </div>
+                            <div class="exp-param-split">
+                                <label class="exp-param-row is-grow">
+                                    <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_lighting_placement'))}</span>
+                                    <select class="exp-node-select" data-exp-param="lightingPlacement" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                                        <option value="ordered" ${s.lightingPlacement === 'ordered' ? 'selected' : ''}>${this._escapeHTML(LOC('assign.components.lighting_placement_ordered'))}</option>
+                                        <option value="random" ${s.lightingPlacement === 'random' ? 'selected' : ''}>${this._escapeHTML(LOC('assign.components.lighting_placement_random'))}</option>
+                                    </select>
+                                </label>
+                                <label class="exp-param-row is-grow">
+                                    <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_lighting_scope'))}</span>
+                                    <select class="exp-node-select" data-exp-param="lightingScope" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                                        <option value="darkness" ${s.lightingScope === 'darkness' ? 'selected' : ''}>${this._escapeHTML(LOC('assign.components.lighting_scope_darkness'))}</option>
+                                        <option value="all_surface" ${s.lightingScope === 'all_surface' ? 'selected' : ''}>${this._escapeHTML(LOC('assign.components.lighting_scope_all_surface'))}</option>
+                                    </select>
+                                </label>
+                            </div>
+                            <label class="exp-param-row">
+                                <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_lighting_block'))}</span>
+                                <select class="exp-node-select" data-exp-param="lightingLightBlock" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                                    <option value="auto" ${s.lightingLightBlock === 'auto' ? 'selected' : ''}>${this._escapeHTML(LOC('assign.components.lighting_light_block_auto'))}</option>
+                                    <option value="minecraft:torch" ${s.lightingLightBlock === 'minecraft:torch' ? 'selected' : ''}>${this._escapeHTML(LOC('assign.components.lighting_light_block_torch'))}</option>
+                                    <option value="minecraft:glowstone" ${s.lightingLightBlock === 'minecraft:glowstone' ? 'selected' : ''}>minecraft:glowstone</option>
+                                    <option value="minecraft:sea_lantern" ${s.lightingLightBlock === 'minecraft:sea_lantern' ? 'selected' : ''}>minecraft:sea_lantern</option>
+                                    <option value="minecraft:shroomlight" ${s.lightingLightBlock === 'minecraft:shroomlight' ? 'selected' : ''}>minecraft:shroomlight</option>
+                                </select>
+                            </label>
+                        </div>
+                    ` : ''}
+                    <button type="button" class="exp-node-adv-toggle ${s.advancedOpen ? 'is-open' : ''}" data-exp-adv-toggle="${node.id}" data-panel-id="${panelId}">
+                        <span>${s.advancedOpen ? '▾' : '▸'} ${this._escapeHTML(LOC('experimental.node_advanced'))}</span>
+                    </button>
+                    ${s.advancedOpen ? `
+                        <div class="exp-node-adv-body">
+                            <label class="exp-param-row">
+                                <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_material_filter'))}</span>
+                                <select class="exp-node-select" data-exp-param="materialFilter" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                                    ${matOpts}
+                                </select>
+                            </label>
+                            <div class="exp-param-row">
+                                <div class="exp-param-head">
+                                    <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_smoothness'))}</span>
+                                    <span class="exp-param-val" data-exp-val-for="${node.id}:errorWeight">${s.errorWeight.toFixed(1)}</span>
+                                </div>
+                                <input type="range" class="exp-node-range" min="0" max="2" step="0.1" value="${s.errorWeight}" data-exp-param="errorWeight" data-exp-ptype="float" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            </div>
+                            <label class="exp-param-row">
+                                <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_colour_style'))}</span>
+                                <select class="exp-node-select" data-exp-param="colourStyle" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                                    ${styleOpts}
+                                </select>
+                            </label>
+                            ${s.colourStyle !== 'none' ? `
+                                <div class="exp-param-row">
+                                    <div class="exp-param-head">
+                                        <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_colour_style_strength'))}</span>
+                                        <span class="exp-param-val" data-exp-val-for="${node.id}:colourStyleStrength">${s.colourStyleStrength.toFixed(2)}</span>
+                                    </div>
+                                    <input type="range" class="exp-node-range" min="0.25" max="1" step="0.05" value="${s.colourStyleStrength}" data-exp-param="colourStyleStrength" data-exp-ptype="float" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                </div>
+                            ` : ''}
+                            <div class="exp-param-grid2">
+                                <label class="exp-param-mini">
+                                    <span>${this._escapeHTML(LOC('experimental.param_brightness'))}</span>
+                                    <input type="number" class="exp-node-num" min="-50" max="50" step="2" value="${s.brightnessOffset}" data-exp-param="brightnessOffset" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                </label>
+                                <label class="exp-param-mini">
+                                    <span>${this._escapeHTML(LOC('experimental.param_saturation'))}</span>
+                                    <input type="number" class="exp-node-num" min="-50" max="50" step="2" value="${s.saturationOffset}" data-exp-param="saturationOffset" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                </label>
+                                <label class="exp-param-mini">
+                                    <span>${this._escapeHTML(LOC('experimental.param_contrast'))}</span>
+                                    <input type="number" class="exp-node-num" min="-40" max="40" step="2" value="${s.contrastOffset}" data-exp-param="contrastOffset" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                </label>
+                                <label class="exp-param-mini">
+                                    <span>${this._escapeHTML(LOC('experimental.param_temperature'))}</span>
+                                    <input type="number" class="exp-node-num" min="-40" max="40" step="2" value="${s.temperatureOffset}" data-exp-param="temperatureOffset" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                </label>
+                            </div>
+                            <div class="exp-param-split">
+                                <label class="exp-param-check">
+                                    <input type="checkbox" ${s.blockFilter ? 'checked' : ''} data-exp-param="blockFilter" data-exp-ptype="bool" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                    <span>${this._escapeHTML(LOC('experimental.param_block_filter'))}</span>
+                                </label>
+                                ${s.blockFilter ? `
+                                    <label class="exp-param-mini">
+                                        <span>${this._escapeHTML(LOC('experimental.param_block_filter_threshold'))}</span>
+                                        <input type="number" class="exp-node-num" min="1" max="120" step="1" value="${s.blockFilterThreshold}" data-exp-param="blockFilterThreshold" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                    </label>
+                                ` : ''}
+                            </div>
+                            <div class="exp-param-split">
+                                <label class="exp-param-mini">
+                                    <span>${this._escapeHTML(LOC('experimental.param_max_blocks'))}</span>
+                                    <input type="number" class="exp-node-num" min="0" max="32" step="1" value="${s.maxBlockTypes}" data-exp-param="maxBlockTypes" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                </label>
+                                <label class="exp-param-row is-grow">
+                                    <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_fallable'))}</span>
+                                    <select class="exp-node-select" data-exp-param="fallable" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                                        <option value="replace-falling" ${s.fallable === 'replace-falling' ? 'selected' : ''}>${this._escapeHTML(LOC('assign.components.replace_falling'))}</option>
+                                        <option value="replace-fallable" ${s.fallable === 'replace-fallable' ? 'selected' : ''}>${this._escapeHTML(LOC('assign.components.replace_fallable'))}</option>
+                                        <option value="do-nothing" ${s.fallable === 'do-nothing' ? 'selected' : ''}>${this._escapeHTML(LOC('assign.components.do_nothing'))}</option>
+                                    </select>
+                                </label>
+                            </div>
+                        </div>
+                    ` : ''}
+                </div>
+                ${this._renderStatusBadgeHTML(runtime, LOC('experimental.status_connect_input'), LOC('experimental.status_export_waiting'), hasIn)}
+            `;
+        }
+
+        if (node.type === 'monochrome') {
+            const s = getNodeSettings<IMonochromeNodeSettings>(node);
+            const hasIn = Boolean(getConnectedSourceForInput(graph, node.id, 'in'));
+            const resolvedInType = resolveNodeInputDataType(graph, node.id, 'in');
+            const customPatterns = loadCustomMonochromePatterns();
+            const patternOpts = [
+                ...BUILTIN_MONOCHROME_PATTERN_IDS.map((pid) => {
+                    const key = `toolbar.monochrome_pattern_${pid}` as TLocalisedKey;
+                    return `<option value="${pid}" ${s.patternId === pid ? 'selected' : ''}>${this._escapeHTML(LOC(key))}</option>`;
+                }),
+                ...customPatterns.map((cp) =>
+                    `<option value="${this._escapeHTML(cp.id)}" ${s.patternId === cp.id ? 'selected' : ''}>${this._escapeHTML(cp.name)}</option>`,
+                ),
+            ].join('');
+
+            return `
+                <div class="exp-node-controls exp-node-params">
+                    <label class="exp-param-row">
+                        <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_mono_mode'))}</span>
+                        <select class="exp-node-select" data-exp-param="mode" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                            <option value="monochrome" ${s.mode === 'monochrome' ? 'selected' : ''}>${this._escapeHTML(LOC('experimental.param_mono_mode_mono'))}</option>
+                            <option value="grayscale" ${s.mode === 'grayscale' ? 'selected' : ''}>${this._escapeHTML(LOC('experimental.param_mono_mode_gray'))}</option>
+                            <option value="off" ${s.mode === 'off' ? 'selected' : ''}>${this._escapeHTML(LOC('experimental.param_mono_mode_off'))}</option>
+                        </select>
+                    </label>
+                    ${s.mode === 'monochrome' ? `
+                        <label class="exp-param-row">
+                            <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_mono_pattern'))}</span>
+                            <select class="exp-node-select" data-exp-param="patternId" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                                ${patternOpts}
+                            </select>
+                        </label>
+                        <div class="exp-param-split">
+                            <div class="exp-param-row is-grow">
+                                <div class="exp-param-head">
+                                    <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_mono_scale'))}</span>
+                                    <span class="exp-param-val" data-exp-val-for="${node.id}:scale">${s.scale.toFixed(2)}</span>
+                                </div>
+                                <input type="range" class="exp-node-range" min="0.25" max="4" step="0.05" value="${s.scale}" data-exp-param="scale" data-exp-ptype="float" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            </div>
+                            <label class="exp-param-mini">
+                                <span>${this._escapeHTML(LOC('experimental.param_mono_projection'))}</span>
+                                <select class="exp-node-select" data-exp-param="projection" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                                    <option value="auto" ${s.projection === 'auto' ? 'selected' : ''}>Auto</option>
+                                    <option value="xy" ${s.projection === 'xy' ? 'selected' : ''}>XY</option>
+                                    <option value="xz" ${s.projection === 'xz' ? 'selected' : ''}>XZ</option>
+                                    <option value="zy" ${s.projection === 'zy' ? 'selected' : ''}>ZY</option>
+                                </select>
+                            </label>
+                        </div>
+                        <div class="exp-param-row">
+                            <div class="exp-param-head">
+                                <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_mono_angle'))}</span>
+                                <span class="exp-param-val" data-exp-val-for="${node.id}:rotationDeg">${Math.round(s.rotationDeg)}°</span>
+                            </div>
+                            <input type="range" class="exp-node-range" min="0" max="360" step="1" value="${s.rotationDeg}" data-exp-param="rotationDeg" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                        </div>
+                    ` : ''}
+                    ${s.mode !== 'off' ? `
+                        <div class="exp-param-split">
+                            <div class="exp-param-row is-grow">
+                                <div class="exp-param-head">
+                                    <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_contrast'))}</span>
+                                    <span class="exp-param-val" data-exp-val-for="${node.id}:contrast">${s.contrast.toFixed(2)}</span>
+                                </div>
+                                <input type="range" class="exp-node-range" min="0.4" max="2.5" step="0.05" value="${s.contrast}" data-exp-param="contrast" data-exp-ptype="float" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            </div>
+                            <div class="exp-param-row is-grow">
+                                <div class="exp-param-head">
+                                    <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_brightness'))}</span>
+                                    <span class="exp-param-val" data-exp-val-for="${node.id}:brightness">${s.brightness.toFixed(2)}</span>
+                                </div>
+                                <input type="range" class="exp-node-range" min="-0.5" max="0.5" step="0.02" value="${s.brightness}" data-exp-param="brightness" data-exp-ptype="float" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            </div>
+                        </div>
+                    ` : ''}
+                    ${s.mode === 'monochrome' && resolvedInType === 'blocks' ? `
+                        <div class="exp-param-grid2">
+                            <label class="exp-param-row">
+                                <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_mono_dark_block'))}</span>
+                                <input type="text" class="exp-node-input" value="${this._escapeHTML(s.darkBlock)}" data-exp-param="darkBlock" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            </label>
+                            <label class="exp-param-row">
+                                <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_mono_light_block'))}</span>
+                                <input type="text" class="exp-node-input" value="${this._escapeHTML(s.lightBlock)}" data-exp-param="lightBlock" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            </label>
+                        </div>
+                    ` : ''}
+                </div>
+                ${this._renderStatusBadgeHTML(runtime, LOC('experimental.status_connect_input'), LOC('experimental.status_export_waiting'), hasIn)}
+            `;
+        }
+
+        if (node.type === 'delight') {
+            const s = getNodeSettings<IDelightNodeSettings>(node);
+            const hasIn = Boolean(getConnectedSourceForInput(graph, node.id, 'in'));
+            return `
+                <div class="exp-node-controls exp-node-params">
+                    <label class="exp-param-check">
+                        <input type="checkbox" ${s.enabled ? 'checked' : ''} data-exp-param="enabled" data-exp-ptype="bool" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                        <span>${this._escapeHTML(LOC('experimental.param_delight_enable'))}</span>
+                    </label>
+                    <div class="exp-param-row">
+                        <div class="exp-param-head">
+                            <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_delight_brightness'))}</span>
+                            <span class="exp-param-val" data-exp-val-for="${node.id}:brightness">${s.brightness.toFixed(2)}</span>
+                        </div>
+                        <input type="range" class="exp-node-range" min="-0.75" max="0.75" step="0.05" value="${s.brightness}" data-exp-param="brightness" data-exp-ptype="float" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                    </div>
+                </div>
+                ${this._renderStatusBadgeHTML(runtime, LOC('experimental.status_connect_input'), LOC('experimental.status_export_waiting'), hasIn)}
+            `;
+        }
+
+        if (node.type === 'scene-lights') {
+            const s = getNodeSettings<ISceneLightsNodeSettings>(node);
+            const hasIn = Boolean(getConnectedSourceForInput(graph, node.id, 'in'));
+            const selected = s.lights.find((l) => l.id === s.selectedLightId) ?? s.lights[0] ?? null;
+            const atLimit = s.lights.length >= MAX_SCENE_LIGHTS;
+
+            const lightsListHTML = s.lights.length === 0 ?
+                `<div class="exp-lights-empty">${this._escapeHTML(LOC('experimental.param_light_none'))}</div>` :
+                `<div class="exp-lights-list">
+                    ${s.lights.map((light) => {
+                        const isSel = selected?.id === light.id;
+                        return `
+                            <div class="exp-light-item ${isSel ? 'is-selected' : ''} ${light.enabled ? '' : 'is-disabled'}" data-exp-light-select="${light.id}" data-node-id="${node.id}" data-panel-id="${panelId}">
+                                <input type="checkbox" ${light.enabled ? 'checked' : ''} data-exp-light-toggle="${light.id}" data-node-id="${node.id}" data-panel-id="${panelId}" title="${this._escapeHTML(LOC('experimental.param_light_enabled'))}" />
+                                <span class="exp-light-swatch" style="background: ${this._escapeHTML(light.colorHex)};"></span>
+                                <span class="exp-light-name">${this._escapeHTML(light.name)}</span>
+                                <button type="button" class="exp-light-del" data-exp-light-delete="${light.id}" data-node-id="${node.id}" data-panel-id="${panelId}" aria-label="Remove light">×</button>
+                            </div>
+                        `;
+                    }).join('')}
+                </div>`;
+
+            const inspectorHTML = selected ? `
+                <div class="exp-node-subbox">
+                    <div class="exp-param-split">
+                        <label class="exp-param-row is-grow">
+                            <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_light_type'))}</span>
+                            <select class="exp-node-select" data-exp-light-prop="type" data-light-id="${selected.id}" data-exp-ltype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
+                                <option value="spot" ${selected.type === 'spot' ? 'selected' : ''}>Spot</option>
+                                <option value="point" ${selected.type === 'point' ? 'selected' : ''}>Point</option>
+                                <option value="directional" ${selected.type === 'directional' ? 'selected' : ''}>Directional</option>
+                            </select>
+                        </label>
+                        <label class="exp-param-mini">
+                            <span>${this._escapeHTML(LOC('experimental.param_light_color'))}</span>
+                            <input type="color" class="exp-node-color" value="${this._escapeHTML(selected.colorHex)}" data-exp-light-prop="colorHex" data-light-id="${selected.id}" data-exp-ltype="string" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                        </label>
+                    </div>
+                    <div class="exp-param-split">
+                        <div class="exp-param-row is-grow">
+                            <div class="exp-param-head">
+                                <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_light_intensity'))}</span>
+                                <span class="exp-param-val" data-exp-lval-for="${node.id}:${selected.id}:intensity">${selected.intensity.toFixed(2)}</span>
+                            </div>
+                            <input type="range" class="exp-node-range" min="0" max="4" step="0.05" value="${selected.intensity}" data-exp-light-prop="intensity" data-light-id="${selected.id}" data-exp-ltype="float" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                        </div>
+                        ${selected.type !== 'directional' ? `
+                            <div class="exp-param-row is-grow">
+                                <div class="exp-param-head">
+                                    <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_light_range'))}</span>
+                                    <span class="exp-param-val" data-exp-lval-for="${node.id}:${selected.id}:range">${selected.range.toFixed(1)}</span>
+                                </div>
+                                <input type="range" class="exp-node-range" min="0.5" max="12" step="0.2" value="${selected.range}" data-exp-light-prop="range" data-light-id="${selected.id}" data-exp-ltype="float" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            </div>
+                        ` : ''}
+                    </div>
+                    ${selected.type === 'spot' ? `
+                        <div class="exp-param-row">
+                            <div class="exp-param-head">
+                                <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_light_cone'))}</span>
+                                <span class="exp-param-val" data-exp-lval-for="${node.id}:${selected.id}:spotAngleDeg">${Math.round(selected.spotAngleDeg)}°</span>
+                            </div>
+                            <input type="range" class="exp-node-range" min="10" max="85" step="1" value="${selected.spotAngleDeg}" data-exp-light-prop="spotAngleDeg" data-light-id="${selected.id}" data-exp-ltype="float" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                        </div>
+                    ` : ''}
+                    <div class="exp-param-row">
+                        <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_light_pos'))}</span>
+                        <div class="exp-param-xyz">
+                            <input type="number" class="exp-node-num" step="0.1" min="-10" max="10" value="${selected.position.x.toFixed(2)}" data-exp-light-vec="position.x" data-light-id="${selected.id}" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            <input type="number" class="exp-node-num" step="0.1" min="-10" max="10" value="${selected.position.y.toFixed(2)}" data-exp-light-vec="position.y" data-light-id="${selected.id}" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            <input type="number" class="exp-node-num" step="0.1" min="-10" max="10" value="${selected.position.z.toFixed(2)}" data-exp-light-vec="position.z" data-light-id="${selected.id}" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                        </div>
+                    </div>
+                    ${selected.type !== 'point' ? `
+                        <div class="exp-param-row">
+                            <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_light_rot'))}</span>
+                            <div class="exp-param-xyz">
+                                <input type="number" class="exp-node-num" step="5" min="-180" max="180" value="${Math.round(selected.rotationDeg.x)}" data-exp-light-vec="rotationDeg.x" data-light-id="${selected.id}" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                <input type="number" class="exp-node-num" step="5" min="-180" max="180" value="${Math.round(selected.rotationDeg.y)}" data-exp-light-vec="rotationDeg.y" data-light-id="${selected.id}" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                                <input type="number" class="exp-node-num" step="5" min="-180" max="180" value="${Math.round(selected.rotationDeg.z)}" data-exp-light-vec="rotationDeg.z" data-light-id="${selected.id}" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            </div>
+                        </div>
+                    ` : ''}
+                    <div class="exp-param-split">
+                        <label class="exp-param-check">
+                            <input type="checkbox" ${selected.castShadows ? 'checked' : ''} data-exp-light-prop="castShadows" data-light-id="${selected.id}" data-exp-ltype="bool" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            <span>${this._escapeHTML(LOC('experimental.param_light_shadows'))}</span>
+                        </label>
+                        ${selected.castShadows ? `
+                            <label class="exp-param-mini">
+                                <span>${this._escapeHTML(LOC('experimental.param_light_shadow_str'))}</span>
+                                <input type="number" class="exp-node-num" min="0" max="1" step="0.05" value="${selected.shadowStrength.toFixed(2)}" data-exp-light-prop="shadowStrength" data-light-id="${selected.id}" data-exp-ltype="float" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            </label>
+                        ` : ''}
+                    </div>
+                </div>
+            ` : '';
+
+            return `
+                <div class="exp-node-controls exp-node-params">
+                    <div class="exp-light-toolbar">
+                        <button type="button" class="exp-node-mini-btn" ${atLimit ? 'disabled' : ''} data-exp-light-add="spot" data-node-id="${node.id}" data-panel-id="${panelId}">${this._escapeHTML(LOC('experimental.param_light_add_spot'))}</button>
+                        <button type="button" class="exp-node-mini-btn" ${atLimit ? 'disabled' : ''} data-exp-light-add="point" data-node-id="${node.id}" data-panel-id="${panelId}">${this._escapeHTML(LOC('experimental.param_light_add_point'))}</button>
+                        <button type="button" class="exp-node-mini-btn" ${atLimit ? 'disabled' : ''} data-exp-light-add="directional" data-node-id="${node.id}" data-panel-id="${panelId}">${this._escapeHTML(LOC('experimental.param_light_add_dir'))}</button>
+                        <button type="button" class="exp-node-mini-btn" data-exp-light-reset="${node.id}" data-panel-id="${panelId}">${this._escapeHTML(LOC('experimental.param_light_reset'))}</button>
+                        <button type="button" class="exp-node-mini-btn" ${s.lights.length === 0 ? 'disabled' : ''} data-exp-light-clear="${node.id}" data-panel-id="${panelId}">${this._escapeHTML(LOC('experimental.param_light_clear'))}</button>
+                    </div>
+                    ${lightsListHTML}
+                    ${inspectorHTML}
+                </div>
+                ${this._renderStatusBadgeHTML(runtime, LOC('experimental.status_connect_input'), LOC('experimental.status_export_waiting'), hasIn)}
+            `;
+        }
+
+        if (node.type === 'block-diagram') {
+            const s = getNodeSettings<IBlockDiagramNodeSettings>(node);
+            const hasBlocks = Boolean(getConnectedSourceForInput(graph, node.id, 'blocks'));
+            return `
+                <div class="exp-node-controls exp-node-params">
+                    <div class="exp-param-checks">
+                        <label class="exp-param-check">
+                            <input type="checkbox" ${s.contextualAveraging ? 'checked' : ''} data-exp-param="contextualAveraging" data-exp-ptype="bool" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            <span>${this._escapeHTML(LOC('experimental.param_contextual_avg'))}</span>
+                        </label>
+                        <label class="exp-param-check">
+                            <input type="checkbox" ${s.showHeatmap ? 'checked' : ''} data-exp-param="showHeatmap" data-exp-ptype="bool" data-node-id="${node.id}" data-panel-id="${panelId}" />
+                            <span>Heatmap</span>
+                        </label>
+                    </div>
+                    <div class="exp-diagram-host" data-exp-diagram-host="${node.id}">
+                        ${this._renderBlockDiagramMetricsHTML(node, runtime)}
+                    </div>
+                </div>
+                ${this._renderStatusBadgeHTML(runtime, LOC('experimental.status_connect_input'), LOC('experimental.status_export_waiting'), hasBlocks)}
+            `;
+        }
+
         if (node.type === 'viewer') {
             const connected = getConnectedSourceForInput(graph, node.id, 'in');
             let statusClass = 'is-empty';
             let statusText: string = LOC('experimental.status_viewer_empty');
             if (connected) {
-                const runtime = this._runtimeByNodeId.get(connected.sourceNode.id);
-                if (runtime?.data) {
+                const upstreamRuntime = this._runtimeByNodeId.get(connected.sourceNode.id);
+                if (upstreamRuntime?.data) {
                     statusClass = 'is-ready';
-                    statusText = `${runtime.filename} · ${runtime.summary}`;
-                } else if (runtime?.loading) {
+                    statusText = `${upstreamRuntime.filename} · ${upstreamRuntime.summary}`;
+                } else if (upstreamRuntime?.loading) {
                     statusClass = 'is-loading';
                     statusText = LOC('experimental.status_loading');
+                } else if (upstreamRuntime?.error) {
+                    statusClass = 'is-error';
+                    statusText = upstreamRuntime.error;
                 } else {
                     statusClass = 'is-waiting';
                     statusText = LOC('experimental.status_viewer_waiting');
@@ -908,58 +1872,82 @@ export class ExperimentalModeManager {
     ): string {
         const def = EXPERIMENTAL_NODE_DEFINITIONS[node.type];
         const pending = this._pendingSocket && this._pendingSocket.panelId === panelId ? this._pendingSocket : null;
+        const pendingOutAccepted = pending && pending.dir === 'out' ?
+            resolveNodeOutputAcceptedTypes(graph, pending.nodeId, pending.socketId) :
+            undefined;
+        const pendingOutResolved = pending && pending.dir === 'out' ?
+            resolveNodeOutputDataType(graph, pending.nodeId, pending.socketId) :
+            'any';
+        const pendingInSpec = pending && pending.dir === 'in' ?
+            EXPERIMENTAL_NODE_DEFINITIONS[graph.nodes.find((n) => n.id === pending.nodeId)?.type ?? 'viewer']?.inputs.find((s) => s.id === pending.socketId) :
+            undefined;
 
         const inputRows = def.inputs.map((spec) => {
-            const label = LOC(spec.labelKey as TLocalisedKey);
+            const baseLabel = LOC(spec.labelKey as TLocalisedKey);
+            const resolvedType = spec.dataType === 'any' ?
+                resolveNodeInputDataType(graph, node.id, spec.id) :
+                spec.dataType;
             const isConnected = graph.edges.some((e) => e.toNodeId === node.id && e.toSocketId === spec.id);
             const isPending = Boolean(pending && pending.dir === 'in' && pending.nodeId === node.id && pending.socketId === spec.id);
             const isCompatible = Boolean(
                 pending &&
                 pending.dir === 'out' &&
                 pending.nodeId !== node.id &&
-                isSocketDataTypeCompatible(pending.dataType, spec.dataType),
+                (pendingOutResolved !== 'any' || spec.dataType === 'any') &&
+                isSocketDataTypeCompatible(pendingOutResolved, spec.dataType, pendingOutAccepted, spec.acceptedTypes),
             );
+            const displayLabel = spec.dataType === 'any' && resolvedType !== 'any' && isConnected ?
+                `${baseLabel} · ${this._getSocketConcreteLabel(resolvedType)}` :
+                baseLabel;
             return `
                 <div class="exp-socket-row is-input">
                     <button
                         type="button"
-                        class="exp-socket-dot is-input type-${spec.dataType} ${isConnected ? 'is-connected' : ''} ${isPending ? 'is-pending' : ''} ${isCompatible ? 'is-compatible' : ''}"
+                        class="exp-socket-dot is-input type-${resolvedType} ${isConnected ? 'is-connected' : ''} ${isPending ? 'is-pending' : ''} ${isCompatible ? 'is-compatible' : ''}"
                         data-exp-socket-dir="in"
-                        data-exp-socket-type="${spec.dataType}"
+                        data-exp-socket-type="${resolvedType}"
                         data-exp-node-id="${node.id}"
                         data-exp-socket-id="${spec.id}"
                         data-exp-panel-id="${panelId}"
-                        title="${this._escapeHTML(label)}"
-                        aria-label="${this._escapeHTML(label)}"
+                        title="${this._escapeHTML(displayLabel)}"
+                        aria-label="${this._escapeHTML(displayLabel)}"
                     ></button>
-                    <span class="exp-socket-label">${this._escapeHTML(label)}</span>
+                    <span class="exp-socket-label" title="${this._escapeHTML(displayLabel)}">${this._escapeHTML(displayLabel)}</span>
                 </div>
             `;
         });
 
         const outputRows = def.outputs.map((spec) => {
-            const label = LOC(spec.labelKey as TLocalisedKey);
+            const baseLabel = LOC(spec.labelKey as TLocalisedKey);
+            const resolvedType = spec.dataType === 'any' ?
+                resolveNodeOutputDataType(graph, node.id, spec.id) :
+                spec.dataType;
+            const resolvedOutAccepted = resolveNodeOutputAcceptedTypes(graph, node.id, spec.id);
             const isConnected = graph.edges.some((e) => e.fromNodeId === node.id && e.fromSocketId === spec.id);
             const isPending = Boolean(pending && pending.dir === 'out' && pending.nodeId === node.id && pending.socketId === spec.id);
             const isCompatible = Boolean(
                 pending &&
                 pending.dir === 'in' &&
                 pending.nodeId !== node.id &&
-                isSocketDataTypeCompatible(spec.dataType, pending.dataType),
+                (resolvedType !== 'any' || pendingInSpec?.dataType === 'any') &&
+                isSocketDataTypeCompatible(resolvedType, pending.dataType, resolvedOutAccepted, pendingInSpec?.acceptedTypes),
             );
+            const displayLabel = spec.dataType === 'any' && resolvedType !== 'any' ?
+                `${baseLabel} · ${this._getSocketConcreteLabel(resolvedType)}` :
+                baseLabel;
             return `
                 <div class="exp-socket-row is-output">
-                    <span class="exp-socket-label">${this._escapeHTML(label)}</span>
+                    <span class="exp-socket-label" title="${this._escapeHTML(displayLabel)}">${this._escapeHTML(displayLabel)}</span>
                     <button
                         type="button"
-                        class="exp-socket-dot is-output type-${spec.dataType} ${isConnected ? 'is-connected' : ''} ${isPending ? 'is-pending' : ''} ${isCompatible ? 'is-compatible' : ''}"
+                        class="exp-socket-dot is-output type-${resolvedType} ${isConnected ? 'is-connected' : ''} ${isPending ? 'is-pending' : ''} ${isCompatible ? 'is-compatible' : ''}"
                         data-exp-socket-dir="out"
-                        data-exp-socket-type="${spec.dataType}"
+                        data-exp-socket-type="${resolvedType}"
                         data-exp-node-id="${node.id}"
                         data-exp-socket-id="${spec.id}"
                         data-exp-panel-id="${panelId}"
-                        title="${this._escapeHTML(label)}"
-                        aria-label="${this._escapeHTML(label)}"
+                        title="${this._escapeHTML(displayLabel)}"
+                        aria-label="${this._escapeHTML(displayLabel)}"
                     ></button>
                 </div>
             `;
@@ -1025,36 +2013,52 @@ export class ExperimentalModeManager {
 
         const panelId = item.id;
         const graph = this._getOrCreateGraph(panelId);
+        const view = getNodeGraphView(graph);
+        const zoomPercent = Math.round(view.zoom * 100);
+        const gridStep = Math.max(4, Math.round(20 * view.zoom * 100) / 100);
         const isAddOpen = this._openAddNodeMenuPanelId === panelId;
         const isCatalogOpen = this._openCatalogPanelId === panelId;
 
-        const catalogItemsHTML = EXPERIMENTAL_NODE_ORDER.map((nodeType) => {
-            const def = EXPERIMENTAL_NODE_DEFINITIONS[nodeType];
-            const dataKind = this._getDataTypeFromCategory(nodeType) ?? 'any';
+        const catalogGroupsHTML = EXPERIMENTAL_CATALOG_GROUPS.map((group) => {
+            const itemsHTML = group.types.map((nodeType) => {
+                const def = EXPERIMENTAL_NODE_DEFINITIONS[nodeType];
+                const outType = def.outputs[0]?.dataType ?? def.inputs[0]?.dataType ?? 'any';
+                const dataKind = this._getDataTypeFromCategory(nodeType) ?? (outType === 'any' ? 'any' : outType);
+                return `
+                    <button
+                        type="button"
+                        class="exp-nodes-catalog-item"
+                        role="menuitem"
+                        data-exp-nodes-create="${nodeType}"
+                        data-panel-id="${panelId}"
+                    >
+                        <span class="exp-nodes-catalog-dot type-${dataKind}" aria-hidden="true"></span>
+                        <span class="exp-nodes-catalog-label">${this._escapeHTML(LOC(def.titleKey as TLocalisedKey))}</span>
+                    </button>
+                `;
+            }).join('');
             return `
-                <button
-                    type="button"
-                    class="exp-nodes-catalog-item"
-                    role="menuitem"
-                    data-exp-nodes-create="${nodeType}"
-                    data-panel-id="${panelId}"
-                >
-                    <span class="exp-nodes-catalog-dot type-${dataKind}" aria-hidden="true"></span>
-                    <span class="exp-nodes-catalog-label">${this._escapeHTML(LOC(def.titleKey as TLocalisedKey))}</span>
-                </button>
+                <div class="exp-nodes-catalog-group">
+                    <div class="exp-nodes-catalog-group-title">${this._escapeHTML(LOC(group.labelKey as TLocalisedKey))}</div>
+                    ${itemsHTML}
+                </div>
             `;
         }).join('');
 
         const nodesHTML = graph.nodes.map((node) => {
             const def = EXPERIMENTAL_NODE_DEFINITIONS[node.type];
-            const dataKind = this._getDataTypeFromCategory(node.type) ?? 'any';
+            const outResolved = def.outputs[0] ?
+                resolveNodeOutputDataType(graph, node.id, def.outputs[0].id) :
+                'any';
+            const dataKind = this._getDataTypeFromCategory(node.type) ?? (outResolved !== 'any' ? outResolved : 'any');
+            const cardWidth = def.cardWidth ?? NODE_CARD_WIDTH;
             return `
                 <div
                     class="exp-node-card is-${def.category} is-dtype-${dataKind}"
                     data-node-id="${node.id}"
                     data-node-type="${node.type}"
                     data-panel-id="${panelId}"
-                    style="left: ${node.x}px; top: ${node.y}px; width: ${NODE_CARD_WIDTH}px;"
+                    style="left: ${node.x}px; top: ${node.y}px; width: ${cardWidth}px;"
                 >
                     <div class="exp-node-header" data-exp-node-drag="${node.id}" data-panel-id="${panelId}">
                         <span class="exp-node-title">${this._escapeHTML(LOC(def.titleKey as TLocalisedKey))}</span>
@@ -1108,14 +2112,48 @@ export class ExperimentalModeManager {
                             </button>
                             <div class="exp-nodes-catalog ${isCatalogOpen ? '' : 'hide'}" role="menu" aria-label="${this._escapeHTML(LOC('experimental.nodes_catalog_title'))}">
                                 <div class="exp-nodes-catalog-header">${this._escapeHTML(LOC('experimental.nodes_catalog_title'))}</div>
-                                ${catalogItemsHTML}
+                                ${catalogGroupsHTML}
                             </div>
                         </div>
                     </div>
+                    <div class="exp-nodes-zoom-controls" role="group" aria-label="${this._escapeHTML(LOC('experimental.nodes_zoom_reset'))}">
+                        <button
+                            type="button"
+                            class="exp-nodes-zoom-btn"
+                            data-exp-nodes-zoom-out="${panelId}"
+                            title="${this._escapeHTML(LOC('experimental.nodes_zoom_out'))}"
+                            aria-label="${this._escapeHTML(LOC('experimental.nodes_zoom_out'))}"
+                            ${view.zoom <= NODE_GRAPH_MIN_ZOOM + 1e-4 ? 'disabled' : ''}
+                        >−</button>
+                        <button
+                            type="button"
+                            class="exp-nodes-zoom-reset"
+                            data-exp-nodes-zoom-reset="${panelId}"
+                            title="${this._escapeHTML(LOC('experimental.nodes_zoom_reset'))}"
+                            aria-label="${this._escapeHTML(LOC('experimental.nodes_zoom_reset'))}"
+                        >${zoomPercent}%</button>
+                        <button
+                            type="button"
+                            class="exp-nodes-zoom-btn"
+                            data-exp-nodes-zoom-in="${panelId}"
+                            title="${this._escapeHTML(LOC('experimental.nodes_zoom_in'))}"
+                            aria-label="${this._escapeHTML(LOC('experimental.nodes_zoom_in'))}"
+                            ${view.zoom >= NODE_GRAPH_MAX_ZOOM - 1e-4 ? 'disabled' : ''}
+                        >+</button>
+                    </div>
                 </div>
-                <div class="exp-nodes-stage" data-exp-nodes-stage="${panelId}">
-                    <div class="exp-nodes-surface" data-exp-nodes-surface="${panelId}" style="width: ${NODE_STAGE_MIN_WIDTH}px; height: ${NODE_STAGE_MIN_HEIGHT}px;">
-                        ${emptyHintHTML}
+                <div
+                    class="exp-nodes-stage"
+                    data-exp-nodes-stage="${panelId}"
+                    style="background-size: ${gridStep}px ${gridStep}px; background-position: ${view.panX}px ${view.panY}px;"
+                >
+                    ${emptyHintHTML}
+                    <div
+                        class="exp-nodes-surface"
+                        data-exp-nodes-surface="${panelId}"
+                        data-zoom="${view.zoom}"
+                        style="width: ${NODE_STAGE_MIN_WIDTH}px; height: ${NODE_STAGE_MIN_HEIGHT}px; transform: translate(${view.panX}px, ${view.panY}px) scale(${view.zoom});"
+                    >
                         <svg class="exp-nodes-wires" data-exp-nodes-wires="${panelId}" width="${NODE_STAGE_MIN_WIDTH}" height="${NODE_STAGE_MIN_HEIGHT}" viewBox="0 0 ${NODE_STAGE_MIN_WIDTH} ${NODE_STAGE_MIN_HEIGHT}">
                             <g data-exp-wires-layer="${panelId}"></g>
                             <path id="exp-wire-preview-${panelId}" class="exp-wire-preview hide" d=""></path>
@@ -1922,11 +2960,11 @@ export class ExperimentalModeManager {
                 const nodeType = btn.dataset.expNodesCreate as TExperimentalNodeType | undefined;
                 if (!panelId || !nodeType) return;
 
-                const stage = this._rootEl?.querySelector<HTMLElement>(`[data-exp-nodes-stage="${panelId}"]`);
                 const graph = this._getOrCreateGraph(panelId);
+                const view = getNodeGraphView(graph);
                 const stagger = (graph.nodes.length % 6) * 26;
-                const baseX = (stage ? stage.scrollLeft : 0) + 32 + stagger;
-                const baseY = (stage ? stage.scrollTop : 0) + 28 + stagger;
+                const baseX = (32 - view.panX) / view.zoom + stagger;
+                const baseY = (28 - view.panY) / view.zoom + stagger;
 
                 const added = addGraphNode(graph, nodeType, baseX, baseY);
                 this._graphsByPanelId[panelId] = added.graph;
@@ -1954,6 +2992,7 @@ export class ExperimentalModeManager {
                 if (this._pendingSocket?.nodeId === nodeId) {
                     this._pendingSocket = null;
                 }
+                this._evaluateGraph(panelId);
                 this._persistWorkspace();
                 this._render();
                 this._syncViewportWithViewerNodes();
@@ -2070,17 +3109,459 @@ export class ExperimentalModeManager {
             });
         });
 
-        // Click background of stage to cancel pending socket selection
-        this._rootEl.querySelectorAll<HTMLElement>('[data-exp-nodes-surface]').forEach((surface) => {
-            surface.addEventListener('mousedown', (e: MouseEvent) => {
-                const target = e.target as HTMLElement | null;
-                if (target?.closest('.exp-node-card') || target?.closest('[data-exp-edge-id]')) {
+        // Prevent node controls from dragging/panning canvas
+        this._rootEl.querySelectorAll<HTMLElement>('.exp-node-controls').forEach((controlsEl) => {
+            controlsEl.addEventListener('mousedown', (e) => {
+                e.stopPropagation();
+            });
+            controlsEl.addEventListener('wheel', (e) => {
+                if (controlsEl.querySelector('.exp-lights-list:hover')) {
+                    e.stopPropagation();
+                }
+            });
+        });
+
+        // Generic node parameter controls (selects, ranges, numbers, text, checkboxes)
+        this._rootEl.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-exp-param]').forEach((ctrl) => {
+            const parseControlValue = (): unknown => {
+                const ptype = ctrl.dataset.expPtype;
+                if (ptype === 'bool') {
+                    return (ctrl as HTMLInputElement).checked;
+                }
+                if (ptype === 'int') {
+                    const parsed = parseInt(ctrl.value, 10);
+                    return Number.isFinite(parsed) ? parsed : 0;
+                }
+                if (ptype === 'float') {
+                    const parsed = parseFloat(ctrl.value);
+                    return Number.isFinite(parsed) ? parsed : 0;
+                }
+                return ctrl.value;
+            };
+
+            const applyParamUpdate = (commitRender: boolean) => {
+                const panelId = ctrl.dataset.panelId;
+                const nodeId = ctrl.dataset.nodeId;
+                const key = ctrl.dataset.expParam;
+                if (!panelId || !nodeId || !key) return;
+                const val = parseControlValue();
+                const graph = this._getOrCreateGraph(panelId);
+                this._graphsByPanelId[panelId] = updateGraphNodeSettings(graph, nodeId, { [key]: val });
+                this._clearExportFeedbackForUpstream(panelId, nodeId);
+
+                if (ctrl.type === 'range') {
+                    const readout = this._rootEl?.querySelector<HTMLElement>(
+                        `[data-exp-val-for="${nodeId}:${key}"]`,
+                    );
+                    if (readout && typeof val === 'number') {
+                        if (key.startsWith('rot') || key === 'rotationDeg') {
+                            readout.textContent = `${Math.round(val)}°`;
+                        } else if (ctrl.dataset.expPtype === 'int') {
+                            readout.textContent = `${Math.round(val)}`;
+                        } else {
+                            readout.textContent = key === 'errorWeight' ? val.toFixed(1) : val.toFixed(2);
+                        }
+                    }
+                }
+
+                if (commitRender) {
+                    if (this._evalDebounceTimer !== null) {
+                        window.clearTimeout(this._evalDebounceTimer);
+                        this._evalDebounceTimer = null;
+                    }
+                    this._evaluateGraph(panelId);
+                    this._persistWorkspace();
+                    this._render();
+                    this._syncViewportWithViewerNodes();
+                } else {
+                    this._scheduleGraphEvaluate(panelId, 90);
+                }
+            };
+
+            if (ctrl.type === 'range' || ctrl.type === 'number' || ctrl.type === 'text') {
+                ctrl.addEventListener('input', (e) => {
+                    e.stopPropagation();
+                    applyParamUpdate(false);
+                });
+                ctrl.addEventListener('change', (e) => {
+                    e.stopPropagation();
+                    applyParamUpdate(true);
+                });
+            } else {
+                ctrl.addEventListener('change', (e) => {
+                    e.stopPropagation();
+                    applyParamUpdate(true);
+                });
+            }
+        });
+
+        // Advanced section accordion toggles
+        this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-adv-toggle]').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const panelId = btn.dataset.panelId;
+                const nodeId = btn.dataset.expAdvToggle;
+                if (!panelId || !nodeId) return;
+                const graph = this._getOrCreateGraph(panelId);
+                const node = graph.nodes.find((n) => n.id === nodeId);
+                if (!node) return;
+                const cur = Boolean((node.settings as { advancedOpen?: boolean } | undefined)?.advancedOpen);
+                this._graphsByPanelId[panelId] = updateGraphNodeSettings(graph, nodeId, { advancedOpen: !cur });
+                this._persistWorkspace();
+                this._render();
+            });
+        });
+
+        // Rotate Voxels quick reset
+        this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-rotate-reset]').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const panelId = btn.dataset.panelId;
+                const nodeId = btn.dataset.expRotateReset;
+                if (!panelId || !nodeId) return;
+                const graph = this._getOrCreateGraph(panelId);
+                this._graphsByPanelId[panelId] = updateGraphNodeSettings(graph, nodeId, { rotX: 0, rotY: 0, rotZ: 0 });
+                this._evaluateGraph(panelId);
+                this._persistWorkspace();
+                this._render();
+                this._syncViewportWithViewerNodes();
+            });
+        });
+
+        // Scene Lights node controls
+        const commitSceneLights = (panelId: string, nodeId: string, nextLights: ISceneLight[], selectedLightId: string | null, commitRender: boolean) => {
+            const graph = this._getOrCreateGraph(panelId);
+            this._graphsByPanelId[panelId] = updateGraphNodeSettings(graph, nodeId, {
+                lights: nextLights,
+                selectedLightId,
+            });
+            if (commitRender) {
+                if (this._evalDebounceTimer !== null) {
+                    window.clearTimeout(this._evalDebounceTimer);
+                    this._evalDebounceTimer = null;
+                }
+                this._evaluateGraph(panelId);
+                this._persistWorkspace();
+                this._render();
+                this._syncViewportWithViewerNodes();
+            } else {
+                this._scheduleGraphEvaluate(panelId, 60);
+            }
+        };
+
+        this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-light-add]').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const panelId = btn.dataset.panelId;
+                const nodeId = btn.dataset.nodeId;
+                const lightType = btn.dataset.expLightAdd as TSceneLightType | undefined;
+                if (!panelId || !nodeId || !lightType) return;
+                const graph = this._getOrCreateGraph(panelId);
+                const node = graph.nodes.find((n) => n.id === nodeId);
+                if (!node) return;
+                const s = getNodeSettings<ISceneLightsNodeSettings>(node);
+                if (s.lights.length >= MAX_SCENE_LIGHTS) return;
+                const base = createDefaultSceneLight(s.lights, { x: 0, y: 0.2, z: 0 }, 1.0, s.lights.length + 1);
+                const created = patchSceneLight(base, { type: lightType });
+                commitSceneLights(panelId, nodeId, [...s.lights, created], created.id, true);
+            });
+        });
+
+        this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-light-reset]').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const panelId = btn.dataset.panelId;
+                const nodeId = btn.dataset.expLightReset;
+                if (!panelId || !nodeId) return;
+                const starter = createDefaultSceneLight([], { x: 0, y: 0.2, z: 0 }, 1.0, 1);
+                commitSceneLights(panelId, nodeId, [starter], starter.id, true);
+            });
+        });
+
+        this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-light-clear]').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const panelId = btn.dataset.panelId;
+                const nodeId = btn.dataset.expLightClear;
+                if (!panelId || !nodeId) return;
+                commitSceneLights(panelId, nodeId, [], null, true);
+            });
+        });
+
+        this._rootEl.querySelectorAll<HTMLElement>('[data-exp-light-select]').forEach((row) => {
+            row.addEventListener('click', (e) => {
+                if ((e.target as HTMLElement).closest('[data-exp-light-toggle], [data-exp-light-delete]')) return;
+                e.stopPropagation();
+                const panelId = row.dataset.panelId;
+                const nodeId = row.dataset.nodeId;
+                const lightId = row.dataset.expLightSelect;
+                if (!panelId || !nodeId || !lightId) return;
+                const graph = this._getOrCreateGraph(panelId);
+                const node = graph.nodes.find((n) => n.id === nodeId);
+                if (!node) return;
+                const s = getNodeSettings<ISceneLightsNodeSettings>(node);
+                commitSceneLights(panelId, nodeId, s.lights, lightId, true);
+            });
+        });
+
+        this._rootEl.querySelectorAll<HTMLInputElement>('[data-exp-light-toggle]').forEach((cb) => {
+            cb.addEventListener('change', (e) => {
+                e.stopPropagation();
+                const panelId = cb.dataset.panelId;
+                const nodeId = cb.dataset.nodeId;
+                const lightId = cb.dataset.expLightToggle;
+                if (!panelId || !nodeId || !lightId) return;
+                const graph = this._getOrCreateGraph(panelId);
+                const node = graph.nodes.find((n) => n.id === nodeId);
+                if (!node) return;
+                const s = getNodeSettings<ISceneLightsNodeSettings>(node);
+                const nextLights = s.lights.map((l) => l.id === lightId ? patchSceneLight(l, { enabled: cb.checked }) : l);
+                commitSceneLights(panelId, nodeId, nextLights, s.selectedLightId, true);
+            });
+        });
+
+        this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-light-delete]').forEach((btn) => {
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const panelId = btn.dataset.panelId;
+                const nodeId = btn.dataset.nodeId;
+                const lightId = btn.dataset.expLightDelete;
+                if (!panelId || !nodeId || !lightId) return;
+                const graph = this._getOrCreateGraph(panelId);
+                const node = graph.nodes.find((n) => n.id === nodeId);
+                if (!node) return;
+                const s = getNodeSettings<ISceneLightsNodeSettings>(node);
+                const nextLights = s.lights.filter((l) => l.id !== lightId);
+                const nextSel = s.selectedLightId === lightId ? (nextLights[0]?.id ?? null) : s.selectedLightId;
+                commitSceneLights(panelId, nodeId, nextLights, nextSel, true);
+            });
+        });
+
+        this._rootEl.querySelectorAll<HTMLInputElement | HTMLSelectElement>('[data-exp-light-prop]').forEach((ctrl) => {
+            const applyProp = (commitRender: boolean) => {
+                const panelId = ctrl.dataset.panelId;
+                const nodeId = ctrl.dataset.nodeId;
+                const lightId = ctrl.dataset.lightId;
+                const prop = ctrl.dataset.expLightProp;
+                const ltype = ctrl.dataset.expLtype;
+                if (!panelId || !nodeId || !lightId || !prop) return;
+                const graph = this._getOrCreateGraph(panelId);
+                const node = graph.nodes.find((n) => n.id === nodeId);
+                if (!node) return;
+                const s = getNodeSettings<ISceneLightsNodeSettings>(node);
+                const val = ltype === 'bool' ?
+                    (ctrl as HTMLInputElement).checked :
+                    ltype === 'float' ?
+                        parseFloat(ctrl.value) :
+                        ctrl.value;
+                const nextLights = s.lights.map((l) => l.id === lightId ? patchSceneLight(l, { [prop]: val }) : l);
+                if (ctrl.type === 'range' && typeof val === 'number' && Number.isFinite(val)) {
+                    const readout = this._rootEl?.querySelector<HTMLElement>(
+                        `[data-exp-lval-for="${nodeId}:${lightId}:${prop}"]`,
+                    );
+                    if (readout) {
+                        readout.textContent = prop === 'spotAngleDeg' ?
+                            `${Math.round(val)}°` :
+                            prop === 'range' ? val.toFixed(1) : val.toFixed(2);
+                    }
+                }
+                commitSceneLights(panelId, nodeId, nextLights, s.selectedLightId, commitRender);
+            };
+
+            if (ctrl.type === 'range' || ctrl.type === 'color' || ctrl.type === 'number') {
+                ctrl.addEventListener('input', (e) => {
+                    e.stopPropagation();
+                    applyProp(false);
+                });
+                ctrl.addEventListener('change', (e) => {
+                    e.stopPropagation();
+                    applyProp(true);
+                });
+            } else {
+                ctrl.addEventListener('change', (e) => {
+                    e.stopPropagation();
+                    applyProp(true);
+                });
+            }
+        });
+
+        this._rootEl.querySelectorAll<HTMLInputElement>('[data-exp-light-vec]').forEach((ctrl) => {
+            const applyVec = (commitRender: boolean) => {
+                const panelId = ctrl.dataset.panelId;
+                const nodeId = ctrl.dataset.nodeId;
+                const lightId = ctrl.dataset.lightId;
+                const vecPath = ctrl.dataset.expLightVec;
+                if (!panelId || !nodeId || !lightId || !vecPath) return;
+                const numVal = parseFloat(ctrl.value);
+                if (!Number.isFinite(numVal)) return;
+                const [vecName, axis] = vecPath.split('.') as ['position' | 'rotationDeg', 'x' | 'y' | 'z'];
+                const graph = this._getOrCreateGraph(panelId);
+                const node = graph.nodes.find((n) => n.id === nodeId);
+                if (!node) return;
+                const s = getNodeSettings<ISceneLightsNodeSettings>(node);
+                const nextLights = s.lights.map((l) => {
+                    if (l.id !== lightId) return l;
+                    if (vecName === 'position') {
+                        return patchSceneLight(l, { position: { ...l.position, [axis]: numVal } });
+                    }
+                    return patchSceneLight(l, { rotationDeg: { ...l.rotationDeg, [axis]: numVal } });
+                });
+                commitSceneLights(panelId, nodeId, nextLights, s.selectedLightId, commitRender);
+            };
+
+            ctrl.addEventListener('input', (e) => {
+                e.stopPropagation();
+                applyVec(false);
+            });
+            ctrl.addEventListener('change', (e) => {
+                e.stopPropagation();
+                applyVec(true);
+            });
+        });
+
+        // Topbar zoom controls (-, reset %, +)
+        const zoomByButton = (panelId: string, multiplier: number) => {
+            const stageEl = this._rootEl?.querySelector<HTMLElement>(`[data-exp-nodes-stage="${panelId}"]`);
+            const rect = stageEl?.getBoundingClientRect();
+            const anchorX = rect ? rect.width * 0.5 : 240;
+            const anchorY = rect ? rect.height * 0.5 : 180;
+            const curGraph = this._getOrCreateGraph(panelId);
+            const curView = getNodeGraphView(curGraph);
+            const nextView = zoomNodeGraphViewAtPoint(curView, curView.zoom * multiplier, anchorX, anchorY);
+            this._graphsByPanelId[panelId] = setNodeGraphView(curGraph, nextView);
+            this._applyNodeStageTransformDOM(panelId);
+            this._persistWorkspace();
+        };
+
+        this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-nodes-zoom-out]').forEach((btn) => {
+            btn.addEventListener('mousedown', (e) => e.stopPropagation());
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const panelId = btn.dataset.expNodesZoomOut;
+                if (panelId) {
+                    zoomByButton(panelId, 1 / 1.2);
+                }
+            });
+        });
+
+        this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-nodes-zoom-in]').forEach((btn) => {
+            btn.addEventListener('mousedown', (e) => e.stopPropagation());
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const panelId = btn.dataset.expNodesZoomIn;
+                if (panelId) {
+                    zoomByButton(panelId, 1.2);
+                }
+            });
+        });
+
+        this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-nodes-zoom-reset]').forEach((btn) => {
+            btn.addEventListener('mousedown', (e) => e.stopPropagation());
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const panelId = btn.dataset.expNodesZoomReset;
+                if (!panelId) return;
+                const curGraph = this._getOrCreateGraph(panelId);
+                this._graphsByPanelId[panelId] = setNodeGraphView(curGraph, createDefaultNodeGraphView());
+                this._applyNodeStageTransformDOM(panelId);
+                this._persistWorkspace();
+            });
+        });
+
+        // Mouse wheel zoom + background/middle-mouse panning in node stage
+        this._rootEl.querySelectorAll<HTMLElement>('[data-exp-nodes-stage]').forEach((stage) => {
+            const panelId = stage.dataset.expNodesStage;
+            if (!panelId) return;
+
+            stage.addEventListener('wheel', (e: WheelEvent) => {
+                e.preventDefault();
+                e.stopPropagation();
+
+                const rect = stage.getBoundingClientRect();
+                const anchorX = e.clientX - rect.left;
+                const anchorY = e.clientY - rect.top;
+
+                let rawDelta = e.deltaY;
+                if (e.deltaMode === 1) {
+                    rawDelta *= 16;
+                } else if (e.deltaMode === 2) {
+                    rawDelta *= 400;
+                }
+                const clampedDelta = Math.max(-240, Math.min(240, rawDelta));
+                if (Math.abs(clampedDelta) < 0.01) {
                     return;
                 }
-                if (this._pendingSocket) {
-                    this._pendingSocket = null;
-                    this._render();
+
+                const factor = Math.exp(-clampedDelta * 0.0016);
+                const curGraph = this._getOrCreateGraph(panelId);
+                const curView = getNodeGraphView(curGraph);
+                const nextView = zoomNodeGraphViewAtPoint(curView, curView.zoom * factor, anchorX, anchorY);
+                if (
+                    Math.abs(nextView.zoom - curView.zoom) < 1e-6 &&
+                    Math.abs(nextView.panX - curView.panX) < 1e-6 &&
+                    Math.abs(nextView.panY - curView.panY) < 1e-6
+                ) {
+                    return;
                 }
+                this._graphsByPanelId[panelId] = setNodeGraphView(curGraph, nextView);
+                this._applyNodeStageTransformDOM(panelId);
+                this._scheduleViewPersist();
+            }, { passive: false });
+
+            stage.addEventListener('mousedown', (e: MouseEvent) => {
+                if (e.button !== 0 && e.button !== 1) {
+                    return;
+                }
+                const target = e.target as HTMLElement | null;
+                if (e.button === 0 && (target?.closest('.exp-node-card') || target?.closest('[data-exp-edge-id]'))) {
+                    return;
+                }
+                if (e.button === 1) {
+                    e.preventDefault();
+                }
+
+                const startX = e.clientX;
+                const startY = e.clientY;
+                let lastX = e.clientX;
+                let lastY = e.clientY;
+                let moved = false;
+
+                const onMouseMove = (moveEvent: MouseEvent) => {
+                    const stepDx = moveEvent.clientX - lastX;
+                    const stepDy = moveEvent.clientY - lastY;
+                    lastX = moveEvent.clientX;
+                    lastY = moveEvent.clientY;
+
+                    if (!moved && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) >= 4) {
+                        moved = true;
+                        document.body.style.cursor = 'grabbing';
+                        document.body.style.userSelect = 'none';
+                    }
+                    if (!moved) {
+                        return;
+                    }
+                    const curGraph = this._getOrCreateGraph(panelId);
+                    const curView = getNodeGraphView(curGraph);
+                    const nextView = panNodeGraphViewBy(curView, stepDx, stepDy);
+                    this._graphsByPanelId[panelId] = setNodeGraphView(curGraph, nextView);
+                    this._applyNodeStageTransformDOM(panelId);
+                };
+
+                const onMouseUp = () => {
+                    window.removeEventListener('mousemove', onMouseMove);
+                    window.removeEventListener('mouseup', onMouseUp);
+                    if (moved) {
+                        document.body.style.cursor = '';
+                        document.body.style.userSelect = '';
+                        this._persistWorkspace();
+                    } else if (e.button === 0 && this._pendingSocket) {
+                        this._pendingSocket = null;
+                        this._render();
+                    }
+                };
+
+                window.addEventListener('mousemove', onMouseMove);
+                window.addEventListener('mouseup', onMouseUp);
             });
         });
     }
@@ -2099,9 +3580,10 @@ export class ExperimentalModeManager {
         document.body.style.userSelect = 'none';
 
         const onMouseMove = (moveEvent: MouseEvent) => {
-            const dx = moveEvent.clientX - startX;
-            const dy = moveEvent.clientY - startY;
             const curGraph = this._getOrCreateGraph(panelId);
+            const zoom = getNodeGraphView(curGraph).zoom;
+            const dx = (moveEvent.clientX - startX) / zoom;
+            const dy = (moveEvent.clientY - startY) / zoom;
             const nextGraph = moveGraphNode(curGraph, nodeId, origX + dx, origY + dy);
             this._graphsByPanelId[panelId] = nextGraph;
 
@@ -2148,12 +3630,13 @@ export class ExperimentalModeManager {
 
         const updatePreviewPath = (clientX: number, clientY: number) => {
             if (!previewPath || !surfaceEl || !originDot) return;
+            const zoom = getNodeGraphView(this._getOrCreateGraph(panelId)).zoom;
             const sRect = surfaceEl.getBoundingClientRect();
             const dRect = originDot.getBoundingClientRect();
-            const ox = dRect.left + dRect.width * 0.5 - sRect.left;
-            const oy = dRect.top + dRect.height * 0.5 - sRect.top;
-            const tx = clientX - sRect.left;
-            const ty = clientY - sRect.top;
+            const ox = (dRect.left + dRect.width * 0.5 - sRect.left) / zoom;
+            const oy = (dRect.top + dRect.height * 0.5 - sRect.top) / zoom;
+            const tx = (clientX - sRect.left) / zoom;
+            const ty = (clientY - sRect.top) / zoom;
             const d = dir === 'out' ?
                 this._buildWireBezier(ox, oy, tx, ty) :
                 this._buildWireBezier(tx, ty, ox, oy);
@@ -2231,6 +3714,7 @@ export class ExperimentalModeManager {
                     this._graphsByPanelId[panelId] = nextGraph;
                     this._pendingSocket = null;
                     this._exportFeedbackByNodeId.delete(nodeId);
+                    this._evaluateGraph(panelId);
                     this._persistWorkspace();
                     this._render();
                     this._syncViewportWithViewerNodes();
@@ -2262,7 +3746,9 @@ export class ExperimentalModeManager {
         this._graphsByPanelId[panelId] = connectGraphSockets(graph, fromNodeId, fromSocketId, toNodeId, toSocketId);
         this._pendingSocket = null;
         this._exportFeedbackByNodeId.delete(toNodeId);
+        this._evaluateGraph(panelId);
         this._persistWorkspace();
+        this._evaluateGraph(panelId);
         this._render();
         this._syncViewportWithViewerNodes();
     }
@@ -2292,11 +3778,12 @@ export class ExperimentalModeManager {
             return;
         }
         if (svgEl) {
-            svgEl.setAttribute('viewBox', `0 0 ${surfaceRect.width} ${surfaceRect.height}`);
+            svgEl.setAttribute('viewBox', `0 0 ${NODE_STAGE_MIN_WIDTH} ${NODE_STAGE_MIN_HEIGHT}`);
         }
 
         const SVG_NS = 'http://www.w3.org/2000/svg';
         const graph = this._getOrCreateGraph(panelId);
+        const zoom = getNodeGraphView(graph).zoom;
         wiresLayer.replaceChildren();
 
         for (let i = 0; i < graph.edges.length; ++i) {
@@ -2312,12 +3799,12 @@ export class ExperimentalModeManager {
             }
             const fRect = fromDot.getBoundingClientRect();
             const tRect = toDot.getBoundingClientRect();
-            const x1 = fRect.left + fRect.width * 0.5 - surfaceRect.left;
-            const y1 = fRect.top + fRect.height * 0.5 - surfaceRect.top;
-            const x2 = tRect.left + tRect.width * 0.5 - surfaceRect.left;
-            const y2 = tRect.top + tRect.height * 0.5 - surfaceRect.top;
+            const x1 = (fRect.left + fRect.width * 0.5 - surfaceRect.left) / zoom;
+            const y1 = (fRect.top + fRect.height * 0.5 - surfaceRect.top) / zoom;
+            const x2 = (tRect.left + tRect.width * 0.5 - surfaceRect.left) / zoom;
+            const y2 = (tRect.top + tRect.height * 0.5 - surfaceRect.top) / zoom;
             const d = this._buildWireBezier(x1, y1, x2, y2);
-            const dtype = fromDot.dataset.expSocketType ?? 'any';
+            const dtype = resolveNodeOutputDataType(graph, edge.fromNodeId, edge.fromSocketId);
 
             const wirePath = document.createElementNS(SVG_NS, 'path');
             wirePath.setAttribute('class', `exp-wire-path type-${dtype}`);
@@ -2342,6 +3829,7 @@ export class ExperimentalModeManager {
                 if (!edgeId) return;
                 const curGraph = this._getOrCreateGraph(panelId);
                 this._graphsByPanelId[panelId] = disconnectGraphEdge(curGraph, edgeId);
+                this._evaluateGraph(panelId);
                 this._persistWorkspace();
                 this._render();
                 this._syncViewportWithViewerNodes();
@@ -2349,6 +3837,308 @@ export class ExperimentalModeManager {
 
             wiresLayer.appendChild(wirePath);
             wiresLayer.appendChild(hitPath);
+        }
+    }
+
+    private _scheduleGraphEvaluate(panelId: string, delayMs: number): void {
+        this._pendingEvalPanelIds.add(panelId);
+        if (this._evalDebounceTimer !== null) {
+            window.clearTimeout(this._evalDebounceTimer);
+        }
+        this._evalDebounceTimer = window.setTimeout(() => {
+            this._evalDebounceTimer = null;
+            const ids = Array.from(this._pendingEvalPanelIds);
+            this._pendingEvalPanelIds.clear();
+            for (let i = 0; i < ids.length; ++i) {
+                this._evaluateGraph(ids[i]);
+                this._refreshNonFocusedNodesDOM(ids[i]);
+            }
+            this._persistWorkspace();
+            this._syncViewportWithViewerNodes();
+        }, delayMs);
+    }
+
+    private _refreshNonFocusedNodesDOM(panelId: string): void {
+        if (!this._rootEl) return;
+        const graph = this._getOrCreateGraph(panelId);
+        const activeEl = document.activeElement as HTMLElement | null;
+        for (let i = 0; i < graph.nodes.length; ++i) {
+            const node = graph.nodes[i];
+            const cardEl = this._rootEl.querySelector<HTMLElement>(
+                `.exp-node-card[data-node-id="${node.id}"][data-panel-id="${panelId}"]`,
+            );
+            if (!cardEl) continue;
+
+            if (activeEl && cardEl.contains(activeEl)) {
+                // Only update its status line cleanly without wiping the focused slider/input
+                const def = EXPERIMENTAL_NODE_DEFINITIONS[node.type];
+                if (def.category === 'process' || node.type === 'block-diagram') {
+                    const runtime = this._runtimeByNodeId.get(node.id);
+                    const statusEl = cardEl.querySelector<HTMLElement>('.exp-node-status');
+                    if (statusEl) {
+                        statusEl.outerHTML = this._renderStatusBadgeHTML(
+                            runtime,
+                            LOC('experimental.status_connect_input'),
+                            LOC('experimental.status_export_waiting'),
+                            true,
+                        );
+                    }
+                    if (node.type === 'block-diagram') {
+                        const diagHost = cardEl.querySelector<HTMLElement>(`[data-exp-diagram-host="${node.id}"]`);
+                        if (diagHost) {
+                            diagHost.innerHTML = this._renderBlockDiagramMetricsHTML(node, runtime);
+                        }
+                    }
+                }
+                continue;
+            }
+
+            if (node.type === 'block-diagram') {
+                const diagHost = cardEl.querySelector<HTMLElement>(`[data-exp-diagram-host="${node.id}"]`);
+                if (diagHost) {
+                    diagHost.innerHTML = this._renderBlockDiagramMetricsHTML(node, this._runtimeByNodeId.get(node.id));
+                }
+            }
+
+            if (node.type === 'viewer' || node.type.startsWith('export-') || node.type === 'voxelise' || node.type === 'voxel-rotate' || node.type === 'assign-blocks' || node.type === 'monochrome' || node.type === 'delight' || node.type === 'scene-lights') {
+                const runtime = this._runtimeByNodeId.get(node.id);
+                const statusEl = cardEl.querySelector<HTMLElement>('.exp-node-status');
+                if (statusEl && (node.type === 'voxelise' || node.type === 'voxel-rotate' || node.type === 'assign-blocks' || node.type === 'monochrome' || node.type === 'delight' || node.type === 'scene-lights')) {
+                    const hasIn = Boolean(getConnectedSourceForInput(graph, node.id, 'in'));
+                    statusEl.outerHTML = this._renderStatusBadgeHTML(
+                        runtime,
+                        LOC('experimental.status_connect_input'),
+                        LOC('experimental.status_export_waiting'),
+                        hasIn,
+                    );
+                } else if (node.type === 'viewer') {
+                    const connected = getConnectedSourceForInput(graph, node.id, 'in');
+                    const up = connected ? this._runtimeByNodeId.get(connected.sourceNode.id) : undefined;
+                    if (statusEl) {
+                        if (!connected) {
+                            statusEl.className = 'exp-node-status is-empty';
+                            statusEl.textContent = LOC('experimental.status_viewer_empty');
+                        } else if (up?.data) {
+                            statusEl.className = 'exp-node-status is-ready';
+                            statusEl.textContent = `${up.filename} · ${up.summary}`;
+                        } else if (up?.error) {
+                            statusEl.className = 'exp-node-status is-error';
+                            statusEl.textContent = up.error;
+                        } else {
+                            statusEl.className = 'exp-node-status is-waiting';
+                            statusEl.textContent = LOC('experimental.status_viewer_waiting');
+                        }
+                        statusEl.title = statusEl.textContent ?? '';
+                    }
+                } else if (node.type.startsWith('export-')) {
+                    const connected = getConnectedSourceForInput(graph, node.id, 'in');
+                    const up = connected ? this._runtimeByNodeId.get(connected.sourceNode.id) : undefined;
+                    const exportBtn = cardEl.querySelector<HTMLButtonElement>(`[data-exp-node-export="${node.id}"]`);
+                    if (exportBtn) {
+                        exportBtn.disabled = !up?.data;
+                    }
+                    if (statusEl) {
+                        if (up?.data) {
+                            statusEl.className = 'exp-node-status is-ready';
+                            statusEl.textContent = `${up.filename} · ${up.summary}`;
+                        } else if (connected) {
+                            statusEl.className = 'exp-node-status is-waiting';
+                            statusEl.textContent = LOC('experimental.status_export_waiting');
+                        } else {
+                            statusEl.className = 'exp-node-status is-empty';
+                            statusEl.textContent = LOC('experimental.status_export_empty');
+                        }
+                        statusEl.title = statusEl.textContent ?? '';
+                    }
+                }
+            }
+        }
+    }
+
+    private _evaluateGraph(panelId: string): void {
+        const graph = this._getOrCreateGraph(panelId);
+        const ordered = getTopologicalNodeOrder(graph);
+
+        for (let i = 0; i < ordered.length; ++i) {
+            const node = ordered[i];
+            const def = EXPERIMENTAL_NODE_DEFINITIONS[node.type];
+            if (def.category === 'input' || def.category === 'viewer' || def.category === 'output') {
+                continue;
+            }
+
+            try {
+                if (node.type === 'voxelise') {
+                    const src = getConnectedSourceForInput(graph, node.id, 'in');
+                    const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
+                    if (!up?.data || !(up.data instanceof Mesh)) {
+                        this._runtimeByNodeId.delete(node.id);
+                        continue;
+                    }
+                    const settings = getNodeSettings<IVoxeliseNodeSettings>(node);
+                    const cacheKey = `voxelise|${src!.sourceNode.id}:${up.version}|${JSON.stringify({ ...settings, advancedOpen: false })}`;
+                    if (this._runtimeByNodeId.get(node.id)?.cacheKey === cacheKey) continue;
+
+                    const out = executeVoxeliseNode(up.data, settings);
+                    this._runtimeByNodeId.set(node.id, {
+                        kind: 'voxels',
+                        filename: up.filename,
+                        summary: `${out.getVoxels().length} ${LOC('experimental.stat_voxels')}`,
+                        version: this._nextRuntimeVersion++,
+                        cacheKey,
+                        data: out,
+                    });
+                } else if (node.type === 'voxel-rotate') {
+                    const src = getConnectedSourceForInput(graph, node.id, 'in');
+                    const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
+                    if (!up?.data || !(up.data instanceof VoxelMesh)) {
+                        this._runtimeByNodeId.delete(node.id);
+                        continue;
+                    }
+                    const settings = getNodeSettings<IVoxelRotateNodeSettings>(node);
+                    const cacheKey = `rotate|${src!.sourceNode.id}:${up.version}|${JSON.stringify(settings)}`;
+                    if (this._runtimeByNodeId.get(node.id)?.cacheKey === cacheKey) continue;
+
+                    const out = executeVoxelRotateNode(up.data, settings);
+                    this._runtimeByNodeId.set(node.id, {
+                        kind: 'voxels',
+                        filename: up.filename,
+                        summary: `${out.getVoxels().length} ${LOC('experimental.stat_voxels')}`,
+                        version: this._nextRuntimeVersion++,
+                        cacheKey,
+                        data: out,
+                    });
+                } else if (node.type === 'assign-blocks') {
+                    const src = getConnectedSourceForInput(graph, node.id, 'in');
+                    const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
+                    if (!up?.data || !(up.data instanceof VoxelMesh)) {
+                        this._runtimeByNodeId.delete(node.id);
+                        continue;
+                    }
+                    const settings = getNodeSettings<IAssignBlocksNodeSettings>(node);
+                    const cacheKey = `assign|${src!.sourceNode.id}:${up.version}|${JSON.stringify({ ...settings, advancedOpen: false })}`;
+                    if (this._runtimeByNodeId.get(node.id)?.cacheKey === cacheKey) continue;
+
+                    const out = executeAssignBlocksNode(up.data, settings);
+                    this._runtimeByNodeId.set(node.id, {
+                        kind: 'blocks',
+                        filename: up.filename,
+                        summary: `${out.getBlocks().length} ${LOC('experimental.stat_blocks')}`,
+                        version: this._nextRuntimeVersion++,
+                        cacheKey,
+                        data: out,
+                    });
+                } else if (node.type === 'monochrome') {
+                    const src = getConnectedSourceForInput(graph, node.id, 'in');
+                    const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
+                    if (!up?.data) {
+                        this._runtimeByNodeId.delete(node.id);
+                        continue;
+                    }
+                    const settings = getNodeSettings<IMonochromeNodeSettings>(node);
+                    const cacheKey = `mono|${src!.sourceNode.id}:${up.version}|${up.kind}|${JSON.stringify(settings)}`;
+                    if (this._runtimeByNodeId.get(node.id)?.cacheKey === cacheKey) continue;
+
+                    const out = executeMonochromeNode(up.data, settings);
+                    let summary = up.summary;
+                    let kind: TConcreteNodeDataType = up.kind;
+                    if (out instanceof BlockMesh) {
+                        kind = 'blocks';
+                        summary = `${out.getBlocks().length} ${LOC('experimental.stat_blocks')}`;
+                    } else if (out instanceof VoxelMesh) {
+                        kind = 'voxels';
+                        summary = `${out.getVoxels().length} ${LOC('experimental.stat_voxels')}`;
+                    } else if (out instanceof Mesh) {
+                        kind = 'mesh';
+                        summary = `${out._tris.length} ${LOC('experimental.stat_triangles')}`;
+                    }
+                    this._runtimeByNodeId.set(node.id, {
+                        kind,
+                        filename: up.filename,
+                        summary,
+                        version: this._nextRuntimeVersion++,
+                        cacheKey,
+                        data: out,
+                    });
+                } else if (node.type === 'delight') {
+                    const src = getConnectedSourceForInput(graph, node.id, 'in');
+                    const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
+                    if (!up?.data || (!(up.data instanceof Mesh) && !(up.data instanceof VoxelMesh))) {
+                        this._runtimeByNodeId.delete(node.id);
+                        continue;
+                    }
+                    const settings = getNodeSettings<IDelightNodeSettings>(node);
+                    const cacheKey = `delight|${src!.sourceNode.id}:${up.version}|${up.kind}|${JSON.stringify(settings)}`;
+                    if (this._runtimeByNodeId.get(node.id)?.cacheKey === cacheKey) continue;
+
+                    const out = executeDelightNode(up.data, settings);
+                    this._runtimeByNodeId.set(node.id, {
+                        kind: out instanceof Mesh ? 'mesh' : 'voxels',
+                        filename: up.filename,
+                        summary: up.summary,
+                        version: this._nextRuntimeVersion++,
+                        cacheKey,
+                        data: out,
+                    });
+                } else if (node.type === 'scene-lights') {
+                    const src = getConnectedSourceForInput(graph, node.id, 'in');
+                    const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
+                    if (!up?.data || (!(up.data instanceof Mesh) && !(up.data instanceof VoxelMesh))) {
+                        this._runtimeByNodeId.delete(node.id);
+                        continue;
+                    }
+                    const settings = getNodeSettings<ISceneLightsNodeSettings>(node);
+                    const cacheKey = `lights|${src!.sourceNode.id}:${up.version}|${up.kind}|${JSON.stringify(settings.lights)}`;
+                    if (this._runtimeByNodeId.get(node.id)?.cacheKey === cacheKey) continue;
+
+                    const out = executeSceneLightsNode(up.data, settings);
+                    this._runtimeByNodeId.set(node.id, {
+                        kind: out instanceof Mesh ? 'mesh' : 'voxels',
+                        filename: up.filename,
+                        summary: `${settings.lights.filter((l) => l.enabled).length}L · ${up.summary}`,
+                        version: this._nextRuntimeVersion++,
+                        cacheKey,
+                        data: out,
+                    });
+                } else if (node.type === 'block-diagram') {
+                    const bSrc = getConnectedSourceForInput(graph, node.id, 'blocks');
+                    const bUp = bSrc ? this._runtimeByNodeId.get(bSrc.sourceNode.id) : undefined;
+                    if (!bUp?.data || !(bUp.data instanceof BlockMesh)) {
+                        this._runtimeByNodeId.delete(node.id);
+                        continue;
+                    }
+                    const vSrc = getConnectedSourceForInput(graph, node.id, 'voxels');
+                    const vUp = vSrc ? this._runtimeByNodeId.get(vSrc.sourceNode.id) : undefined;
+                    const extVoxels = vUp?.data instanceof VoxelMesh ? vUp.data : undefined;
+
+                    const settings = getNodeSettings<IBlockDiagramNodeSettings>(node);
+                    const vKey = vSrc && vUp ? `${vSrc.sourceNode.id}:${vUp.version}` : 'none';
+                    const cacheKey = `diagram|${bSrc!.sourceNode.id}:${bUp.version}|${vKey}|${JSON.stringify(settings)}`;
+                    if (this._runtimeByNodeId.get(node.id)?.cacheKey === cacheKey) continue;
+
+                    const res = executeBlockDiagramNode(bUp.data, extVoxels, settings);
+                    this._runtimeByNodeId.set(node.id, {
+                        kind: 'blocks',
+                        filename: bUp.filename,
+                        summary: `ΔE00 ${res.metrics.avgDeltaE00.toFixed(2)} (${res.metrics.totalBlocks})`,
+                        version: this._nextRuntimeVersion++,
+                        cacheKey,
+                        data: res.heatmapBlocks,
+                        diagramMetrics: res.metrics,
+                    });
+                }
+            } catch (err) {
+                const msg = err instanceof Error ? err.message : String(err);
+                const resolvedKind = (resolveNodeOutputDataType(graph, node.id, 'out') === 'any' ?
+                    'blocks' :
+                    resolveNodeOutputDataType(graph, node.id, 'out')) as TConcreteNodeDataType;
+                this._runtimeByNodeId.set(node.id, {
+                    kind: resolvedKind,
+                    filename: '',
+                    summary: '',
+                    version: this._nextRuntimeVersion++,
+                    error: msg,
+                });
+            }
         }
     }
 
@@ -2500,7 +4290,8 @@ export class ExperimentalModeManager {
         }
 
         if (node.type === 'export-mesh' && sourceRuntime.data instanceof Mesh) {
-            const exported = exportMeshToGlb(sourceRuntime.data, {
+            const baked = bakeMeshModifiersForExport(sourceRuntime.data);
+            const exported = exportMeshToGlb(baked, {
                 modelName: baseName,
                 groundAndCenter: true,
             });

@@ -2,6 +2,8 @@ import { Bounds } from './bounds';
 import { RGBA, RGBAUtil } from './colour';
 import { LOC } from './localiser';
 import { degreesToRadians } from './math';
+import { TMonochromeProjection } from './monochrome_patterns';
+import { ISceneLight } from './scene_lights';
 import { StatusHandler } from './status';
 import { Texture, TImageRawWrap, TTransparencyOptions } from './texture';
 import { Triangle, UVTriangle } from './triangle';
@@ -10,6 +12,25 @@ import { AppError, ASSERT } from './util/error_util';
 import { LOG, LOG_WARN } from './util/log_util';
 import { TTexelExtension, TTexelInterpolation } from './util/type_util';
 import { Vector3 } from './vector';
+
+export interface IExperimentalMeshMonochromeModifier {
+    mode: 'monochrome' | 'grayscale' | 'off';
+    patternId: string;
+    scale: number;
+    rotationDeg: number;
+    contrast: number;
+    brightness: number;
+    projection: TMonochromeProjection;
+}
+
+export interface IExperimentalMeshModifiers {
+    delight?: {
+        enabled: boolean;
+        brightness: number;
+    };
+    sceneLights?: ISceneLight[];
+    monochrome?: IExperimentalMeshMonochromeModifier;
+}
 
 interface VertexIndices {
     x: number;
@@ -59,6 +80,7 @@ export class Mesh {
 
     private _materials!: MaterialMap;
     private _loadedTextures: Map<string, Texture>;
+    public experimentalModifiers?: IExperimentalMeshModifiers;
 
     constructor(
         vertices: Vector3[],
@@ -77,6 +99,34 @@ export class Mesh {
         this._materials = materials;
         this._vertexColours = vertexColours;
         this._loadedTextures = new Map();
+    }
+
+    public cloneShallow(): Mesh {
+        const clone = new Mesh(
+            this._vertices,
+            this._normals,
+            this._uvs,
+            this._tris,
+            new Map(this._materials),
+            this._vertexColours,
+        );
+        clone._loadedTextures = new Map(this._loadedTextures);
+        clone._transform = this._transform;
+        if (this.experimentalModifiers) {
+            clone.experimentalModifiers = {
+                ...(this.experimentalModifiers.delight ? { delight: { ...this.experimentalModifiers.delight } } : {}),
+                ...(this.experimentalModifiers.sceneLights ? {
+                    sceneLights: this.experimentalModifiers.sceneLights.map((l) => ({
+                        ...l,
+                        position: { ...l.position },
+                        rotationDeg: { ...l.rotationDeg },
+                        lockedTarget: l.lockedTarget ? { ...l.lockedTarget } : null,
+                    })),
+                } : {}),
+                ...(this.experimentalModifiers.monochrome ? { monochrome: { ...this.experimentalModifiers.monochrome } } : {}),
+            };
+        }
+        return clone;
     }
 
     // TODO: Always check

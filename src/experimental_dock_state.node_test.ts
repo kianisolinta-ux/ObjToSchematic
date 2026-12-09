@@ -309,12 +309,13 @@ test('serializeExperimentalWorkspaceState and deserializeExperimentalWorkspaceSt
 
     const restored = deserializeExperimentalWorkspaceState(json, {
         nodes: 'Панель нод',
-        camera: 'Viewport Camera',
+        camera: 'Camera',
     });
     assert.equal(restored.isActive, true);
     assert.equal(restored.dockState.sides.left.slots.length, 1);
     assert.equal(restored.dockState.center.length, 1);
     assert.equal(restored.dockState.center[0].tabs[0].kind, 'viewport-camera');
+    assert.equal(restored.dockState.center[0].tabs[0].title, 'Camera');
     assert.equal(restored.actionBar.side, 'right');
     assert.equal(restored.actionBar.pinned, true);
     assert.equal(restored.actionBar.edgeOffset, 0.25);
