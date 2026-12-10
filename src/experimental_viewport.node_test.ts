@@ -106,3 +106,35 @@ test('resolveCameraPanelBindings keeps explicit targets safe from auto viewers a
     assert.equal(bindings.get('cam-2')?.sceneCacheKey, 'load-voxels-1:2');
     assert.equal(bindings.get('cam-3'), null);
 });
+
+test('ViewportCamera vertical orbit and pan follow negated clientY delta convention matching Standard Mode', () => {
+    // In MouseManager.getMouseDelta(), dragging cursor UP gives dy = -(e.clientY - lastClientY) > 0,
+    // which must increase camera elevation (orbiting upward around model) and shift model up on screen (target Y down).
+    const camOrbitUp = new ViewportCamera();
+    const initialEl = camOrbitUp.getElevation();
+    camOrbitUp.onMouseDown(0);
+    camOrbitUp.update({ dx: 0, dy: -(100 - 150) }); // dragging mouse up from y=150 to y=100 -> dy = +50
+    camOrbitUp.onMouseUp();
+    assert.ok(camOrbitUp.getElevation() > initialEl);
+
+    const camOrbitDown = new ViewportCamera();
+    camOrbitDown.onMouseDown(0);
+    camOrbitDown.update({ dx: 0, dy: -(200 - 150) }); // dragging mouse down from y=150 to y=200 -> dy = -50
+    camOrbitDown.onMouseUp();
+    assert.ok(camOrbitDown.getElevation() < initialEl);
+
+    const camPanUp = new ViewportCamera();
+    const eyeBefore = camPanUp.getCameraMatrix();
+    camPanUp.onMouseDown(2);
+    camPanUp.update({ dx: 0, dy: -(100 - 150) }); // drag mouse up -> camera target moves down, camera eye moves down, model moves UP
+    camPanUp.onMouseUp();
+    const eyeAfterUp = camPanUp.getCameraMatrix();
+    assert.ok(eyeAfterUp[13] < eyeBefore[13]);
+
+    const camPanDown = new ViewportCamera();
+    camPanDown.onMouseDown(2);
+    camPanDown.update({ dx: 0, dy: -(200 - 150) }); // drag mouse down -> camera eye moves up, model moves DOWN
+    camPanDown.onMouseUp();
+    const eyeAfterDown = camPanDown.getCameraMatrix();
+    assert.ok(eyeAfterDown[13] > eyeBefore[13]);
+});

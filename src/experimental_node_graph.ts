@@ -1,9 +1,11 @@
+import { FallableBehaviour } from './block_mesh';
 import { TMaterialFilter } from './block_styles';
 import { TColourStyle } from './colour_styles';
 import {
     DEFAULT_MONOCHROME_SETTINGS,
     TMonochromeProjection,
 } from './monochrome_patterns';
+import { TBuiltinPalettePresetId } from './palette_presets';
 import {
     clampDelightBrightness,
     createDefaultSceneLight,
@@ -12,13 +14,12 @@ import {
     patchSceneLight,
 } from './scene_lights';
 import {
+    TAxis,
     TBlockSelectionAlgorithm,
     TDithering,
     TLightingPlacement,
     TLightingScope,
 } from './util/type_util';
-import { FallableBehaviour } from './block_mesh';
-import { TAxis } from './util/type_util';
 import { TVoxelOverlapRule } from './voxel_mesh';
 import { TMorphMode, TVoxelMirrorAxis } from './voxel_postprocess';
 import {
@@ -26,7 +27,6 @@ import {
     TVoxelRotationAlgorithm,
 } from './voxel_rotate_types';
 import { TVoxelisers } from './voxelisers/voxelisers';
-import { TBuiltinPalettePresetId } from './palette_presets';
 
 export type TExperimentalNodeType =
     | 'load-mesh'

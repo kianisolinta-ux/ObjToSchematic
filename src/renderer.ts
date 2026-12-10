@@ -4035,7 +4035,7 @@ export class Renderer {
                 const monoScale = clampMonoScale(mono?.scale ?? 1.0);
                 const monoTileSize = computeMonoTileSizeFromDefaultPx(patternDesc.defaultTilePx, monoScale);
                 const monoRad = (clampMonoRotationDeg(mono?.rotationDeg ?? 0) * Math.PI) / 180.0;
-                const monoProjection = projectionToInt(mono?.projection ?? 'triplanar');
+                const monoProjection = projectionToInt(mono?.projection ?? 'auto');
 
                 const lightArrays = packedMeshLights ?? packSceneLightUniforms(
                     scene.sceneLights,

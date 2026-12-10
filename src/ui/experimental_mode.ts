@@ -826,7 +826,7 @@ export class ExperimentalModeManager {
                 return;
             }
             entry.pendingDx += e.clientX - entry.lastClientX;
-            entry.pendingDy += e.clientY - entry.lastClientY;
+            entry.pendingDy += -(e.clientY - entry.lastClientY);
             entry.lastClientX = e.clientX;
             entry.lastClientY = e.clientY;
             entry.dirty = true;
@@ -1292,9 +1292,9 @@ export class ExperimentalModeManager {
                         </select>
                     </label>
                     ${(['rotX', 'rotY', 'rotZ'] as const).map((axisKey, idx) => {
-                        const labelKey = idx === 0 ? 'experimental.param_rot_x' : (idx === 1 ? 'experimental.param_rot_y' : 'experimental.param_rot_z');
-                        const val = s[axisKey];
-                        return `
+        const labelKey = idx === 0 ? 'experimental.param_rot_x' : (idx === 1 ? 'experimental.param_rot_y' : 'experimental.param_rot_z');
+        const val = s[axisKey];
+        return `
                             <div class="exp-param-row">
                                 <div class="exp-param-head">
                                     <span class="exp-param-label">${this._escapeHTML(LOC(labelKey))}</span>
@@ -1303,7 +1303,7 @@ export class ExperimentalModeManager {
                                 <input type="range" class="exp-node-range" min="-180" max="180" step="1" value="${val}" data-exp-param="${axisKey}" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
                             </div>
                         `;
-                    }).join('')}
+    }).join('')}
                     <div class="exp-param-split">
                         <label class="exp-param-check">
                             <input type="checkbox" ${s.closeHoles ? 'checked' : ''} data-exp-param="closeHoles" data-exp-ptype="bool" data-node-id="${node.id}" data-panel-id="${panelId}" />
@@ -1644,8 +1644,8 @@ export class ExperimentalModeManager {
                 `<div class="exp-lights-empty">${this._escapeHTML(LOC('experimental.param_light_none'))}</div>` :
                 `<div class="exp-lights-list">
                     ${s.lights.map((light) => {
-                        const isSel = selected?.id === light.id;
-                        return `
+        const isSel = selected?.id === light.id;
+        return `
                             <div class="exp-light-item ${isSel ? 'is-selected' : ''} ${light.enabled ? '' : 'is-disabled'}" data-exp-light-select="${light.id}" data-node-id="${node.id}" data-panel-id="${panelId}">
                                 <input type="checkbox" ${light.enabled ? 'checked' : ''} data-exp-light-toggle="${light.id}" data-node-id="${node.id}" data-panel-id="${panelId}" title="${this._escapeHTML(LOC('experimental.param_light_enabled'))}" />
                                 <span class="exp-light-swatch" style="background: ${this._escapeHTML(light.colorHex)};"></span>
@@ -1653,7 +1653,7 @@ export class ExperimentalModeManager {
                                 <button type="button" class="exp-light-del" data-exp-light-delete="${light.id}" data-node-id="${node.id}" data-panel-id="${panelId}" aria-label="Remove light">×</button>
                             </div>
                         `;
-                    }).join('')}
+    }).join('')}
                 </div>`;
 
             const inspectorHTML = selected ? `
@@ -3748,7 +3748,6 @@ export class ExperimentalModeManager {
         this._exportFeedbackByNodeId.delete(toNodeId);
         this._evaluateGraph(panelId);
         this._persistWorkspace();
-        this._evaluateGraph(panelId);
         this._render();
         this._syncViewportWithViewerNodes();
     }

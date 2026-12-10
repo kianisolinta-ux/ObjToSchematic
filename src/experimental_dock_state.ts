@@ -1256,8 +1256,8 @@ function sanitizePanelItem(
     const fallbackTitle = obj.kind === 'viewport-camera' ? defaultTitles.camera : defaultTitles.nodes;
     const rawTitle = typeof obj.title === 'string' ? obj.title.trim() : '';
     const isLegacyCameraTitle = obj.kind === 'viewport-camera' && (
-        rawTitle === 'Viewport Camera' ||
-        rawTitle === 'Видовая камера'
+        /^Viewport Camera(?:\s+#?\d+)?$/.test(rawTitle) ||
+        /^Видовая камера(?:\s+#?\d+)?$/.test(rawTitle)
     );
     const title = rawTitle.length > 0 && !isLegacyCameraTitle ?
         rawTitle.slice(0, 80) :

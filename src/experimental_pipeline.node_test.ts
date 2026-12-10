@@ -1,12 +1,21 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { createRequire, registerHooks } from 'node:module';
+import { createRequire } from 'node:module';
 import test from 'node:test';
+
+type TRegisterHooksFn = (hooks: {
+    load?: (
+        url: string,
+        context: Record<string, unknown>,
+        nextLoad: (u: string, c: Record<string, unknown>) => unknown,
+    ) => unknown;
+}) => void;
 
 const req = createRequire(__filename);
 const nodeModule = req('node:module') as {
     _extensions?: Record<string, (mod: { exports: unknown }, filename: string) => void>;
     _cache?: Record<string, { id: string; filename: string; loaded: boolean; exports: unknown }>;
+    registerHooks?: TRegisterHooksFn;
 };
 if (nodeModule._extensions) {
     if (!nodeModule._extensions['.atlas']) {
@@ -22,7 +31,7 @@ if (nodeModule._extensions) {
         }
     }
 }
-registerHooks({
+nodeModule.registerHooks?.({
     load(url, context, nextLoad) {
         if (url.endsWith('.atlas')) {
             return {

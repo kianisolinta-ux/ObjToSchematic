@@ -4,8 +4,8 @@ import { PNG } from 'pngjs';
 import { Atlas } from './atlas';
 import { BlockInfo } from './block_atlas';
 import { BlockMesh } from './block_mesh';
-import { RGBA, RGBAUtil } from './colour';
 import { evaluateBlockColorChartMatch } from './color_chart_helpers';
+import { RGBA, RGBAUtil } from './colour';
 import { AppConfig } from './config';
 import {
     IAssignBlocksNodeSettings,
@@ -36,7 +36,6 @@ import {
     IVec3Like,
 } from './scene_lights';
 import { AppUtil, ColourSpace } from './util';
-import { Vector3 } from './vector';
 import { VoxelMesh } from './voxel_mesh';
 import { VoxeliserFactory } from './voxelisers/voxelisers';
 import { AssignParams, VoxeliseParams } from './worker_types';
