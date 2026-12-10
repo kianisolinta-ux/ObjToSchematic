@@ -192,7 +192,11 @@ export class ChunkedBufferGenerator {
         const numBufferBlocks = blocksEndIndex - blocksStartIndex;
 
         const voxelMesh = blockMesh.getVoxelMesh();
-        const voxelChunkBuffer = (numTotalBlocks === voxelMesh.getVoxelCount() && chunkIndex * AppConfig.Get.VOXEL_BUFFER_CHUNK_SIZE < voxelMesh.getVoxelCount()) ?
+        const voxelChunkBuffer = (
+            voxelMesh.hasRenderParams() &&
+            numTotalBlocks === voxelMesh.getVoxelCount() &&
+            chunkIndex * AppConfig.Get.VOXEL_BUFFER_CHUNK_SIZE < voxelMesh.getVoxelCount()
+        ) ?
             voxelMesh.getChunkedBuffer(chunkIndex) :
             undefined;
         const requiredPositionComponents = numBufferBlocks * AppConstants.VoxelMeshBufferComponentOffsets.POSITION;

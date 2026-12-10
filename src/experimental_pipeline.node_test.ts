@@ -297,3 +297,22 @@ test('executeBlockDiagramNode calculates ΔE00 breakdown and heatmap comparing e
     assert.equal(diagramExternal.metrics.comparedAgainstExternalVoxels, true);
     assert.ok(diagramExternal.metrics.avgDeltaE00 > diagramSelf.metrics.avgDeltaE00);
 });
+
+test('BlockMesh.getChunkedBuffer builds chunks cleanly even before VoxelMesh.setRenderParams is called', () => {
+    const vm = createSampleVoxelBox(3);
+    assert.equal(vm.hasRenderParams(), false);
+    const bm = executeAssignBlocksNode(vm, createDefaultAssignBlocksSettings());
+    const chunkNoParams = bm.getChunkedBuffer(0);
+    assert.ok(chunkNoParams.numElements > 0);
+
+    const vmWithParams = createSampleVoxelBox(3);
+    vmWithParams.setRenderParams({
+        desiredHeight: 4,
+        enableAmbientOcclusion: vmWithParams.isAmbientOcclusionEnabled(),
+    });
+    assert.equal(vmWithParams.hasRenderParams(), true);
+    const bmWithParams = executeAssignBlocksNode(vmWithParams, createDefaultAssignBlocksSettings());
+    const chunkWithParams = bmWithParams.getChunkedBuffer(0);
+    assert.ok(chunkWithParams.numElements > 0);
+});
+

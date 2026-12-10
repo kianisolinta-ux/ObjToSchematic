@@ -7285,27 +7285,33 @@ body.experimental-mode .column-canvas {
   justify-content: space-between;
   gap: 8px;
   min-height: 20px;
+  margin: 0 -6px;
 }
 
 .exp-socket-slot {
   display: flex;
   align-items: center;
+  flex: 0 1 auto;
   min-width: 0;
+  max-width: 100%;
+}
+
+.exp-socket-slot.is-right {
+  justify-content: flex-end;
+  margin-left: auto;
+}
+
+.exp-socket-slot:empty {
+  display: none;
 }
 
 .exp-socket-row {
-  display: inline-flex;
+  display: flex;
   align-items: center;
   gap: 6px;
   position: relative;
-}
-
-.exp-socket-row.is-input {
-  margin-left: -6px;
-}
-
-.exp-socket-row.is-output {
-  margin-right: -6px;
+  min-width: 0;
+  max-width: 100%;
 }
 
 .exp-socket-dot {
@@ -7336,6 +7342,9 @@ body.experimental-mode .column-canvas {
   font-size: 11px;
   color: var(--text-light);
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
 }
 
 .exp-nodes-empty {

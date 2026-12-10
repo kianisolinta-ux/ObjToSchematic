@@ -691,6 +691,10 @@ export class VoxelMesh {
 
     private _renderParams?: RenderNextVoxelMeshChunkParams.Input;
     private _recreateBuffer: boolean;
+    public hasRenderParams(): boolean {
+        return this._renderParams !== undefined;
+    }
+
     public setRenderParams(params: RenderNextVoxelMeshChunkParams.Input) {
         this._renderParams = params;
         this._recreateBuffer = true;

@@ -1897,7 +1897,9 @@ export class ExperimentalModeManager {
                 isSocketDataTypeCompatible(pendingOutResolved, spec.dataType, pendingOutAccepted, spec.acceptedTypes),
             );
             const displayLabel = spec.dataType === 'any' && resolvedType !== 'any' && isConnected ?
-                `${baseLabel} · ${this._getSocketConcreteLabel(resolvedType)}` :
+                (node.type === 'viewer' ?
+                    `${baseLabel} · ${this._getSocketConcreteLabel(resolvedType)}` :
+                    this._getSocketConcreteLabel(resolvedType)) :
                 baseLabel;
             return `
                 <div class="exp-socket-row is-input">
@@ -3748,6 +3750,7 @@ export class ExperimentalModeManager {
         this._exportFeedbackByNodeId.delete(toNodeId);
         this._evaluateGraph(panelId);
         this._persistWorkspace();
+        this._evaluateGraph(panelId);
         this._render();
         this._syncViewportWithViewerNodes();
     }

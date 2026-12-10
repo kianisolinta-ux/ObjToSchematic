@@ -3829,8 +3829,15 @@ export class Renderer {
         if (!atlas) {
             return null;
         }
-        const dims = blockMesh.getVoxelMesh().getBounds().getDimensions();
+        const voxelMesh = blockMesh.getVoxelMesh();
+        const dims = voxelMesh.getBounds().getDimensions();
         const desiredHeight = Math.max(1, dims.y + 1);
+        if (!voxelMesh.hasRenderParams()) {
+            voxelMesh.setRenderParams({
+                desiredHeight,
+                enableAmbientOcclusion: voxelMesh.isAmbientOcclusionEnabled(),
+            });
+        }
         const voxelSize = 1.0 / desiredHeight;
         const gridOffset: [number, number, number] = [
             dims.x % 2 === 0 ? 0 : -0.5,
