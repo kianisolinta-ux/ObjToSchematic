@@ -3750,7 +3750,6 @@ export class ExperimentalModeManager {
         this._exportFeedbackByNodeId.delete(toNodeId);
         this._evaluateGraph(panelId);
         this._persistWorkspace();
-        this._evaluateGraph(panelId);
         this._render();
         this._syncViewportWithViewerNodes();
     }
