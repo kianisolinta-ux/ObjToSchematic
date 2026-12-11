@@ -50,23 +50,26 @@ import {
     ALL_PALETTE_PRESETS,
     ALL_VOXELISER_ALGORITHMS,
     canConnectGraphSockets,
+    computeNodeCacheKey,
     connectGraphSockets,
     createDefaultNodeGraphView,
     createEmptyNodeGraph,
     disconnectGraphEdge,
     disconnectInputSocket,
+    evaluateNodeRunReadiness,
     EXPERIMENTAL_CATALOG_GROUPS,
     EXPERIMENTAL_NODE_DEFINITIONS,
     getConnectedSourceForInput,
     getNodeGraphView,
     getNodeSettings,
-    getTopologicalNodeOrder,
     IAssignBlocksNodeSettings,
     IBlockDiagramNodeSettings,
     IDelightNodeSettings,
     IExperimentalGraphNode,
     IExperimentalNodeGraphState,
     IMonochromeNodeSettings,
+    INodeRunReadiness,
+    INodeRuntimeMeta,
     ISceneLightsNodeSettings,
     isSocketDataTypeCompatible,
     IVoxeliseNodeSettings,
@@ -77,7 +80,9 @@ import {
     NODE_GRAPH_MIN_ZOOM,
     NODE_STAGE_MIN_HEIGHT,
     NODE_STAGE_MIN_WIDTH,
+    nodeHasExecuteButton,
     panNodeGraphViewBy,
+    pruneInvalidRuntimeIds,
     removeGraphNode,
     resolveNodeInputDataType,
     resolveNodeOutputAcceptedTypes,
@@ -231,8 +236,7 @@ export class ExperimentalModeManager {
     private _activeDrag: IActiveDragSession | null = null;
     private _actionBarDrag: IActionBarDragSession | null = null;
     private _viewPersistTimer: number | null = null;
-    private _evalDebounceTimer: number | null = null;
-    private _pendingEvalPanelIds: Set<string> = new Set();
+    private _runningNodeIds: Set<string> = new Set();
     private _outsideClickBound = false;
 
     private constructor() {}
@@ -282,6 +286,7 @@ export class ExperimentalModeManager {
         this._pendingSocket = null;
         this._actionBarDrag = null;
         this._activeCameraDragPanelId = null;
+        this._runningNodeIds.clear();
         this._didModifyRenderer = false;
         this._lastTextureRevision = Renderer.Get.getExperimentalTextureRevision();
 
@@ -324,11 +329,7 @@ export class ExperimentalModeManager {
             window.clearTimeout(this._viewPersistTimer);
             this._viewPersistTimer = null;
         }
-        if (this._evalDebounceTimer !== null) {
-            window.clearTimeout(this._evalDebounceTimer);
-            this._evalDebounceTimer = null;
-        }
-        this._pendingEvalPanelIds.clear();
+        this._runningNodeIds.clear();
         this._activeCameraDragPanelId = null;
         this._activeCameraPanelId = null;
 
@@ -1085,23 +1086,80 @@ export class ExperimentalModeManager {
         `;
     }
 
-    private _renderStatusBadgeHTML(runtime: INodeRuntimeState | undefined, emptyText: string, waitingText: string, hasInput: boolean): string {
+    private _buildRuntimeMetaMap(): Map<string, INodeRuntimeMeta> {
+        const map = new Map<string, INodeRuntimeMeta>();
+        this._runtimeByNodeId.forEach((rt, id) => {
+            map.set(id, {
+                hasData: Boolean(rt.data),
+                version: rt.version,
+                kind: rt.kind,
+                cacheKey: rt.cacheKey,
+            });
+        });
+        return map;
+    }
+
+    private _getProcessNodeStatusInfo(
+        graph: IExperimentalNodeGraphState,
+        node: IExperimentalGraphNode,
+        runtime: INodeRuntimeState | undefined,
+    ): { statusClass: string; statusText: string; readiness: INodeRunReadiness; isRunning: boolean } {
+        const isRunning = this._runningNodeIds.has(node.id) || Boolean(runtime?.loading);
+        const readiness = evaluateNodeRunReadiness(graph, node, this._buildRuntimeMetaMap());
+
         let statusClass = 'is-empty';
-        let statusText = emptyText;
-        if (runtime?.loading) {
+        let statusText: string = LOC('experimental.status_connect_input');
+        if (isRunning) {
             statusClass = 'is-loading';
-            statusText = LOC('experimental.status_loading');
+            statusText = LOC('experimental.status_processing');
         } else if (runtime?.error) {
             statusClass = 'is-error';
             statusText = runtime.error;
         } else if (runtime?.data) {
-            statusClass = 'is-ready';
-            statusText = runtime.summary || runtime.filename;
-        } else if (hasInput) {
+            if (readiness.isStale) {
+                statusClass = 'is-stale';
+                const prefix = runtime.summary ? `${runtime.summary} · ` : '';
+                statusText = `${prefix}${LOC('experimental.status_pending_changes')}`;
+            } else {
+                statusClass = 'is-ready';
+                statusText = runtime.summary || runtime.filename;
+            }
+        } else if (!readiness.hasConnectedInputs) {
+            statusClass = 'is-empty';
+            statusText = LOC('experimental.status_connect_input');
+        } else if (!readiness.hasReadyUpstreamData) {
             statusClass = 'is-waiting';
-            statusText = waitingText;
+            statusText = LOC('experimental.status_waiting_upstream');
+        } else {
+            statusClass = 'is-waiting';
+            statusText = LOC('experimental.status_ready_to_run');
         }
-        return `<div class="exp-node-status ${statusClass}" title="${this._escapeHTML(statusText)}">${this._escapeHTML(statusText)}</div>`;
+
+        return { statusClass, statusText, readiness, isRunning };
+    }
+
+    private _renderProcessNodeFooterHTML(
+        panelId: string,
+        node: IExperimentalGraphNode,
+        graph: IExperimentalNodeGraphState,
+    ): string {
+        const runtime = this._runtimeByNodeId.get(node.id);
+        const info = this._getProcessNodeStatusInfo(graph, node, runtime);
+        const isPending = info.readiness.isStale && !info.isRunning;
+        const btnLabel = info.isRunning ? LOC('experimental.status_processing') : LOC('experimental.btn_run');
+
+        return `
+            <div class="exp-node-run-row">
+                <button
+                    type="button"
+                    class="exp-node-btn exp-node-run-btn ${isPending ? 'is-pending' : ''}"
+                    data-exp-node-run="${node.id}"
+                    data-panel-id="${panelId}"
+                    ${info.readiness.canRun && !info.isRunning ? '' : 'disabled'}
+                >${this._escapeHTML(btnLabel)}</button>
+            </div>
+            <div class="exp-node-status ${info.statusClass}" title="${this._escapeHTML(info.statusText)}">${this._escapeHTML(info.statusText)}</div>
+        `;
     }
 
     private _renderNodeBodyHTML(
@@ -1139,7 +1197,6 @@ export class ExperimentalModeManager {
 
         if (node.type === 'voxelise') {
             const s = getNodeSettings<IVoxeliseNodeSettings>(node);
-            const hasIn = Boolean(getConnectedSourceForInput(graph, node.id, 'in'));
             const algoOpts = ALL_VOXELISER_ALGORITHMS.map((id) =>
                 `<option value="${id}" ${s.voxeliser === id ? 'selected' : ''}>${this._escapeHTML(LOC(this._getVoxeliserLabelKey(id)))}</option>`,
             ).join('');
@@ -1273,13 +1330,12 @@ export class ExperimentalModeManager {
                         </div>
                     ` : ''}
                 </div>
-                ${this._renderStatusBadgeHTML(runtime, LOC('experimental.status_connect_input'), LOC('experimental.status_export_waiting'), hasIn)}
+                ${this._renderProcessNodeFooterHTML(panelId, node, graph)}
             `;
         }
 
         if (node.type === 'voxel-rotate') {
             const s = getNodeSettings<IVoxelRotateNodeSettings>(node);
-            const hasIn = Boolean(getConnectedSourceForInput(graph, node.id, 'in'));
             const algoOpts = ALL_VOXEL_ROTATION_ALGORITHMS.map((id) =>
                 `<option value="${id}" ${s.algorithm === id ? 'selected' : ''}>${this._escapeHTML(LOC(this._getVoxelRotateAlgoLabelKey(id)))}</option>`,
             ).join('');
@@ -1312,13 +1368,12 @@ export class ExperimentalModeManager {
                         <button type="button" class="exp-node-mini-btn" data-exp-rotate-reset="${node.id}" data-panel-id="${panelId}">${this._escapeHTML(LOC('voxel_post.reset_button'))}</button>
                     </div>
                 </div>
-                ${this._renderStatusBadgeHTML(runtime, LOC('experimental.status_connect_input'), LOC('experimental.status_export_waiting'), hasIn)}
+                ${this._renderProcessNodeFooterHTML(panelId, node, graph)}
             `;
         }
 
         if (node.type === 'assign-blocks') {
             const s = getNodeSettings<IAssignBlocksNodeSettings>(node);
-            const hasIn = Boolean(getConnectedSourceForInput(graph, node.id, 'in'));
             const algoOpts = ALL_BLOCK_SELECTION_ALGORITHMS.map((id) =>
                 `<option value="${id}" ${s.blockSelectionAlgorithm === id ? 'selected' : ''}>${this._escapeHTML(LOC(this._getBlockAlgoLabelKey(id)))}</option>`,
             ).join('');
@@ -1516,13 +1571,12 @@ export class ExperimentalModeManager {
                         </div>
                     ` : ''}
                 </div>
-                ${this._renderStatusBadgeHTML(runtime, LOC('experimental.status_connect_input'), LOC('experimental.status_export_waiting'), hasIn)}
+                ${this._renderProcessNodeFooterHTML(panelId, node, graph)}
             `;
         }
 
         if (node.type === 'monochrome') {
             const s = getNodeSettings<IMonochromeNodeSettings>(node);
-            const hasIn = Boolean(getConnectedSourceForInput(graph, node.id, 'in'));
             const resolvedInType = resolveNodeInputDataType(graph, node.id, 'in');
             const customPatterns = loadCustomMonochromePatterns();
             const patternOpts = [
@@ -1609,13 +1663,12 @@ export class ExperimentalModeManager {
                         </div>
                     ` : ''}
                 </div>
-                ${this._renderStatusBadgeHTML(runtime, LOC('experimental.status_connect_input'), LOC('experimental.status_export_waiting'), hasIn)}
+                ${this._renderProcessNodeFooterHTML(panelId, node, graph)}
             `;
         }
 
         if (node.type === 'delight') {
             const s = getNodeSettings<IDelightNodeSettings>(node);
-            const hasIn = Boolean(getConnectedSourceForInput(graph, node.id, 'in'));
             return `
                 <div class="exp-node-controls exp-node-params">
                     <label class="exp-param-check">
@@ -1630,13 +1683,12 @@ export class ExperimentalModeManager {
                         <input type="range" class="exp-node-range" min="-0.75" max="0.75" step="0.05" value="${s.brightness}" data-exp-param="brightness" data-exp-ptype="float" data-node-id="${node.id}" data-panel-id="${panelId}" />
                     </div>
                 </div>
-                ${this._renderStatusBadgeHTML(runtime, LOC('experimental.status_connect_input'), LOC('experimental.status_export_waiting'), hasIn)}
+                ${this._renderProcessNodeFooterHTML(panelId, node, graph)}
             `;
         }
 
         if (node.type === 'scene-lights') {
             const s = getNodeSettings<ISceneLightsNodeSettings>(node);
-            const hasIn = Boolean(getConnectedSourceForInput(graph, node.id, 'in'));
             const selected = s.lights.find((l) => l.id === s.selectedLightId) ?? s.lights[0] ?? null;
             const atLimit = s.lights.length >= MAX_SCENE_LIGHTS;
 
@@ -1744,13 +1796,12 @@ export class ExperimentalModeManager {
                     ${lightsListHTML}
                     ${inspectorHTML}
                 </div>
-                ${this._renderStatusBadgeHTML(runtime, LOC('experimental.status_connect_input'), LOC('experimental.status_export_waiting'), hasIn)}
+                ${this._renderProcessNodeFooterHTML(panelId, node, graph)}
             `;
         }
 
         if (node.type === 'block-diagram') {
             const s = getNodeSettings<IBlockDiagramNodeSettings>(node);
-            const hasBlocks = Boolean(getConnectedSourceForInput(graph, node.id, 'blocks'));
             return `
                 <div class="exp-node-controls exp-node-params">
                     <div class="exp-param-checks">
@@ -1767,7 +1818,7 @@ export class ExperimentalModeManager {
                         ${this._renderBlockDiagramMetricsHTML(node, runtime)}
                     </div>
                 </div>
-                ${this._renderStatusBadgeHTML(runtime, LOC('experimental.status_connect_input'), LOC('experimental.status_export_waiting'), hasBlocks)}
+                ${this._renderProcessNodeFooterHTML(panelId, node, graph)}
             `;
         }
 
@@ -2990,11 +3041,12 @@ export class ExperimentalModeManager {
                 const graph = this._getOrCreateGraph(panelId);
                 this._graphsByPanelId[panelId] = removeGraphNode(graph, nodeId);
                 this._runtimeByNodeId.delete(nodeId);
+                this._runningNodeIds.delete(nodeId);
                 this._exportFeedbackByNodeId.delete(nodeId);
                 if (this._pendingSocket?.nodeId === nodeId) {
                     this._pendingSocket = null;
                 }
-                this._evaluateGraph(panelId);
+                this._pruneInvalidNodeRuntimes(panelId);
                 this._persistWorkspace();
                 this._render();
                 this._syncViewportWithViewerNodes();
@@ -3093,6 +3145,18 @@ export class ExperimentalModeManager {
             });
         });
 
+        // Node algorithm execute / Apply buttons
+        this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-node-run]').forEach((btn) => {
+            btn.addEventListener('mousedown', (e) => e.stopPropagation());
+            btn.addEventListener('click', (e) => {
+                e.stopPropagation();
+                const panelId = btn.dataset.panelId;
+                const nodeId = btn.dataset.expNodeRun;
+                if (!panelId || !nodeId) return;
+                this._handleNodeRun(panelId, nodeId);
+            });
+        });
+
         // Socket drag + click-to-connect
         this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-socket-dir]').forEach((dot) => {
             dot.addEventListener('mousedown', (e: MouseEvent) => {
@@ -3167,16 +3231,15 @@ export class ExperimentalModeManager {
                 }
 
                 if (commitRender) {
-                    if (this._evalDebounceTimer !== null) {
-                        window.clearTimeout(this._evalDebounceTimer);
-                        this._evalDebounceTimer = null;
-                    }
-                    this._evaluateGraph(panelId);
                     this._persistWorkspace();
-                    this._render();
-                    this._syncViewportWithViewerNodes();
+                    if (ctrl.type === 'range') {
+                        this._refreshNodeRunStateDOM(panelId, nodeId);
+                    } else {
+                        this._render();
+                    }
                 } else {
-                    this._scheduleGraphEvaluate(panelId, 90);
+                    this._refreshNodeRunStateDOM(panelId, nodeId);
+                    this._scheduleViewPersist();
                 }
             };
 
@@ -3214,7 +3277,7 @@ export class ExperimentalModeManager {
             });
         });
 
-        // Rotate Voxels quick reset
+        // Rotate Voxels quick reset (updates parameters without running the algorithm)
         this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-rotate-reset]').forEach((btn) => {
             btn.addEventListener('click', (e) => {
                 e.stopPropagation();
@@ -3223,31 +3286,26 @@ export class ExperimentalModeManager {
                 if (!panelId || !nodeId) return;
                 const graph = this._getOrCreateGraph(panelId);
                 this._graphsByPanelId[panelId] = updateGraphNodeSettings(graph, nodeId, { rotX: 0, rotY: 0, rotZ: 0 });
-                this._evaluateGraph(panelId);
+                this._clearExportFeedbackForUpstream(panelId, nodeId);
                 this._persistWorkspace();
                 this._render();
-                this._syncViewportWithViewerNodes();
             });
         });
 
-        // Scene Lights node controls
+        // Scene Lights node controls (updates settings; user clicks Apply to bake lights)
         const commitSceneLights = (panelId: string, nodeId: string, nextLights: ISceneLight[], selectedLightId: string | null, commitRender: boolean) => {
             const graph = this._getOrCreateGraph(panelId);
             this._graphsByPanelId[panelId] = updateGraphNodeSettings(graph, nodeId, {
                 lights: nextLights,
                 selectedLightId,
             });
+            this._clearExportFeedbackForUpstream(panelId, nodeId);
             if (commitRender) {
-                if (this._evalDebounceTimer !== null) {
-                    window.clearTimeout(this._evalDebounceTimer);
-                    this._evalDebounceTimer = null;
-                }
-                this._evaluateGraph(panelId);
                 this._persistWorkspace();
                 this._render();
-                this._syncViewportWithViewerNodes();
             } else {
-                this._scheduleGraphEvaluate(panelId, 60);
+                this._refreshNodeRunStateDOM(panelId, nodeId);
+                this._scheduleViewPersist();
             }
         };
 
@@ -3716,7 +3774,7 @@ export class ExperimentalModeManager {
                     this._graphsByPanelId[panelId] = nextGraph;
                     this._pendingSocket = null;
                     this._exportFeedbackByNodeId.delete(nodeId);
-                    this._evaluateGraph(panelId);
+                    this._pruneInvalidNodeRuntimes(panelId);
                     this._persistWorkspace();
                     this._render();
                     this._syncViewportWithViewerNodes();
@@ -3748,7 +3806,7 @@ export class ExperimentalModeManager {
         this._graphsByPanelId[panelId] = connectGraphSockets(graph, fromNodeId, fromSocketId, toNodeId, toSocketId);
         this._pendingSocket = null;
         this._exportFeedbackByNodeId.delete(toNodeId);
-        this._evaluateGraph(panelId);
+        this._pruneInvalidNodeRuntimes(panelId);
         this._persistWorkspace();
         this._render();
         this._syncViewportWithViewerNodes();
@@ -3830,7 +3888,7 @@ export class ExperimentalModeManager {
                 if (!edgeId) return;
                 const curGraph = this._getOrCreateGraph(panelId);
                 this._graphsByPanelId[panelId] = disconnectGraphEdge(curGraph, edgeId);
-                this._evaluateGraph(panelId);
+                this._pruneInvalidNodeRuntimes(panelId);
                 this._persistWorkspace();
                 this._render();
                 this._syncViewportWithViewerNodes();
@@ -3841,305 +3899,239 @@ export class ExperimentalModeManager {
         }
     }
 
-    private _scheduleGraphEvaluate(panelId: string, delayMs: number): void {
-        this._pendingEvalPanelIds.add(panelId);
-        if (this._evalDebounceTimer !== null) {
-            window.clearTimeout(this._evalDebounceTimer);
-        }
-        this._evalDebounceTimer = window.setTimeout(() => {
-            this._evalDebounceTimer = null;
-            const ids = Array.from(this._pendingEvalPanelIds);
-            this._pendingEvalPanelIds.clear();
-            for (let i = 0; i < ids.length; ++i) {
-                this._evaluateGraph(ids[i]);
-                this._refreshNonFocusedNodesDOM(ids[i]);
-            }
-            this._persistWorkspace();
-            this._syncViewportWithViewerNodes();
-        }, delayMs);
-    }
-
-    private _refreshNonFocusedNodesDOM(panelId: string): void {
+    private _refreshNodeRunStateDOM(panelId: string, nodeId: string): void {
         if (!this._rootEl) return;
         const graph = this._getOrCreateGraph(panelId);
-        const activeEl = document.activeElement as HTMLElement | null;
+        const node = graph.nodes.find((n) => n.id === nodeId);
+        if (!node || !nodeHasExecuteButton(node.type)) return;
+
+        const cardEl = this._rootEl.querySelector<HTMLElement>(
+            `.exp-node-card[data-node-id="${nodeId}"][data-panel-id="${panelId}"]`,
+        );
+        if (!cardEl) return;
+
+        const runtime = this._runtimeByNodeId.get(nodeId);
+        const info = this._getProcessNodeStatusInfo(graph, node, runtime);
+
+        const runBtn = cardEl.querySelector<HTMLButtonElement>(`[data-exp-node-run="${nodeId}"][data-panel-id="${panelId}"]`);
+        if (runBtn) {
+            runBtn.disabled = !info.readiness.canRun || info.isRunning;
+            runBtn.classList.toggle('is-pending', info.readiness.isStale && !info.isRunning);
+            runBtn.textContent = info.isRunning ? LOC('experimental.status_processing') : LOC('experimental.btn_run');
+        }
+
+        const statusEl = cardEl.querySelector<HTMLElement>('.exp-node-status');
+        if (statusEl) {
+            statusEl.className = `exp-node-status ${info.statusClass}`;
+            statusEl.textContent = info.statusText;
+            statusEl.title = info.statusText;
+        }
+    }
+
+    private _pruneInvalidNodeRuntimes(panelId: string): void {
+        const graph = this._getOrCreateGraph(panelId);
+        const validIds = pruneInvalidRuntimeIds(graph, this._buildRuntimeMetaMap());
         for (let i = 0; i < graph.nodes.length; ++i) {
-            const node = graph.nodes[i];
-            const cardEl = this._rootEl.querySelector<HTMLElement>(
-                `.exp-node-card[data-node-id="${node.id}"][data-panel-id="${panelId}"]`,
-            );
-            if (!cardEl) continue;
-
-            if (activeEl && cardEl.contains(activeEl)) {
-                // Only update its status line cleanly without wiping the focused slider/input
-                const def = EXPERIMENTAL_NODE_DEFINITIONS[node.type];
-                if (def.category === 'process' || node.type === 'block-diagram') {
-                    const runtime = this._runtimeByNodeId.get(node.id);
-                    const statusEl = cardEl.querySelector<HTMLElement>('.exp-node-status');
-                    if (statusEl) {
-                        statusEl.outerHTML = this._renderStatusBadgeHTML(
-                            runtime,
-                            LOC('experimental.status_connect_input'),
-                            LOC('experimental.status_export_waiting'),
-                            true,
-                        );
-                    }
-                    if (node.type === 'block-diagram') {
-                        const diagHost = cardEl.querySelector<HTMLElement>(`[data-exp-diagram-host="${node.id}"]`);
-                        if (diagHost) {
-                            diagHost.innerHTML = this._renderBlockDiagramMetricsHTML(node, runtime);
-                        }
-                    }
-                }
-                continue;
-            }
-
-            if (node.type === 'block-diagram') {
-                const diagHost = cardEl.querySelector<HTMLElement>(`[data-exp-diagram-host="${node.id}"]`);
-                if (diagHost) {
-                    diagHost.innerHTML = this._renderBlockDiagramMetricsHTML(node, this._runtimeByNodeId.get(node.id));
-                }
-            }
-
-            if (node.type === 'viewer' || node.type.startsWith('export-') || node.type === 'voxelise' || node.type === 'voxel-rotate' || node.type === 'assign-blocks' || node.type === 'monochrome' || node.type === 'delight' || node.type === 'scene-lights') {
-                const runtime = this._runtimeByNodeId.get(node.id);
-                const statusEl = cardEl.querySelector<HTMLElement>('.exp-node-status');
-                if (statusEl && (node.type === 'voxelise' || node.type === 'voxel-rotate' || node.type === 'assign-blocks' || node.type === 'monochrome' || node.type === 'delight' || node.type === 'scene-lights')) {
-                    const hasIn = Boolean(getConnectedSourceForInput(graph, node.id, 'in'));
-                    statusEl.outerHTML = this._renderStatusBadgeHTML(
-                        runtime,
-                        LOC('experimental.status_connect_input'),
-                        LOC('experimental.status_export_waiting'),
-                        hasIn,
-                    );
-                } else if (node.type === 'viewer') {
-                    const connected = getConnectedSourceForInput(graph, node.id, 'in');
-                    const up = connected ? this._runtimeByNodeId.get(connected.sourceNode.id) : undefined;
-                    if (statusEl) {
-                        if (!connected) {
-                            statusEl.className = 'exp-node-status is-empty';
-                            statusEl.textContent = LOC('experimental.status_viewer_empty');
-                        } else if (up?.data) {
-                            statusEl.className = 'exp-node-status is-ready';
-                            statusEl.textContent = `${up.filename} · ${up.summary}`;
-                        } else if (up?.error) {
-                            statusEl.className = 'exp-node-status is-error';
-                            statusEl.textContent = up.error;
-                        } else {
-                            statusEl.className = 'exp-node-status is-waiting';
-                            statusEl.textContent = LOC('experimental.status_viewer_waiting');
-                        }
-                        statusEl.title = statusEl.textContent ?? '';
-                    }
-                } else if (node.type.startsWith('export-')) {
-                    const connected = getConnectedSourceForInput(graph, node.id, 'in');
-                    const up = connected ? this._runtimeByNodeId.get(connected.sourceNode.id) : undefined;
-                    const exportBtn = cardEl.querySelector<HTMLButtonElement>(`[data-exp-node-export="${node.id}"]`);
-                    if (exportBtn) {
-                        exportBtn.disabled = !up?.data;
-                    }
-                    if (statusEl) {
-                        if (up?.data) {
-                            statusEl.className = 'exp-node-status is-ready';
-                            statusEl.textContent = `${up.filename} · ${up.summary}`;
-                        } else if (connected) {
-                            statusEl.className = 'exp-node-status is-waiting';
-                            statusEl.textContent = LOC('experimental.status_export_waiting');
-                        } else {
-                            statusEl.className = 'exp-node-status is-empty';
-                            statusEl.textContent = LOC('experimental.status_export_empty');
-                        }
-                        statusEl.title = statusEl.textContent ?? '';
-                    }
-                }
+            const nodeId = graph.nodes[i].id;
+            if (!validIds.has(nodeId)) {
+                this._runtimeByNodeId.delete(nodeId);
+                this._runningNodeIds.delete(nodeId);
             }
         }
     }
 
-    private _evaluateGraph(panelId: string): void {
+    private _handleNodeRun(panelId: string, nodeId: string): void {
+        if (this._runningNodeIds.has(nodeId)) {
+            return;
+        }
         const graph = this._getOrCreateGraph(panelId);
-        const ordered = getTopologicalNodeOrder(graph);
+        const node = graph.nodes.find((n) => n.id === nodeId);
+        if (!node || !nodeHasExecuteButton(node.type)) {
+            return;
+        }
+        const readiness = evaluateNodeRunReadiness(graph, node, this._buildRuntimeMetaMap());
+        if (!readiness.canRun) {
+            return;
+        }
 
-        for (let i = 0; i < ordered.length; ++i) {
-            const node = ordered[i];
-            const def = EXPERIMENTAL_NODE_DEFINITIONS[node.type];
-            if (def.category === 'input' || def.category === 'viewer' || def.category === 'output') {
-                continue;
+        this._runningNodeIds.add(nodeId);
+        this._refreshNodeRunStateDOM(panelId, nodeId);
+
+        window.setTimeout(() => {
+            this._runningNodeIds.delete(nodeId);
+            if (!this._isActive) {
+                return;
             }
+            const curGraph = this._getOrCreateGraph(panelId);
+            const curNode = curGraph.nodes.find((n) => n.id === nodeId);
+            if (!curNode) {
+                return;
+            }
+            this._executeSingleNode(panelId, curNode);
+            this._clearExportFeedbackForUpstream(panelId, curNode.id);
+            this._persistWorkspace();
+            this._render();
+            this._syncViewportWithViewerNodes();
+        }, 0);
+    }
 
-            try {
-                if (node.type === 'voxelise') {
-                    const src = getConnectedSourceForInput(graph, node.id, 'in');
-                    const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
-                    if (!up?.data || !(up.data instanceof Mesh)) {
-                        this._runtimeByNodeId.delete(node.id);
-                        continue;
-                    }
-                    const settings = getNodeSettings<IVoxeliseNodeSettings>(node);
-                    const cacheKey = `voxelise|${src!.sourceNode.id}:${up.version}|${JSON.stringify({ ...settings, advancedOpen: false })}`;
-                    if (this._runtimeByNodeId.get(node.id)?.cacheKey === cacheKey) continue;
+    private _executeSingleNode(panelId: string, node: IExperimentalGraphNode): void {
+        const graph = this._getOrCreateGraph(panelId);
+        const expectedCacheKey = computeNodeCacheKey(graph, node, this._buildRuntimeMetaMap()) ?? undefined;
 
-                    const out = executeVoxeliseNode(up.data, settings);
-                    this._runtimeByNodeId.set(node.id, {
-                        kind: 'voxels',
-                        filename: up.filename,
-                        summary: `${out.getVoxels().length} ${LOC('experimental.stat_voxels')}`,
-                        version: this._nextRuntimeVersion++,
-                        cacheKey,
-                        data: out,
-                    });
-                } else if (node.type === 'voxel-rotate') {
-                    const src = getConnectedSourceForInput(graph, node.id, 'in');
-                    const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
-                    if (!up?.data || !(up.data instanceof VoxelMesh)) {
-                        this._runtimeByNodeId.delete(node.id);
-                        continue;
-                    }
-                    const settings = getNodeSettings<IVoxelRotateNodeSettings>(node);
-                    const cacheKey = `rotate|${src!.sourceNode.id}:${up.version}|${JSON.stringify(settings)}`;
-                    if (this._runtimeByNodeId.get(node.id)?.cacheKey === cacheKey) continue;
-
-                    const out = executeVoxelRotateNode(up.data, settings);
-                    this._runtimeByNodeId.set(node.id, {
-                        kind: 'voxels',
-                        filename: up.filename,
-                        summary: `${out.getVoxels().length} ${LOC('experimental.stat_voxels')}`,
-                        version: this._nextRuntimeVersion++,
-                        cacheKey,
-                        data: out,
-                    });
-                } else if (node.type === 'assign-blocks') {
-                    const src = getConnectedSourceForInput(graph, node.id, 'in');
-                    const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
-                    if (!up?.data || !(up.data instanceof VoxelMesh)) {
-                        this._runtimeByNodeId.delete(node.id);
-                        continue;
-                    }
-                    const settings = getNodeSettings<IAssignBlocksNodeSettings>(node);
-                    const cacheKey = `assign|${src!.sourceNode.id}:${up.version}|${JSON.stringify({ ...settings, advancedOpen: false })}`;
-                    if (this._runtimeByNodeId.get(node.id)?.cacheKey === cacheKey) continue;
-
-                    const out = executeAssignBlocksNode(up.data, settings);
-                    this._runtimeByNodeId.set(node.id, {
-                        kind: 'blocks',
-                        filename: up.filename,
-                        summary: `${out.getBlocks().length} ${LOC('experimental.stat_blocks')}`,
-                        version: this._nextRuntimeVersion++,
-                        cacheKey,
-                        data: out,
-                    });
-                } else if (node.type === 'monochrome') {
-                    const src = getConnectedSourceForInput(graph, node.id, 'in');
-                    const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
-                    if (!up?.data) {
-                        this._runtimeByNodeId.delete(node.id);
-                        continue;
-                    }
-                    const settings = getNodeSettings<IMonochromeNodeSettings>(node);
-                    const cacheKey = `mono|${src!.sourceNode.id}:${up.version}|${up.kind}|${JSON.stringify(settings)}`;
-                    if (this._runtimeByNodeId.get(node.id)?.cacheKey === cacheKey) continue;
-
-                    const out = executeMonochromeNode(up.data, settings);
-                    let summary = up.summary;
-                    let kind: TConcreteNodeDataType = up.kind;
-                    if (out instanceof BlockMesh) {
-                        kind = 'blocks';
-                        summary = `${out.getBlocks().length} ${LOC('experimental.stat_blocks')}`;
-                    } else if (out instanceof VoxelMesh) {
-                        kind = 'voxels';
-                        summary = `${out.getVoxels().length} ${LOC('experimental.stat_voxels')}`;
-                    } else if (out instanceof Mesh) {
-                        kind = 'mesh';
-                        summary = `${out._tris.length} ${LOC('experimental.stat_triangles')}`;
-                    }
-                    this._runtimeByNodeId.set(node.id, {
-                        kind,
-                        filename: up.filename,
-                        summary,
-                        version: this._nextRuntimeVersion++,
-                        cacheKey,
-                        data: out,
-                    });
-                } else if (node.type === 'delight') {
-                    const src = getConnectedSourceForInput(graph, node.id, 'in');
-                    const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
-                    if (!up?.data || (!(up.data instanceof Mesh) && !(up.data instanceof VoxelMesh))) {
-                        this._runtimeByNodeId.delete(node.id);
-                        continue;
-                    }
-                    const settings = getNodeSettings<IDelightNodeSettings>(node);
-                    const cacheKey = `delight|${src!.sourceNode.id}:${up.version}|${up.kind}|${JSON.stringify(settings)}`;
-                    if (this._runtimeByNodeId.get(node.id)?.cacheKey === cacheKey) continue;
-
-                    const out = executeDelightNode(up.data, settings);
-                    this._runtimeByNodeId.set(node.id, {
-                        kind: out instanceof Mesh ? 'mesh' : 'voxels',
-                        filename: up.filename,
-                        summary: up.summary,
-                        version: this._nextRuntimeVersion++,
-                        cacheKey,
-                        data: out,
-                    });
-                } else if (node.type === 'scene-lights') {
-                    const src = getConnectedSourceForInput(graph, node.id, 'in');
-                    const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
-                    if (!up?.data || (!(up.data instanceof Mesh) && !(up.data instanceof VoxelMesh))) {
-                        this._runtimeByNodeId.delete(node.id);
-                        continue;
-                    }
-                    const settings = getNodeSettings<ISceneLightsNodeSettings>(node);
-                    const cacheKey = `lights|${src!.sourceNode.id}:${up.version}|${up.kind}|${JSON.stringify(settings.lights)}`;
-                    if (this._runtimeByNodeId.get(node.id)?.cacheKey === cacheKey) continue;
-
-                    const out = executeSceneLightsNode(up.data, settings);
-                    this._runtimeByNodeId.set(node.id, {
-                        kind: out instanceof Mesh ? 'mesh' : 'voxels',
-                        filename: up.filename,
-                        summary: `${settings.lights.filter((l) => l.enabled).length}L · ${up.summary}`,
-                        version: this._nextRuntimeVersion++,
-                        cacheKey,
-                        data: out,
-                    });
-                } else if (node.type === 'block-diagram') {
-                    const bSrc = getConnectedSourceForInput(graph, node.id, 'blocks');
-                    const bUp = bSrc ? this._runtimeByNodeId.get(bSrc.sourceNode.id) : undefined;
-                    if (!bUp?.data || !(bUp.data instanceof BlockMesh)) {
-                        this._runtimeByNodeId.delete(node.id);
-                        continue;
-                    }
-                    const vSrc = getConnectedSourceForInput(graph, node.id, 'voxels');
-                    const vUp = vSrc ? this._runtimeByNodeId.get(vSrc.sourceNode.id) : undefined;
-                    const extVoxels = vUp?.data instanceof VoxelMesh ? vUp.data : undefined;
-
-                    const settings = getNodeSettings<IBlockDiagramNodeSettings>(node);
-                    const vKey = vSrc && vUp ? `${vSrc.sourceNode.id}:${vUp.version}` : 'none';
-                    const cacheKey = `diagram|${bSrc!.sourceNode.id}:${bUp.version}|${vKey}|${JSON.stringify(settings)}`;
-                    if (this._runtimeByNodeId.get(node.id)?.cacheKey === cacheKey) continue;
-
-                    const res = executeBlockDiagramNode(bUp.data, extVoxels, settings);
-                    this._runtimeByNodeId.set(node.id, {
-                        kind: 'blocks',
-                        filename: bUp.filename,
-                        summary: `ΔE00 ${res.metrics.avgDeltaE00.toFixed(2)} (${res.metrics.totalBlocks})`,
-                        version: this._nextRuntimeVersion++,
-                        cacheKey,
-                        data: res.heatmapBlocks,
-                        diagramMetrics: res.metrics,
-                    });
+        try {
+            if (node.type === 'voxelise') {
+                const src = getConnectedSourceForInput(graph, node.id, 'in');
+                const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
+                if (!up?.data || !(up.data instanceof Mesh)) {
+                    this._runtimeByNodeId.delete(node.id);
+                    return;
                 }
-            } catch (err) {
-                const msg = err instanceof Error ? err.message : String(err);
-                const resolvedKind = (resolveNodeOutputDataType(graph, node.id, 'out') === 'any' ?
-                    'blocks' :
-                    resolveNodeOutputDataType(graph, node.id, 'out')) as TConcreteNodeDataType;
+                const settings = getNodeSettings<IVoxeliseNodeSettings>(node);
+                const out = executeVoxeliseNode(up.data, settings);
                 this._runtimeByNodeId.set(node.id, {
-                    kind: resolvedKind,
-                    filename: '',
-                    summary: '',
+                    kind: 'voxels',
+                    filename: up.filename,
+                    summary: `${out.getVoxels().length} ${LOC('experimental.stat_voxels')}`,
                     version: this._nextRuntimeVersion++,
-                    error: msg,
+                    cacheKey: expectedCacheKey,
+                    data: out,
+                });
+            } else if (node.type === 'voxel-rotate') {
+                const src = getConnectedSourceForInput(graph, node.id, 'in');
+                const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
+                if (!up?.data || !(up.data instanceof VoxelMesh)) {
+                    this._runtimeByNodeId.delete(node.id);
+                    return;
+                }
+                const settings = getNodeSettings<IVoxelRotateNodeSettings>(node);
+                const out = executeVoxelRotateNode(up.data, settings);
+                this._runtimeByNodeId.set(node.id, {
+                    kind: 'voxels',
+                    filename: up.filename,
+                    summary: `${out.getVoxels().length} ${LOC('experimental.stat_voxels')}`,
+                    version: this._nextRuntimeVersion++,
+                    cacheKey: expectedCacheKey,
+                    data: out,
+                });
+            } else if (node.type === 'assign-blocks') {
+                const src = getConnectedSourceForInput(graph, node.id, 'in');
+                const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
+                if (!up?.data || !(up.data instanceof VoxelMesh)) {
+                    this._runtimeByNodeId.delete(node.id);
+                    return;
+                }
+                const settings = getNodeSettings<IAssignBlocksNodeSettings>(node);
+                const out = executeAssignBlocksNode(up.data, settings);
+                this._runtimeByNodeId.set(node.id, {
+                    kind: 'blocks',
+                    filename: up.filename,
+                    summary: `${out.getBlocks().length} ${LOC('experimental.stat_blocks')}`,
+                    version: this._nextRuntimeVersion++,
+                    cacheKey: expectedCacheKey,
+                    data: out,
+                });
+            } else if (node.type === 'monochrome') {
+                const src = getConnectedSourceForInput(graph, node.id, 'in');
+                const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
+                if (!up?.data) {
+                    this._runtimeByNodeId.delete(node.id);
+                    return;
+                }
+                const settings = getNodeSettings<IMonochromeNodeSettings>(node);
+                const out = executeMonochromeNode(up.data, settings);
+                let summary = up.summary;
+                let kind: TConcreteNodeDataType = up.kind;
+                if (out instanceof BlockMesh) {
+                    kind = 'blocks';
+                    summary = `${out.getBlocks().length} ${LOC('experimental.stat_blocks')}`;
+                } else if (out instanceof VoxelMesh) {
+                    kind = 'voxels';
+                    summary = `${out.getVoxels().length} ${LOC('experimental.stat_voxels')}`;
+                } else if (out instanceof Mesh) {
+                    kind = 'mesh';
+                    summary = `${out._tris.length} ${LOC('experimental.stat_triangles')}`;
+                }
+                this._runtimeByNodeId.set(node.id, {
+                    kind,
+                    filename: up.filename,
+                    summary,
+                    version: this._nextRuntimeVersion++,
+                    cacheKey: expectedCacheKey,
+                    data: out,
+                });
+            } else if (node.type === 'delight') {
+                const src = getConnectedSourceForInput(graph, node.id, 'in');
+                const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
+                if (!up?.data || (!(up.data instanceof Mesh) && !(up.data instanceof VoxelMesh))) {
+                    this._runtimeByNodeId.delete(node.id);
+                    return;
+                }
+                const settings = getNodeSettings<IDelightNodeSettings>(node);
+                const out = executeDelightNode(up.data, settings);
+                this._runtimeByNodeId.set(node.id, {
+                    kind: out instanceof Mesh ? 'mesh' : 'voxels',
+                    filename: up.filename,
+                    summary: up.summary,
+                    version: this._nextRuntimeVersion++,
+                    cacheKey: expectedCacheKey,
+                    data: out,
+                });
+            } else if (node.type === 'scene-lights') {
+                const src = getConnectedSourceForInput(graph, node.id, 'in');
+                const up = src ? this._runtimeByNodeId.get(src.sourceNode.id) : undefined;
+                if (!up?.data || (!(up.data instanceof Mesh) && !(up.data instanceof VoxelMesh))) {
+                    this._runtimeByNodeId.delete(node.id);
+                    return;
+                }
+                const settings = getNodeSettings<ISceneLightsNodeSettings>(node);
+                const out = executeSceneLightsNode(up.data, settings);
+                this._runtimeByNodeId.set(node.id, {
+                    kind: out instanceof Mesh ? 'mesh' : 'voxels',
+                    filename: up.filename,
+                    summary: `${settings.lights.filter((l) => l.enabled).length}L · ${up.summary}`,
+                    version: this._nextRuntimeVersion++,
+                    cacheKey: expectedCacheKey,
+                    data: out,
+                });
+            } else if (node.type === 'block-diagram') {
+                const bSrc = getConnectedSourceForInput(graph, node.id, 'blocks');
+                const bUp = bSrc ? this._runtimeByNodeId.get(bSrc.sourceNode.id) : undefined;
+                if (!bUp?.data || !(bUp.data instanceof BlockMesh)) {
+                    this._runtimeByNodeId.delete(node.id);
+                    return;
+                }
+                const vSrc = getConnectedSourceForInput(graph, node.id, 'voxels');
+                const vUp = vSrc ? this._runtimeByNodeId.get(vSrc.sourceNode.id) : undefined;
+                if (vSrc && !(vUp?.data instanceof VoxelMesh)) {
+                    return;
+                }
+                const extVoxels = vUp?.data instanceof VoxelMesh ? vUp.data : undefined;
+
+                const settings = getNodeSettings<IBlockDiagramNodeSettings>(node);
+                const res = executeBlockDiagramNode(bUp.data, extVoxels, settings);
+                this._runtimeByNodeId.set(node.id, {
+                    kind: 'blocks',
+                    filename: bUp.filename,
+                    summary: `ΔE00 ${res.metrics.avgDeltaE00.toFixed(2)} (${res.metrics.totalBlocks})`,
+                    version: this._nextRuntimeVersion++,
+                    cacheKey: expectedCacheKey,
+                    data: res.heatmapBlocks,
+                    diagramMetrics: res.metrics,
                 });
             }
+        } catch (err) {
+            const msg = err instanceof Error ? err.message : String(err);
+            const resolvedKind = (resolveNodeOutputDataType(graph, node.id, 'out') === 'any' ?
+                'blocks' :
+                resolveNodeOutputDataType(graph, node.id, 'out')) as TConcreteNodeDataType;
+            this._runtimeByNodeId.set(node.id, {
+                kind: resolvedKind,
+                filename: '',
+                summary: '',
+                version: this._nextRuntimeVersion++,
+                error: msg,
+            });
         }
     }
 

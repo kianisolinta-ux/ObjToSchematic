@@ -5,12 +5,14 @@ import {
     addGraphNode,
     canConnectGraphSockets,
     clampNodeGraphZoom,
+    computeNodeCacheKey,
     connectGraphSockets,
     createDefaultNodeGraphView,
     createEmptyNodeGraph,
     deserializeNodeGraph,
     disconnectGraphEdge,
     disconnectInputSocket,
+    evaluateNodeRunReadiness,
     EXPERIMENTAL_NODE_DEFINITIONS,
     EXPERIMENTAL_NODE_ORDER,
     getConnectedSourceForInput,
@@ -19,11 +21,14 @@ import {
     IAssignBlocksNodeSettings,
     IDelightNodeSettings,
     IMonochromeNodeSettings,
+    INodeRuntimeMeta,
     IVoxeliseNodeSettings,
     moveGraphNode,
     NODE_GRAPH_MAX_ZOOM,
     NODE_GRAPH_MIN_ZOOM,
+    nodeHasExecuteButton,
     panNodeGraphViewBy,
+    pruneInvalidRuntimeIds,
     removeGraphNode,
     resolveNodeOutputDataType,
     serializeNodeGraph,
@@ -287,3 +292,94 @@ test('zoomNodeGraphViewAtPoint keeps world point under cursor anchored and clamp
     assert.equal(panned.panX, zoomedIn.panX + 40);
     assert.equal(panned.panY, zoomedIn.panY - 25);
 });
+
+test('nodeHasExecuteButton covers all 7 process/analysis nodes and excludes load/viewer/export nodes', () => {
+    const withButton = [
+        'voxelise',
+        'voxel-rotate',
+        'assign-blocks',
+        'monochrome',
+        'delight',
+        'scene-lights',
+        'block-diagram',
+    ] as const;
+    const withoutButton = [
+        'load-mesh',
+        'load-voxels',
+        'load-blocks',
+        'viewer',
+        'export-blocks',
+        'export-voxels',
+        'export-mesh',
+    ] as const;
+    for (const t of withButton) {
+        assert.equal(nodeHasExecuteButton(t), true, `Expected execute button for ${t}`);
+    }
+    for (const t of withoutButton) {
+        assert.equal(nodeHasExecuteButton(t), false, `Expected no execute button for ${t}`);
+    }
+});
+
+test('evaluateNodeRunReadiness and pruneInvalidRuntimeIds track upstream readiness, stale settings, and disconnects', () => {
+    let graph = createEmptyNodeGraph();
+    const load = addGraphNode(graph, 'load-mesh', 20, 20);
+    const vox = addGraphNode(load.graph, 'voxelise', 260, 20);
+    const rot = addGraphNode(vox.graph, 'voxel-rotate', 520, 20);
+    const assign = addGraphNode(rot.graph, 'assign-blocks', 780, 20);
+    const diag = addGraphNode(assign.graph, 'block-diagram', 1040, 20);
+    graph = connectGraphSockets(diag.graph, load.nodeId, 'out', vox.nodeId, 'in');
+    graph = connectGraphSockets(graph, vox.nodeId, 'out', rot.nodeId, 'in');
+    graph = connectGraphSockets(graph, rot.nodeId, 'out', assign.nodeId, 'in');
+    graph = connectGraphSockets(graph, assign.nodeId, 'out', diag.nodeId, 'blocks');
+
+    const meta = new Map<string, INodeRuntimeMeta>();
+    const voxNode = () => graph.nodes.find((n) => n.id === vox.nodeId)!;
+    const rotNode = () => graph.nodes.find((n) => n.id === rot.nodeId)!;
+    const diagNode = () => graph.nodes.find((n) => n.id === diag.nodeId)!;
+
+    // 1. Upstream load-mesh has no data yet -> voxelise cannot run
+    assert.equal(evaluateNodeRunReadiness(graph, voxNode(), meta).canRun, false);
+    assert.equal(evaluateNodeRunReadiness(graph, voxNode(), meta).hasConnectedInputs, true);
+    assert.equal(evaluateNodeRunReadiness(graph, voxNode(), meta).hasReadyUpstreamData, false);
+
+    // 2. Load-mesh gets data -> voxelise can run & is stale; downstream rotate still cannot run
+    meta.set(load.nodeId, { hasData: true, version: 1, kind: 'mesh' });
+    const voxReady = evaluateNodeRunReadiness(graph, voxNode(), meta);
+    assert.equal(voxReady.canRun, true);
+    assert.equal(voxReady.isStale, true);
+    assert.ok(voxReady.expectedCacheKey);
+    assert.equal(evaluateNodeRunReadiness(graph, rotNode(), meta).canRun, false);
+
+    // 3. Execute voxelise -> matching cacheKey -> voxelise is fresh; UI-only advancedOpen does not mark stale
+    meta.set(vox.nodeId, { hasData: true, version: 2, kind: 'voxels', cacheKey: voxReady.expectedCacheKey! });
+    graph = updateGraphNodeSettings(graph, vox.nodeId, { advancedOpen: true });
+    assert.equal(evaluateNodeRunReadiness(graph, voxNode(), meta).isStale, false);
+
+    // 4. Changing voxelise.size marks voxelise stale without clearing its data or changing rotate readiness
+    graph = updateGraphNodeSettings(graph, vox.nodeId, { size: 96 });
+    assert.equal(evaluateNodeRunReadiness(graph, voxNode(), meta).isStale, true);
+    assert.equal(evaluateNodeRunReadiness(graph, rotNode(), meta).canRun, true);
+
+    // 5. Block diagram optional voxels input: ready with blocks only, waits if unrun voxels wired
+    meta.set(rot.nodeId, { hasData: true, version: 3, kind: 'voxels', cacheKey: computeNodeCacheKey(graph, rotNode(), meta)! });
+    meta.set(assign.nodeId, { hasData: true, version: 4, kind: 'blocks', cacheKey: computeNodeCacheKey(graph, graph.nodes.find((n) => n.id === assign.nodeId)!, meta)! });
+    assert.equal(evaluateNodeRunReadiness(graph, diagNode(), meta).canRun, true);
+
+    const emptyVox = addGraphNode(graph, 'load-voxels', 520, 260);
+    graph = connectGraphSockets(emptyVox.graph, emptyVox.nodeId, 'out', diag.nodeId, 'voxels');
+    assert.equal(evaluateNodeRunReadiness(graph, diagNode(), meta).canRun, false);
+
+    meta.set(emptyVox.nodeId, { hasData: true, version: 5, kind: 'voxels' });
+    assert.equal(evaluateNodeRunReadiness(graph, diagNode(), meta).canRun, true);
+
+    // 6. Disconnecting load-mesh -> voxelise prunes voxelise, rotate, assign, and diagram runtimes downstream
+    const disconnected = disconnectInputSocket(graph, vox.nodeId, 'in');
+    const keptIds = pruneInvalidRuntimeIds(disconnected, meta);
+    assert.equal(keptIds.has(load.nodeId), true);
+    assert.equal(keptIds.has(emptyVox.nodeId), true);
+    assert.equal(keptIds.has(vox.nodeId), false);
+    assert.equal(keptIds.has(rot.nodeId), false);
+    assert.equal(keptIds.has(assign.nodeId), false);
+    assert.equal(keptIds.has(diag.nodeId), false);
+});
+

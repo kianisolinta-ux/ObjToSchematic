@@ -7194,6 +7194,35 @@ body.experimental-mode .column-canvas {
   border-color: #34d399;
 }
 
+.exp-node-run-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.exp-node-run-btn {
+  background: #334155;
+  border-color: #475569;
+  color: #e2e8f0;
+}
+
+.exp-node-run-btn:hover:not(:disabled) {
+  background: #475569;
+  border-color: #64748b;
+  color: #ffffff;
+}
+
+.exp-node-run-btn.is-pending {
+  background: var(--blue-500);
+  border-color: var(--blue-600);
+  color: #ffffff;
+}
+
+.exp-node-run-btn.is-pending:hover:not(:disabled) {
+  background: var(--blue-600);
+  border-color: var(--blue-700);
+}
+
 .exp-node-select {
   width: 100%;
   height: 26px;
@@ -7227,6 +7256,10 @@ body.experimental-mode .column-canvas {
 .exp-node-status.is-loading,
 .exp-node-status.is-waiting {
   color: #93c5fd;
+}
+
+.exp-node-status.is-stale {
+  color: #fcd34d;
 }
 
 .exp-node-status.is-error {

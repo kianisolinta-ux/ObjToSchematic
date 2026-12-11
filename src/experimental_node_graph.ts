@@ -1494,3 +1494,201 @@ export function deserializeNodeGraph(raw: unknown): IExperimentalNodeGraphState 
 
     return resolved;
 }
+
+export interface INodeRuntimeMeta {
+    hasData: boolean;
+    version: number;
+    kind?: TConcreteNodeDataType;
+    cacheKey?: string;
+}
+
+export interface INodeRunReadiness {
+    hasExecuteButton: boolean;
+    hasConnectedInputs: boolean;
+    hasReadyUpstreamData: boolean;
+    canRun: boolean;
+    isStale: boolean;
+    expectedCacheKey: string | null;
+}
+
+export function nodeHasExecuteButton(type: TExperimentalNodeType): boolean {
+    const def = EXPERIMENTAL_NODE_DEFINITIONS[type];
+    return def.category === 'process' || def.category === 'analysis';
+}
+
+function isInputSocketReady(
+    graph: IExperimentalNodeGraphState,
+    node: IExperimentalGraphNode,
+    spec: INodeSocketSpec,
+    runtimeMetaByNodeId: ReadonlyMap<string, INodeRuntimeMeta>,
+): { connected: boolean; ready: boolean; sourceNodeId?: string; meta?: INodeRuntimeMeta } {
+    const src = getConnectedSourceForInput(graph, node.id, spec.id);
+    if (!src) {
+        return { connected: false, ready: false };
+    }
+    const meta = runtimeMetaByNodeId.get(src.sourceNode.id);
+    if (!meta || !meta.hasData) {
+        return { connected: true, ready: false, sourceNodeId: src.sourceNode.id, meta };
+    }
+    const accepted = getSocketAcceptedTypes(spec);
+    if (meta.kind && !accepted.includes(meta.kind)) {
+        return { connected: true, ready: false, sourceNodeId: src.sourceNode.id, meta };
+    }
+    return { connected: true, ready: true, sourceNodeId: src.sourceNode.id, meta };
+}
+
+export function computeNodeCacheKey(
+    graph: IExperimentalNodeGraphState,
+    node: IExperimentalGraphNode,
+    runtimeMetaByNodeId: ReadonlyMap<string, INodeRuntimeMeta>,
+): string | null {
+    if (!nodeHasExecuteButton(node.type)) {
+        return null;
+    }
+
+    if (node.type === 'block-diagram') {
+        const def = EXPERIMENTAL_NODE_DEFINITIONS['block-diagram'];
+        const blocksSpec = def.inputs[0];
+        const voxelsSpec = def.inputs[1];
+        const blocksIn = isInputSocketReady(graph, node, blocksSpec, runtimeMetaByNodeId);
+        if (!blocksIn.connected || !blocksIn.ready || !blocksIn.sourceNodeId || !blocksIn.meta) {
+            return null;
+        }
+        const voxelsIn = isInputSocketReady(graph, node, voxelsSpec, runtimeMetaByNodeId);
+        if (voxelsIn.connected && !voxelsIn.ready) {
+            return null;
+        }
+        const vKey = voxelsIn.connected && voxelsIn.sourceNodeId && voxelsIn.meta ?
+            `${voxelsIn.sourceNodeId}:${voxelsIn.meta.version}` :
+            'none';
+        const settings = getNodeSettings<IBlockDiagramNodeSettings>(node);
+        return `diagram|${blocksIn.sourceNodeId}:${blocksIn.meta.version}|${vKey}|${JSON.stringify(settings)}`;
+    }
+
+    const def = EXPERIMENTAL_NODE_DEFINITIONS[node.type];
+    const inSpec = def.inputs[0];
+    if (!inSpec) {
+        return null;
+    }
+    const inputState = isInputSocketReady(graph, node, inSpec, runtimeMetaByNodeId);
+    if (!inputState.connected || !inputState.ready || !inputState.sourceNodeId || !inputState.meta) {
+        return null;
+    }
+    const srcKey = `${inputState.sourceNodeId}:${inputState.meta.version}`;
+
+    switch (node.type) {
+        case 'voxelise': {
+            const settings = getNodeSettings<IVoxeliseNodeSettings>(node);
+            return `voxelise|${srcKey}|${JSON.stringify({ ...settings, advancedOpen: false })}`;
+        }
+        case 'voxel-rotate': {
+            const settings = getNodeSettings<IVoxelRotateNodeSettings>(node);
+            return `rotate|${srcKey}|${JSON.stringify(settings)}`;
+        }
+        case 'assign-blocks': {
+            const settings = getNodeSettings<IAssignBlocksNodeSettings>(node);
+            return `assign|${srcKey}|${JSON.stringify({ ...settings, advancedOpen: false })}`;
+        }
+        case 'monochrome': {
+            const settings = getNodeSettings<IMonochromeNodeSettings>(node);
+            return `mono|${srcKey}|${inputState.meta.kind ?? ''}|${JSON.stringify(settings)}`;
+        }
+        case 'delight': {
+            const settings = getNodeSettings<IDelightNodeSettings>(node);
+            return `delight|${srcKey}|${inputState.meta.kind ?? ''}|${JSON.stringify(settings)}`;
+        }
+        case 'scene-lights': {
+            const settings = getNodeSettings<ISceneLightsNodeSettings>(node);
+            return `lights|${srcKey}|${inputState.meta.kind ?? ''}|${JSON.stringify(settings.lights)}`;
+        }
+        default:
+            return null;
+    }
+}
+
+export function evaluateNodeRunReadiness(
+    graph: IExperimentalNodeGraphState,
+    node: IExperimentalGraphNode,
+    runtimeMetaByNodeId: ReadonlyMap<string, INodeRuntimeMeta>,
+): INodeRunReadiness {
+    const hasBtn = nodeHasExecuteButton(node.type);
+    if (!hasBtn) {
+        return {
+            hasExecuteButton: false,
+            hasConnectedInputs: false,
+            hasReadyUpstreamData: false,
+            canRun: false,
+            isStale: false,
+            expectedCacheKey: null,
+        };
+    }
+
+    const def = EXPERIMENTAL_NODE_DEFINITIONS[node.type];
+    let hasConnectedInputs = true;
+    let hasReadyUpstreamData = true;
+    for (let i = 0; i < def.inputs.length; ++i) {
+        const spec = def.inputs[i];
+        const st = isInputSocketReady(graph, node, spec, runtimeMetaByNodeId);
+        if (!spec.optional && !st.connected) {
+            hasConnectedInputs = false;
+            hasReadyUpstreamData = false;
+            break;
+        }
+        if (st.connected && !st.ready) {
+            hasReadyUpstreamData = false;
+        }
+    }
+
+    const expectedCacheKey = (hasConnectedInputs && hasReadyUpstreamData) ?
+        computeNodeCacheKey(graph, node, runtimeMetaByNodeId) :
+        null;
+    const canRun = expectedCacheKey !== null;
+    const curMeta = runtimeMetaByNodeId.get(node.id);
+    const isStale = canRun && (!curMeta?.hasData || curMeta.cacheKey !== expectedCacheKey);
+
+    return {
+        hasExecuteButton: true,
+        hasConnectedInputs,
+        hasReadyUpstreamData,
+        canRun,
+        isStale,
+        expectedCacheKey,
+    };
+}
+
+export function pruneInvalidRuntimeIds(
+    graph: IExperimentalNodeGraphState,
+    runtimeMetaByNodeId: ReadonlyMap<string, INodeRuntimeMeta>,
+): Set<string> {
+    const valid = new Map<string, INodeRuntimeMeta>();
+    runtimeMetaByNodeId.forEach((meta, id) => {
+        valid.set(id, meta);
+    });
+
+    const ordered = getTopologicalNodeOrder(graph);
+    for (let i = 0; i < ordered.length; ++i) {
+        const node = ordered[i];
+        if (!nodeHasExecuteButton(node.type)) {
+            continue;
+        }
+        const def = EXPERIMENTAL_NODE_DEFINITIONS[node.type];
+        let keep = true;
+        for (let j = 0; j < def.inputs.length; ++j) {
+            const spec = def.inputs[j];
+            if (spec.optional) {
+                continue;
+            }
+            const st = isInputSocketReady(graph, node, spec, valid);
+            if (!st.connected || !st.ready) {
+                keep = false;
+                break;
+            }
+        }
+        if (!keep) {
+            valid.delete(node.id);
+        }
+    }
+
+    return new Set(valid.keys());
+}
+
