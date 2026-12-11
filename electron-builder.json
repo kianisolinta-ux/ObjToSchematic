@@ -23,7 +23,7 @@
     ],
     "icon": "res/static/icon.ico",
     "forceCodeSigning": false,
-    "sign": null
+    "signExecutable": false
   },
   "portable": {
     "artifactName": "ObjToSchematic-Portable.exe"
