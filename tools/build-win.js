@@ -83,8 +83,12 @@ async function main() {
     console.log('========================================================');
 
     // 1. Проверяем зависимости
-    if (!fs.existsSync(path.join(__dirname, '../node_modules/.bin/webpack')) &&
-        !fs.existsSync(path.join(__dirname, '../node_modules/.bin/webpack.cmd'))) {
+    const webpackBin = path.join(__dirname, '../node_modules/.bin/webpack');
+    const electronBuilderBin = path.join(__dirname, '../node_modules/.bin/electron-builder');
+    const hasWebpack = fs.existsSync(webpackBin) || fs.existsSync(`${webpackBin}.cmd`);
+    const hasElectronBuilder = fs.existsSync(electronBuilderBin) || fs.existsSync(`${electronBuilderBin}.cmd`);
+
+    if (!hasWebpack || !hasElectronBuilder) {
         console.log('\n[1/3] Установка необходимых пакетов...');
         run('npm install --legacy-peer-deps --no-audit --no-fund --loglevel=error');
     } else {
