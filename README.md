@@ -1,7 +1,9 @@
 > [!IMPORTANT]  
 > **ObjToSchematic 2.0 is out now at [objtoschematic.com](objtoschematic.com)!**
 > 
-> This repo contains the source code for ObjToSchematic 1.0. This is the legacy version of the editor. It will no longer receive any updates or bug fixes. Well-justified pull requests may be considered for merging. ObjToSchematic 1.0 can still be accessed at [objtoschematic.com/legacy](objtoschematic.com/legacy).
+> This repository is a personal fork of the legacy ObjToSchematic 1.0 editor. It retains the original tool for converting 3D models into Minecraft structures while including independent changes to the desktop build and packaging workflow, model and voxel-processing options, and user interface.
+>
+> Further changes and experiments are developed primarily for personal use. This is an unofficial fork, separate from the original project, and does not promise regular releases, support, or compatibility with upstream updates. The original ObjToSchematic 1.0 version remains available at [objtoschematic.com/legacy](objtoschematic.com/legacy).
 
 <h1>
   <p align="center">
