@@ -114,7 +114,8 @@ export class SmoothVariable {
     }
 
     public isMoving(): boolean {
-        return Math.abs(this._target - this._actual) > 0.00005;
+        const tol = Math.min(0.00005, Math.max(1e-10, Math.abs(this._actual) * 0.0005));
+        return Math.abs(this._target - this._actual) > tol;
     }
 
     public getActual() {

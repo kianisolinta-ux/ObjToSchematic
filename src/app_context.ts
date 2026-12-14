@@ -1360,11 +1360,13 @@ export class AppContext {
     }
 
     public static draw() {
+        const moveInput = UI.Get.consumeCharacterMoveInput();
         if (ExperimentalModeManager.Get.isActive()) {
-            ExperimentalModeManager.Get.drawFrame();
+            ExperimentalModeManager.Get.drawFrame(moveInput);
             UI.Get.tick(this.Get._workerController.isBusy());
             return;
         }
+        ArcballCamera.Get.setCharacterMoveInput(moveInput);
         Renderer.Get.update();
         UI.Get.tick(this.Get._workerController.isBusy());
         Renderer.Get.draw();

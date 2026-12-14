@@ -1,4 +1,5 @@
 import { BlockMesh } from '../block_mesh';
+import { getCharacterPhysicsRevision, ICharacterMoveInput } from '../character_camera';
 import {
     ACTION_BAR_DWELL_MS,
     addFloatingPanel,
@@ -132,6 +133,7 @@ import { download, downloadAsZip } from '../util/file_util';
 import { VoxelMesh } from '../voxel_mesh';
 import { deriveModelNameFromVoxelFilename, parseVoxelModelJson, serializeVoxelModel } from '../voxel_model_io';
 import { ALL_VOXEL_ROTATION_ALGORITHMS } from '../voxel_rotate_types';
+import { CharacterPhysicsHUD } from './character_physics_hud';
 import { loadExperimentalWorkspaceState, saveExperimentalWorkspaceState } from './experimental_storage';
 import { AppIcons } from './icons';
 
@@ -192,6 +194,7 @@ interface IExperimentalCameraEntry {
     pendingDy: number;
     lastClientX: number;
     lastClientY: number;
+    virtualPointerLook: boolean;
     boundSourceId: string | null;
     boundSceneKey: string | null;
     dirty: boolean;
@@ -224,6 +227,9 @@ export class ExperimentalModeManager {
     private _gpuScenesByKey: Map<string, ICachedExperimentalScene> = new Map();
     private _activeCameraDragPanelId: string | null = null;
     private _lastTextureRevision = -1;
+    private _lastPhysicsRevision = getCharacterPhysicsRevision();
+    private _lastFrameTimeMs = 0;
+    private _lastRenderedGridEnabled: boolean | null = null;
 
     private _isAddMenuOpen = false;
     private _openAddNodeMenuPanelId: string | null = null;
@@ -333,6 +339,7 @@ export class ExperimentalModeManager {
         this._activeCameraDragPanelId = null;
         this._activeCameraPanelId = null;
 
+        this._exitCameraPointerLock();
         this._disposeAllGpuScenes();
         this._cameraEntries.forEach((entry) => {
             entry.canvas.remove();
@@ -357,6 +364,7 @@ export class ExperimentalModeManager {
         }
         this._prevAxesEnabled = null;
 
+        CharacterPhysicsHUD.Get.sync(false);
         Renderer.Get.forceRedraw();
         this._hooks?.onLayoutChanged();
         requestAnimationFrame(() => {
@@ -366,10 +374,22 @@ export class ExperimentalModeManager {
         });
     }
 
-    public drawFrame(): void {
+    public isActiveCameraInCharacterMode(): boolean {
+        const activeCamId = this._resolveActiveCameraPanelId();
+        if (!activeCamId) {
+            return false;
+        }
+        return this._cameraEntries.get(activeCamId)?.camera.isCharacterMode() ?? false;
+    }
+
+    public drawFrame(moveInput?: ICharacterMoveInput): void {
         if (!this._isActive || !this._rootEl) {
             return;
         }
+
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const dtSeconds = this._lastFrameTimeMs > 0 ? Math.min(0.05, Math.max(0.001, (nowMs - this._lastFrameTimeMs) / 1000)) : (1 / 60);
+        this._lastFrameTimeMs = nowMs;
 
         const texRev = Renderer.Get.getExperimentalTextureRevision();
         const texturesChanged = texRev !== this._lastTextureRevision;
@@ -377,6 +397,15 @@ export class ExperimentalModeManager {
             this._lastTextureRevision = texRev;
         }
 
+        const gridEnabled = Renderer.Get.isGridEnabled();
+        const gridChanged = this._lastRenderedGridEnabled !== null && this._lastRenderedGridEnabled !== gridEnabled;
+        this._lastRenderedGridEnabled = gridEnabled;
+
+        const physicsRev = getCharacterPhysicsRevision();
+        const physicsChanged = physicsRev !== this._lastPhysicsRevision;
+        this._lastPhysicsRevision = physicsRev;
+
+        const activeCamId = this._resolveActiveCameraPanelId();
         const visibleCameraIds = this._getVisibleCameraPanelIds();
         for (let i = 0; i < visibleCameraIds.length; ++i) {
             const camId = visibleCameraIds[i];
@@ -394,7 +423,26 @@ export class ExperimentalModeManager {
             entry.pendingDx = 0;
             entry.pendingDy = 0;
 
-            const moved = entry.camera.update({ dx, dy });
+            const gpuScene = this._getOrBuildGpuScene(entry.boundSceneKey);
+            const blockUnit = Renderer.Get.getSceneBlockUnit(gpuScene);
+            const collider = Renderer.Get.getSceneCollider(gpuScene);
+            if (physicsChanged && entry.camera.isCharacterMode()) {
+                entry.dirty = true;
+            }
+            const isNativeLocked = typeof document !== 'undefined' && document.pointerLockElement === entry.canvas;
+            const isPointerLocked = entry.camera.isCharacterMode() && (isNativeLocked || entry.virtualPointerLook);
+            entry.camera.isPointerLookActive = isPointerLocked;
+
+            const moved = entry.camera.update(
+                { dx, dy },
+                {
+                    moveInput: camId === activeCamId ? moveInput : undefined,
+                    dtSeconds,
+                    blockUnit,
+                    collider,
+                    isPointerLocked,
+                },
+            );
             const camDirty = entry.camera.consumeDirty();
 
             const rect = stage.getBoundingClientRect();
@@ -409,16 +457,22 @@ export class ExperimentalModeManager {
                 camDirty ||
                 moved ||
                 texturesChanged ||
+                gridChanged ||
                 width !== entry.renderedWidth ||
                 height !== entry.renderedHeight
             ) {
-                const gpuScene = this._getOrBuildGpuScene(entry.boundSceneKey);
                 Renderer.Get.renderExperimentalView(gpuScene, entry.camera, entry.canvas, width, height);
                 entry.dirty = false;
                 entry.renderedWidth = width;
                 entry.renderedHeight = height;
             }
         }
+
+        const activeEntry = activeCamId ? this._cameraEntries.get(activeCamId) : undefined;
+        CharacterPhysicsHUD.Get.sync(
+            Boolean(activeEntry && activeEntry.camera.isCharacterMode()),
+            activeEntry?.camera.getCharacterState(),
+        );
     }
 
     public syncCameraUI(): void {
@@ -427,6 +481,7 @@ export class ExperimentalModeManager {
         }
         const activeCamId = this._resolveActiveCameraPanelId();
         const settingsOpen = this._hooks?.isCameraSettingsOpen() ?? false;
+        const gridEnabled = Renderer.Get.isGridEnabled();
 
         this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-cam-action="persp"]').forEach((btn) => {
             const pid = btn.dataset.panelId;
@@ -438,9 +493,28 @@ export class ExperimentalModeManager {
         this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-cam-action="orth"]').forEach((btn) => {
             const pid = btn.dataset.panelId;
             const entry = pid ? this._cameraEntries.get(pid) : undefined;
-            const isOrth = entry ? entry.camera.isOrthographic() : false;
+            const isChar = entry ? entry.camera.isCharacterMode() : false;
+            const isOrth = !isChar && (entry ? entry.camera.isOrthographic() : false);
             btn.classList.toggle('active', isOrth);
             btn.setAttribute('aria-pressed', String(isOrth));
+            btn.disabled = isChar;
+            btn.style.display = isChar ? 'none' : '';
+        });
+        this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-cam-action="charmode"]').forEach((btn) => {
+            const pid = btn.dataset.panelId;
+            const entry = pid ? this._cameraEntries.get(pid) : undefined;
+            const isChar = entry ? entry.camera.isCharacterMode() : false;
+            btn.classList.toggle('active', isChar);
+            btn.setAttribute('aria-pressed', String(isChar));
+        });
+        this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-cam-action="grid"]').forEach((btn) => {
+            const pid = btn.dataset.panelId;
+            const entry = pid ? this._cameraEntries.get(pid) : undefined;
+            const isChar = entry ? entry.camera.isCharacterMode() : false;
+            const active = isChar || gridEnabled;
+            btn.classList.toggle('active', active);
+            btn.setAttribute('aria-pressed', String(active));
+            btn.disabled = isChar;
         });
         this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-cam-action="settings"]').forEach((btn) => {
             const isActiveCam = btn.dataset.panelId === activeCamId;
@@ -448,6 +522,20 @@ export class ExperimentalModeManager {
             btn.classList.toggle('active', active);
             btn.setAttribute('aria-expanded', String(active));
         });
+
+        this._cameraEntries.forEach((entry) => {
+            if (entry.camera.isCharacterMode()) {
+                entry.canvas.style.cursor = entry.camera.isPointerLookActive ? 'none' : 'pointer';
+            } else {
+                entry.canvas.style.cursor = '';
+            }
+        });
+
+        const activeEntry = activeCamId ? this._cameraEntries.get(activeCamId) : undefined;
+        CharacterPhysicsHUD.Get.sync(
+            Boolean(activeEntry && activeEntry.camera.isCharacterMode()),
+            activeEntry?.camera.getCharacterState(),
+        );
     }
 
     public onWorkspaceResize(): void {
@@ -647,6 +735,9 @@ export class ExperimentalModeManager {
         }
         const camEntry = this._cameraEntries.get(panelId);
         if (camEntry) {
+            if (typeof document !== 'undefined' && document.pointerLockElement === camEntry.canvas) {
+                this._exitCameraPointerLock();
+            }
             camEntry.canvas.remove();
             this._cameraEntries.delete(panelId);
         }
@@ -672,6 +763,7 @@ export class ExperimentalModeManager {
             pendingDy: 0,
             lastClientX: 0,
             lastClientY: 0,
+            virtualPointerLook: false,
             boundSourceId: null,
             boundSceneKey: null,
             dirty: true,
@@ -685,12 +777,22 @@ export class ExperimentalModeManager {
 
         canvas.addEventListener('mousedown', (e: MouseEvent) => {
             if (!this._isActive) return;
+            const curEntry = this._cameraEntries.get(panelId);
+            if (!curEntry) return;
+            if (curEntry.camera.isCharacterMode()) {
+                e.preventDefault();
+                this._activeCameraPanelId = panelId;
+                curEntry.lastClientX = e.clientX;
+                curEntry.lastClientY = e.clientY;
+                this._requestCameraPointerLock(panelId);
+                curEntry.dirty = true;
+                this.syncCameraUI();
+                return;
+            }
             if (e.button !== 0 && e.button !== 2) return;
             if (e.button === 2) {
                 e.preventDefault();
             }
-            const curEntry = this._cameraEntries.get(panelId);
-            if (!curEntry) return;
             this._activeCameraPanelId = panelId;
             this._activeCameraDragPanelId = panelId;
             curEntry.lastClientX = e.clientX;
@@ -714,6 +816,57 @@ export class ExperimentalModeManager {
 
         this._cameraEntries.set(panelId, entry);
         return entry;
+    }
+
+    private _requestCameraPointerLock(panelId: string): void {
+        if (typeof document === 'undefined' || !this._isActive) {
+            return;
+        }
+        const entry = this._cameraEntries.get(panelId);
+        if (!entry || !entry.camera.isCharacterMode()) {
+            return;
+        }
+        if (document.pointerLockElement === entry.canvas) {
+            entry.camera.isPointerLookActive = true;
+            entry.virtualPointerLook = false;
+            return;
+        }
+        try {
+            const res = entry.canvas.requestPointerLock?.() as unknown;
+            if (res && typeof (res as Promise<void>).catch === 'function') {
+                (res as Promise<void>).catch(() => {
+                    if (this._isActive && entry.camera.isCharacterMode()) {
+                        entry.virtualPointerLook = true;
+                        entry.camera.isPointerLookActive = true;
+                        entry.dirty = true;
+                        this.syncCameraUI();
+                    }
+                });
+            }
+        } catch {
+            if (this._isActive && entry.camera.isCharacterMode()) {
+                entry.virtualPointerLook = true;
+                entry.camera.isPointerLookActive = true;
+                entry.dirty = true;
+                this.syncCameraUI();
+            }
+        }
+    }
+
+    private _exitCameraPointerLock(): void {
+        this._cameraEntries.forEach((entry) => {
+            entry.virtualPointerLook = false;
+            entry.camera.isPointerLookActive = false;
+            entry.pendingDx = 0;
+            entry.pendingDy = 0;
+        });
+        if (typeof document !== 'undefined' && document.pointerLockElement) {
+            try {
+                document.exitPointerLock?.();
+            } catch {
+                // Ignore exitPointerLock failures
+            }
+        }
     }
 
     private _getWorkspaceMetrics(): { el: HTMLElement; width: number; height: number } {
@@ -817,8 +970,79 @@ export class ExperimentalModeManager {
             }
         });
 
+        document.addEventListener('pointerlockchange', () => {
+            if (!this._isActive) {
+                return;
+            }
+            const lockedEl = document.pointerLockElement;
+            this._cameraEntries.forEach((entry) => {
+                const locked = lockedEl === entry.canvas && entry.camera.isCharacterMode();
+                if (locked) {
+                    entry.camera.isPointerLookActive = true;
+                    entry.virtualPointerLook = false;
+                    this._activeCameraPanelId = entry.panelId;
+                } else if (!entry.virtualPointerLook) {
+                    entry.camera.isPointerLookActive = false;
+                }
+                entry.pendingDx = 0;
+                entry.pendingDy = 0;
+                entry.dirty = true;
+            });
+            this.syncCameraUI();
+        });
+
+        document.addEventListener('pointerlockerror', () => {
+            if (!this._isActive) {
+                return;
+            }
+            const activeId = this._resolveActiveCameraPanelId();
+            const entry = activeId ? this._cameraEntries.get(activeId) : undefined;
+            if (entry && entry.camera.isCharacterMode()) {
+                entry.virtualPointerLook = true;
+                entry.camera.isPointerLookActive = true;
+                entry.dirty = true;
+                this.syncCameraUI();
+            }
+        });
+
         window.addEventListener('mousemove', (e: MouseEvent) => {
-            if (!this._isActive || !this._activeCameraDragPanelId) {
+            if (!this._isActive) {
+                return;
+            }
+            const lockedEl = document.pointerLockElement;
+            if (lockedEl) {
+                let matched = false;
+                this._cameraEntries.forEach((entry) => {
+                    if (entry.canvas === lockedEl && entry.camera.isCharacterMode()) {
+                        entry.pendingDx += e.movementX || 0;
+                        entry.pendingDy += -(e.movementY || 0);
+                        entry.dirty = true;
+                        matched = true;
+                    }
+                });
+                if (matched) {
+                    return;
+                }
+            }
+
+            const activeId = this._resolveActiveCameraPanelId();
+            const activeEntry = activeId ? this._cameraEntries.get(activeId) : undefined;
+            if (activeEntry && activeEntry.virtualPointerLook && activeEntry.camera.isCharacterMode()) {
+                const dx = Number.isFinite(e.movementX) && e.movementX !== 0 ?
+                    e.movementX :
+                    (activeEntry.lastClientX ? e.clientX - activeEntry.lastClientX : 0);
+                const dy = Number.isFinite(e.movementY) && e.movementY !== 0 ?
+                    -e.movementY :
+                    (activeEntry.lastClientY ? -(e.clientY - activeEntry.lastClientY) : 0);
+                activeEntry.lastClientX = e.clientX;
+                activeEntry.lastClientY = e.clientY;
+                activeEntry.pendingDx += dx;
+                activeEntry.pendingDy += dy;
+                activeEntry.dirty = true;
+                return;
+            }
+
+            if (!this._activeCameraDragPanelId) {
                 return;
             }
             const entry = this._cameraEntries.get(this._activeCameraDragPanelId);
@@ -846,7 +1070,11 @@ export class ExperimentalModeManager {
         };
 
         window.addEventListener('mouseup', releaseCameraDrag);
-        window.addEventListener('blur', releaseCameraDrag);
+        window.addEventListener('blur', () => {
+            releaseCameraDrag();
+            this._exitCameraPointerLock();
+            this.syncCameraUI();
+        });
 
         window.addEventListener('keydown', (e: KeyboardEvent) => {
             if (!this._isActive) {
@@ -855,6 +1083,8 @@ export class ExperimentalModeManager {
             if (e.key !== 'Escape') {
                 return;
             }
+            this._exitCameraPointerLock();
+            this.syncCameraUI();
             let changed = false;
             if (this._isAddMenuOpen) {
                 this._isAddMenuOpen = false;
@@ -2031,6 +2261,8 @@ export class ExperimentalModeManager {
             const isActiveCam = panelId === this._resolveActiveCameraPanelId();
             const isPersp = entry.camera.isPerspective();
             const isOrth = entry.camera.isOrthographic();
+            const isChar = entry.camera.isCharacterMode();
+            const gridEnabled = Renderer.Get.isGridEnabled();
             const camSettingsOpen = isActiveCam && (this._hooks?.isCameraSettingsOpen() ?? false);
 
             return `
@@ -2041,11 +2273,17 @@ export class ExperimentalModeManager {
                             <button type="button" ${isActiveCam ? 'id="exp-cam-persp"' : ''} data-exp-cam-action="persp" data-panel-id="${panelId}" class="exp-tool-btn ${isPersp ? 'active' : ''}" aria-pressed="${isPersp}" title="${this._escapeHTML(LOC('toolbar.perspective_camera'))}" aria-label="${this._escapeHTML(LOC('toolbar.perspective_camera'))}">
                                 ${AppIcons.PERSPECTIVE}
                             </button>
-                            <button type="button" ${isActiveCam ? 'id="exp-cam-orth"' : ''} data-exp-cam-action="orth" data-panel-id="${panelId}" class="exp-tool-btn ${isOrth ? 'active' : ''}" aria-pressed="${isOrth}" title="${this._escapeHTML(LOC('toolbar.orthographic_camera'))}" aria-label="${this._escapeHTML(LOC('toolbar.orthographic_camera'))}">
+                            <button type="button" ${isActiveCam ? 'id="exp-cam-orth"' : ''} data-exp-cam-action="orth" data-panel-id="${panelId}" class="exp-tool-btn ${isOrth && !isChar ? 'active' : ''}" aria-pressed="${isOrth && !isChar}" ${isChar ? 'disabled style="display:none;"' : ''} title="${this._escapeHTML(LOC('toolbar.orthographic_camera'))}" aria-label="${this._escapeHTML(LOC('toolbar.orthographic_camera'))}">
                                 ${AppIcons.ORTHOGRAPHIC}
+                            </button>
+                            <button type="button" ${isActiveCam ? 'id="exp-cam-char"' : ''} data-exp-cam-action="charmode" data-panel-id="${panelId}" class="exp-tool-btn ${isChar ? 'active' : ''}" aria-pressed="${isChar}" title="${this._escapeHTML(LOC('toolbar.character_camera'))}" aria-label="${this._escapeHTML(LOC('toolbar.character_camera'))}">
+                                ${AppIcons.CHARACTER_CAMERA}
                             </button>
                         </div>
                         <div class="exp-topbar-group">
+                            <button type="button" data-exp-cam-action="grid" data-panel-id="${panelId}" class="exp-tool-btn ${isChar || gridEnabled ? 'active' : ''}" aria-pressed="${isChar || gridEnabled}" ${isChar ? 'disabled' : ''} title="${this._escapeHTML(LOC('toolbar.toggle_grid'))}" aria-label="${this._escapeHTML(LOC('toolbar.toggle_grid'))}">
+                                ${AppIcons.GRID}
+                            </button>
                             <button type="button" data-exp-cam-action="zout" data-panel-id="${panelId}" class="exp-tool-btn" title="${this._escapeHTML(LOC('toolbar.zoom_out'))}" aria-label="${this._escapeHTML(LOC('toolbar.zoom_out'))}">
                                 ${AppIcons.MINUS}
                             </button>
@@ -2806,6 +3044,29 @@ export class ExperimentalModeManager {
                         entry.dirty = true;
                         this.syncCameraUI();
                         break;
+                    case 'charmode': {
+                        const gpuScene = this._getOrBuildGpuScene(entry.boundSceneKey);
+                        const nextMode = entry.camera.toggleControlMode(
+                            Renderer.Get.getSceneBlockUnit(gpuScene),
+                            Renderer.Get.getSceneCollider(gpuScene),
+                        );
+                        if (nextMode === 'character') {
+                            this._requestCameraPointerLock(panelId);
+                        } else {
+                            this._exitCameraPointerLock();
+                        }
+                        entry.dirty = true;
+                        this.syncCameraUI();
+                        break;
+                    }
+                    case 'grid':
+                        if (entry.camera.isCharacterMode()) {
+                            break;
+                        }
+                        Renderer.Get.toggleIsGridEnabled();
+                        this._markVisibleCamerasDirty();
+                        this.syncCameraUI();
+                        break;
                     case 'zout':
                         entry.camera.onZoomOut();
                         entry.dirty = true;
@@ -2814,10 +3075,16 @@ export class ExperimentalModeManager {
                         entry.camera.onZoomIn();
                         entry.dirty = true;
                         break;
-                    case 'reset':
-                        entry.camera.reset();
+                    case 'reset': {
+                        const gpuScene = this._getOrBuildGpuScene(entry.boundSceneKey);
+                        entry.camera.reset(
+                            Renderer.Get.getSceneBlockUnit(gpuScene),
+                            Renderer.Get.getSceneCollider(gpuScene),
+                        );
                         entry.dirty = true;
+                        this.syncCameraUI();
                         break;
+                    }
                     case 'settings':
                         this._hooks?.onToggleCameraSettings();
                         this.syncCameraUI();

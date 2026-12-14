@@ -355,6 +355,9 @@ export class InteractionManager {
     }
 
     private _onMouseDown(e: MouseEvent) {
+        if (ArcballCamera.Get.isCharacterMode()) {
+            return;
+        }
         if (
             Renderer.Get.isGizmoDragging() ||
             Renderer.Get.getHoveredGizmoAxis() !== null ||
@@ -405,6 +408,9 @@ export class InteractionManager {
     }
 
     private _onMouseMove(e: MouseEvent) {
+        if (ArcballCamera.Get.isCharacterMode()) {
+            return;
+        }
         if (
             Renderer.Get.isGizmoDragging() ||
             Renderer.Get.getHoveredGizmoAxis() !== null ||
@@ -466,6 +472,9 @@ export class InteractionManager {
     }
 
     private _onMouseUp(e: MouseEvent) {
+        if (ArcballCamera.Get.isCharacterMode()) {
+            return;
+        }
         if (this._isPainting3D && e.button === 0) {
             this._isPainting3D = false;
             ArcballCamera.Get.isRotationLocked = false;

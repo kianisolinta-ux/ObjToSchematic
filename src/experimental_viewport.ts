@@ -1,5 +1,12 @@
 import { m4, v3 } from 'twgl.js';
 
+import {
+    CharacterCameraController,
+    IBlockCollider,
+    ICharacterMoveInput,
+    TCameraControlMode,
+    TCameraProjectionMode,
+} from './character_camera';
 import { AppConfig } from './config';
 import { between, clamp, degreesToRadians, roundToNearest, SmoothVariable, SmoothVectorVariable } from './math';
 import { Vector3 } from './vector';
@@ -10,14 +17,21 @@ export interface ICameraUniformProvider {
     getWorldInverseTranspose(): m4.Mat4;
     getCameraPosition(azimuthOffset: number, elevationOffset: number): Vector3;
     getCameraDirection(): Vector3;
+    getEye(): [number, number, number];
+    getDistance?(): number;
+    isCharacterMode?(): boolean;
+    isOrthographic?(): boolean;
 }
 
 export class ViewportCamera implements ICameraUniformProvider {
     public isUserRotating = false;
     public isUserTranslating = false;
     public isRotationLocked = false;
+    public isPointerLookActive = false;
 
     private _isPerspective = true;
+    private _controlMode: TCameraControlMode = 'orbit';
+    private _characterCam = new CharacterCameraController();
     private _fov: number;
     private _zNear: number;
     private _zFar = 100.0;
@@ -65,7 +79,7 @@ export class ViewportCamera implements ICameraUniformProvider {
         );
 
         this._elevation.setClamp(0.001, Math.PI - 0.001);
-        this._distance.setClamp(AppConfig.Get.CAMERA_MINIMUM_DISTANCE, 100.0);
+        this._distance.setClamp(1e-6, 1e12);
         this._recomputeEye();
     }
 
@@ -89,7 +103,18 @@ export class ViewportCamera implements ICameraUniformProvider {
         return !this._isPerspective;
     }
 
+    public getProjectionMode(): TCameraProjectionMode {
+        return this._isPerspective ? 'perspective' : 'orthographic';
+    }
+
     public setCameraMode(mode: 'perspective' | 'orthographic'): void {
+        if (this._controlMode === 'character' && mode === 'orthographic') {
+            if (!this._isPerspective) {
+                this._isPerspective = true;
+                this._dirty = true;
+            }
+            return;
+        }
         const nextPersp = mode === 'perspective';
         if (this._isPerspective !== nextPersp) {
             this._isPerspective = nextPersp;
@@ -97,7 +122,63 @@ export class ViewportCamera implements ICameraUniformProvider {
         }
     }
 
+    public getControlMode(): TCameraControlMode {
+        return this._controlMode;
+    }
+
+    public isCharacterMode(): boolean {
+        return this._controlMode === 'character';
+    }
+
+    public getCharacterState(): { isFlying: boolean; isCrouching: boolean; isGrounded: boolean } {
+        return {
+            isFlying: this._characterCam.isFlying(),
+            isCrouching: this._characterCam.isCrouching(),
+            isGrounded: this._characterCam.isGrounded(),
+        };
+    }
+
+    public setControlMode(
+        mode: TCameraControlMode,
+        blockUnit?: number,
+        collider?: IBlockCollider | null,
+    ): void {
+        if (blockUnit !== undefined) {
+            this._characterCam.setBlockUnit(blockUnit);
+        }
+        if (this._controlMode === mode) {
+            return;
+        }
+        this._controlMode = mode;
+        this.isUserRotating = false;
+        this.isUserTranslating = false;
+        this.isPointerLookActive = false;
+        if (mode === 'character') {
+            this._isPerspective = true;
+            this._characterCam.placeFromOrbit(
+                [this._eye[0], this._eye[1], this._eye[2]],
+                this._target.getActual(),
+                blockUnit,
+                collider,
+            );
+        }
+        this._dirty = true;
+    }
+
+    public toggleControlMode(blockUnit?: number, collider?: IBlockCollider | null): TCameraControlMode {
+        const next: TCameraControlMode = this._controlMode === 'orbit' ? 'character' : 'orbit';
+        this.setControlMode(next, blockUnit, collider);
+        return next;
+    }
+
+    public setBlockUnit(blockUnit?: number): void {
+        this._characterCam.setBlockUnit(blockUnit);
+    }
+
     public onMouseDown(button: number): void {
+        if (this._controlMode === 'character') {
+            return;
+        }
         if (button === 0) {
             if (!this.isRotationLocked) {
                 this.isUserRotating = true;
@@ -116,6 +197,11 @@ export class ViewportCamera implements ICameraUniformProvider {
     }
 
     public onWheelScroll(deltaY: number): void {
+        if (this._controlMode === 'character') {
+            this._characterCam.addWheelZoom(deltaY);
+            this._dirty = true;
+            return;
+        }
         const clampedDelta = clamp(deltaY, -150, 150);
         this._zoomVelocity = clamp(
             this._zoomVelocity + clampedDelta * AppConfig.Get.CAMERA_SENSITIVITY_ZOOM,
@@ -126,16 +212,31 @@ export class ViewportCamera implements ICameraUniformProvider {
     }
 
     public onZoomIn(): void {
+        if (this._controlMode === 'character') {
+            this._characterCam.zoomIn();
+            this._dirty = true;
+            return;
+        }
         this._zoomVelocity -= 0.025;
         this._dirty = true;
     }
 
     public onZoomOut(): void {
+        if (this._controlMode === 'character') {
+            this._characterCam.zoomOut();
+            this._dirty = true;
+            return;
+        }
         this._zoomVelocity += 0.025;
         this._dirty = true;
     }
 
-    public reset(): void {
+    public reset(blockUnit?: number, collider?: IBlockCollider | null): void {
+        if (this._controlMode === 'character') {
+            this._characterCam.reset(blockUnit, collider);
+            this._dirty = true;
+            return;
+        }
         this._azimuthVelocity = 0;
         this._elevationVelocity = 0;
         this._panVelocity.set(0, 0, 0);
@@ -174,7 +275,38 @@ export class ViewportCamera implements ICameraUniformProvider {
         this._dirty = true;
     }
 
-    public update(mouseDelta: { dx: number; dy: number }): boolean {
+    public update(
+        mouseDelta: { dx: number; dy: number },
+        options?: {
+            moveInput?: ICharacterMoveInput;
+            dtSeconds?: number;
+            blockUnit?: number;
+            collider?: IBlockCollider | null;
+            isPointerLocked?: boolean;
+        },
+    ): boolean {
+        if (options?.blockUnit !== undefined) {
+            this._characterCam.setBlockUnit(options.blockUnit);
+        }
+
+        if (this._controlMode === 'character') {
+            const wasDirty = this._dirty;
+            this._dirty = false;
+            const lookActive = Boolean(options?.isPointerLocked) || this.isPointerLookActive;
+            const charChanged = this._characterCam.update({
+                isLooking: lookActive,
+                isPointerLocked: lookActive,
+                isRotationLocked: this.isRotationLocked,
+                mouseDelta,
+                moveInput: options?.moveInput,
+                dtSeconds: options?.dtSeconds,
+                projectionMode: 'perspective',
+                blockUnit: options?.blockUnit,
+                collider: options?.collider,
+            });
+            return wasDirty || charChanged || this._characterCam.isMoving(options?.moveInput);
+        }
+
         const hadDelta = Math.abs(mouseDelta.dx) > 0 || Math.abs(mouseDelta.dy) > 0;
         const wasMoving = this.isMoving() || hadDelta || this._dirty;
 
@@ -202,7 +334,7 @@ export class ViewportCamera implements ICameraUniformProvider {
         if (this.isUserTranslating) {
             const currentDist = this._distance.getTarget();
             const panFactor = AppConfig.Get.CAMERA_SENSITIVITY_PAN * (
-                Math.max(currentDist, 0.05) / AppConfig.Get.CAMERA_DEFAULT_DISTANCE_UNITS
+                Math.max(currentDist, 1e-7) / AppConfig.Get.CAMERA_DEFAULT_DISTANCE_UNITS
             );
             const my = mouseDelta.dy * panFactor;
             const mx = mouseDelta.dx * panFactor;
@@ -237,9 +369,9 @@ export class ViewportCamera implements ICameraUniformProvider {
         }
 
         if (Math.abs(this._zoomVelocity) > 0.00001) {
-            const currentDist = this._distance.getTarget();
-            const effectiveDist = Math.max(currentDist, 0.04);
-            this._distance.addToTarget(effectiveDist * this._zoomVelocity);
+            const currentDist = Math.max(this._distance.getTarget(), 1e-6);
+            const step = clamp(this._zoomVelocity, -0.35, 0.35);
+            this._distance.setTarget(currentDist * Math.exp(step));
             this._zoomVelocity *= 0.82;
             if (Math.abs(this._zoomVelocity) < 0.00001) {
                 this._zoomVelocity = 0;
@@ -308,6 +440,9 @@ export class ViewportCamera implements ICameraUniformProvider {
     }
 
     public isMoving(): boolean {
+        if (this._controlMode === 'character') {
+            return this._characterCam.isMoving();
+        }
         return (
             this.isUserRotating ||
             this.isUserTranslating ||
@@ -325,18 +460,30 @@ export class ViewportCamera implements ICameraUniformProvider {
     }
 
     public getAzimuth(): number {
-        return this._azimuth.getActual();
+        return this._controlMode === 'character' ? this._characterCam.getYaw() : this._azimuth.getActual();
     }
 
     public getElevation(): number {
-        return this._elevation.getActual();
+        return this._controlMode === 'character' ? this._characterCam.getPitch() : this._elevation.getActual();
     }
 
     public getDistance(): number {
-        return this._distance.getActual();
+        return this._controlMode === 'character' ?
+            this._characterCam.getEffectiveDistance() :
+            this._distance.getActual();
+    }
+
+    public getEye(): [number, number, number] {
+        if (this._controlMode === 'character') {
+            return this._characterCam.getEye();
+        }
+        return [this._eye[0], this._eye[1], this._eye[2]];
     }
 
     public getCameraPosition(azimuthOffset: number, elevationOffset: number): Vector3 {
+        if (this._controlMode === 'character') {
+            return this._characterCam.getLightPosition(azimuthOffset, elevationOffset);
+        }
         const azimuth = this._azimuth.getActual() + azimuthOffset;
         const elevation = this._elevation.getActual() + elevationOffset;
         return new Vector3(
@@ -347,24 +494,40 @@ export class ViewportCamera implements ICameraUniformProvider {
     }
 
     public getCameraDirection(): Vector3 {
+        if (this._controlMode === 'character') {
+            return this._characterCam.getCameraDirection();
+        }
         return this.getCameraPosition(0.0, 0.0)
             .sub(this._target.getActual())
             .normalise();
     }
 
     public getProjectionMatrix(): m4.Mat4 {
-        if (this._isPerspective) {
-            return m4.perspective(this._fov, this._aspect, this._zNear, this._zFar);
+        if (this._controlMode === 'character') {
+            return this._characterCam.getProjectionMatrix(this.getProjectionMode(), this._aspect);
         }
-        const zoom = this._distance.getActual() / 3.6;
-        return m4.ortho(-zoom * this._aspect, zoom * this._aspect, -zoom, zoom, -1000, 1000);
+        const dist = Math.max(this._distance.getActual(), 1e-7);
+        if (this._isPerspective) {
+            const zNear = Math.max(1e-8, dist * 0.001);
+            const zFar = Math.max(dist * 120.0, Math.min(200.0, dist * 5000.0));
+            return m4.perspective(this._fov, this._aspect, zNear, zFar);
+        }
+        const zoom = dist / 3.6;
+        const orthoDepth = Math.max(1000.0, dist * 8.0);
+        return m4.ortho(-zoom * this._aspect, zoom * this._aspect, -zoom, zoom, -orthoDepth, orthoDepth);
     }
 
     public getCameraMatrix(): m4.Mat4 {
+        if (this._controlMode === 'character') {
+            return this._characterCam.getCameraMatrix();
+        }
         return m4.lookAt(this._eye, this._target.getActual().toArray(), this._up);
     }
 
     public getViewMatrix(): m4.Mat4 {
+        if (this._controlMode === 'character') {
+            return this._characterCam.getViewMatrix();
+        }
         return m4.inverse(this.getCameraMatrix());
     }
 

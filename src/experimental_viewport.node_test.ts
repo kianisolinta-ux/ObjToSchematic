@@ -138,3 +138,98 @@ test('ViewportCamera vertical orbit and pan follow negated clientY delta convent
     const eyeAfterDown = camPanDown.getCameraMatrix();
     assert.ok(eyeAfterDown[13] > eyeBefore[13]);
 });
+
+test('ViewportCamera Character mode enforces Perspective, supports collision, crouch, and flight', () => {
+    const cam = new ViewportCamera({ aspect: 16 / 9 });
+    const blockUnit = 0.25;
+    const expectedEyeY = 1.62 * blockUnit;
+    const collider = {
+        gridOffset: [0, 0.5, 0] as const,
+        hasSolidBlock: (ix: number, iy: number, iz: number) => ix === -4 && iy === 0 && iz === 0,
+    };
+
+    assert.equal(cam.isCharacterMode(), false);
+    assert.equal(cam.isPerspective(), true);
+
+    // Start in Orthographic, then enter Character mode -> must switch to Perspective
+    cam.setCameraMode('orthographic');
+    assert.equal(cam.isOrthographic(), true);
+
+    cam.setControlMode('character', blockUnit, collider);
+    assert.equal(cam.isCharacterMode(), true);
+    assert.equal(cam.isPerspective(), true);
+    assert.equal(cam.isOrthographic(), false);
+    assert.ok(Math.abs(cam.getEye()[1] - expectedEyeY) < 1e-6);
+
+    // Attempting to switch to Orthographic in Character mode is ignored
+    cam.setCameraMode('orthographic');
+    assert.equal(cam.isPerspective(), true);
+    assert.equal(cam.isOrthographic(), false);
+
+    const startX = cam.getEye()[0];
+    const startZ = cam.getEye()[2];
+
+    cam.update(
+        { dx: 0, dy: 0 },
+        { moveInput: { forward: 1, strafe: 0, sprint: false }, dtSeconds: 0.05, blockUnit, collider },
+    );
+    const eyeMoved = cam.getEye();
+    assert.ok(Math.abs(eyeMoved[1] - expectedEyeY) < 1e-6);
+    assert.ok(Math.hypot(eyeMoved[0] - startX, eyeMoved[2] - startZ) > 0.01);
+
+    // Double-Space toggles flight in ViewportCamera
+    cam.update(
+        { dx: 0, dy: 0 },
+        { moveInput: { forward: 0, strafe: 0, toggleFlight: true }, dtSeconds: 0.02, blockUnit, collider },
+    );
+    assert.equal(cam.getCharacterState().isFlying, true);
+
+    const wvp = Array.from(cam.getWorldViewProjection());
+    assert.ok(wvp.every((v) => Number.isFinite(v)));
+
+    // Switch back to Orbit mode -> Orthographic can be re-enabled in Orbit mode
+    cam.toggleControlMode(blockUnit, collider);
+    assert.equal(cam.isCharacterMode(), false);
+    cam.setCameraMode('orthographic');
+    assert.equal(cam.isOrthographic(), true);
+});
+
+test('ViewportCamera Orbit mode supports unbounded zoom in and zoom out', () => {
+    const cam = new ViewportCamera({ aspect: 16 / 9 });
+
+    // Zoom way in past old 0.01 minimum
+    for (let i = 0; i < 60; ++i) {
+        cam.onZoomIn();
+        cam.update({ dx: 0, dy: 0 });
+    }
+    const closeDist = cam.getDistance();
+    assert.ok(closeDist < 0.005, `Expected very close orbit distance < 0.005, got ${closeDist}`);
+    assert.ok(Array.from(cam.getProjectionMatrix()).every((v) => Number.isFinite(v)));
+
+    // Zoom way out past old 100.0 maximum
+    for (let i = 0; i < 160; ++i) {
+        cam.onZoomOut();
+        cam.update({ dx: 0, dy: 0 });
+    }
+    const farDist = cam.getDistance();
+    assert.ok(farDist > 500.0, `Expected far orbit distance > 500, got ${farDist}`);
+    assert.ok(Array.from(cam.getProjectionMatrix()).every((v) => Number.isFinite(v)));
+});
+
+test('ViewportCamera Character mode rotates via pointer-look without drag when captured and stops on release', () => {
+    const cam = new ViewportCamera({ aspect: 16 / 9 });
+    cam.setControlMode('character', 0.1);
+    const yawBefore = cam.getYaw();
+
+    // Unlocked (Esc pressed): mouse movement does not rotate camera
+    cam.isPointerLookActive = false;
+    cam.update({ dx: 40, dy: 20 }, { isPointerLocked: false, dtSeconds: 0.016 });
+    assert.equal(cam.getYaw(), yawBefore);
+
+    // Captured (clicked viewer or entered Character mode): mouse movement rotates camera directly
+    cam.isPointerLookActive = true;
+    cam.update({ dx: 40, dy: 20 }, { isPointerLocked: true, dtSeconds: 0.016 });
+    assert.notEqual(cam.getYaw(), yawBefore);
+});
+
+

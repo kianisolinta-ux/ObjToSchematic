@@ -1,5 +1,12 @@
 import { m4, v3 } from 'twgl.js';
 
+import {
+    CharacterCameraController,
+    IBlockCollider,
+    ICharacterMoveInput,
+    TCameraControlMode,
+    TCameraProjectionMode,
+} from './character_camera';
 import { AppConfig } from './config';
 import { AppMath, between, clamp, degreesToRadians, roundToNearest, SmoothVariable, SmoothVectorVariable } from './math';
 import { MouseManager } from './mouse';
@@ -13,6 +20,12 @@ export class ArcballCamera {
     public isRotationLocked = false;
 
     private _isPerspective: boolean;
+    private _controlMode: TCameraControlMode = 'orbit';
+    private _isPointerLocked = false;
+    private _virtualLookActive = false;
+    private _characterCam = new CharacterCameraController();
+    private _moveInput: ICharacterMoveInput = { forward: 0, strafe: 0, sprint: false };
+    private _lastUpdateMs: number | null = null;
     private _fov: number;
     private _zNear: number;
     private _zFar: number;
@@ -57,7 +70,7 @@ export class ArcballCamera {
         this._target = new SmoothVectorVariable(new Vector3(0, 0, 0), AppConfig.Get.CAMERA_SMOOTHING);
 
         this._elevation.setClamp(0.001, Math.PI - 0.001);
-        this._distance.setClamp(AppConfig.Get.CAMERA_MINIMUM_DISTANCE, 100.0);
+        this._distance.setClamp(1e-6, 1e12);
 
         const target = this._target.getActual().toArray();
         this.eye = [
@@ -76,11 +89,40 @@ export class ArcballCamera {
         canvas.addEventListener('mousedown', (e) => {
             this.onMouseDown(e);
         });
+        canvas.addEventListener('contextmenu', (e) => {
+            if (this._controlMode === 'character') {
+                e.preventDefault();
+            }
+        });
         document.addEventListener('mouseup', (e) => {
             this.onMouseUp(e);
         });
         canvas.addEventListener('wheel', (e) => {
             this.onWheelScroll(e);
+        });
+        document.addEventListener('pointerlockchange', () => {
+            const locked = document.pointerLockElement === canvas && this._controlMode === 'character';
+            this._isPointerLocked = locked;
+            if (locked) {
+                this._virtualLookActive = false;
+            }
+            this.isUserRotating = false;
+            Renderer.Get.forceRedraw();
+        });
+        document.addEventListener('pointerlockerror', () => {
+            if (this._controlMode === 'character') {
+                this._virtualLookActive = true;
+                Renderer.Get.forceRedraw();
+            }
+        });
+        window.addEventListener('keydown', (e: KeyboardEvent) => {
+            if (e.key === 'Escape' && this._controlMode === 'character') {
+                this.exitCharacterPointerLock();
+            }
+        });
+        window.addEventListener('blur', () => {
+            this._isPointerLocked = false;
+            this._virtualLookActive = false;
         });
     }
 
@@ -92,7 +134,127 @@ export class ArcballCamera {
         return !this._isPerspective;
     }
 
+    public getProjectionMode(): TCameraProjectionMode {
+        return this._isPerspective ? 'perspective' : 'orthographic';
+    }
+
+    public getControlMode(): TCameraControlMode {
+        return this._controlMode;
+    }
+
+    public isCharacterMode(): boolean {
+        return this._controlMode === 'character';
+    }
+
+    public isCharacterPointerLookActive(): boolean {
+        return this._controlMode === 'character' &&
+            !this.isRotationLocked &&
+            (this._isPointerLocked || this._virtualLookActive);
+    }
+
+    public requestCharacterPointerLock(): void {
+        if (typeof document === 'undefined' || this._controlMode !== 'character') {
+            return;
+        }
+        const canvas = document.getElementById('canvas') as HTMLCanvasElement | null;
+        if (!canvas) {
+            return;
+        }
+        if (document.pointerLockElement === canvas) {
+            this._isPointerLocked = true;
+            this._virtualLookActive = false;
+            Renderer.Get.forceRedraw();
+            return;
+        }
+        try {
+            const res = canvas.requestPointerLock?.() as unknown;
+            if (res && typeof (res as Promise<void>).catch === 'function') {
+                (res as Promise<void>).catch(() => {
+                    if (this._controlMode === 'character') {
+                        this._virtualLookActive = true;
+                        Renderer.Get.forceRedraw();
+                    }
+                });
+            }
+        } catch {
+            if (this._controlMode === 'character') {
+                this._virtualLookActive = true;
+                Renderer.Get.forceRedraw();
+            }
+        }
+    }
+
+    public exitCharacterPointerLock(): void {
+        this._isPointerLocked = false;
+        this._virtualLookActive = false;
+        if (typeof document !== 'undefined' && document.pointerLockElement) {
+            try {
+                document.exitPointerLock?.();
+            } catch {
+                // Ignore exitPointerLock failures
+            }
+        }
+        if (typeof document !== 'undefined') {
+            Renderer.Get.forceRedraw();
+        }
+    }
+
+    public setControlMode(mode: TCameraControlMode) {
+        const blockUnit = Renderer.Get.getSceneBlockUnit();
+        this._characterCam.setBlockUnit(blockUnit);
+        if (this._controlMode === mode) {
+            return;
+        }
+        this._controlMode = mode;
+        this.isUserRotating = false;
+        this.isUserTranslating = false;
+        if (mode === 'character') {
+            this._isPerspective = true;
+            this._characterCam.placeFromOrbit(
+                [this.eye[0], this.eye[1], this.eye[2]],
+                this._target.getActual(),
+                blockUnit,
+                Renderer.Get.getActiveBlockCollider(),
+            );
+        } else {
+            this.exitCharacterPointerLock();
+        }
+        Renderer.Get.forceRedraw();
+    }
+
+    public toggleControlMode(): TCameraControlMode {
+        const next: TCameraControlMode = this._controlMode === 'orbit' ? 'character' : 'orbit';
+        this.setControlMode(next);
+        return next;
+    }
+
+    public setCharacterMoveInput(input: ICharacterMoveInput) {
+        this._moveInput = {
+            forward: input.forward,
+            strafe: input.strafe,
+            sprint: Boolean(input.sprint),
+            jump: Boolean(input.jump),
+            crouch: Boolean(input.crouch),
+            toggleFlight: Boolean(input.toggleFlight),
+        };
+    }
+
+    public getCharacterState(): { isFlying: boolean; isCrouching: boolean; isGrounded: boolean } {
+        return {
+            isFlying: this._characterCam.isFlying(),
+            isCrouching: this._characterCam.isCrouching(),
+            isGrounded: this._characterCam.isGrounded(),
+        };
+    }
+
+    public syncBlockUnit(blockUnit: number) {
+        this._characterCam.setBlockUnit(blockUnit);
+    }
+
     public isAlignedWithAxis(axis: 'x' | 'y' | 'z'): boolean {
+        if (this._controlMode === 'character') {
+            return false;
+        }
         const azimuth = Math.abs(this._azimuth.getTarget() % (Math.PI * 2));
         const elevation = this._elevation.getTarget();
 
@@ -107,6 +269,10 @@ export class ArcballCamera {
     }
 
     public setCameraMode(mode: 'perspective' | 'orthographic') {
+        if (this._controlMode === 'character' && mode === 'orthographic') {
+            this._isPerspective = true;
+            return;
+        }
         this._isPerspective = mode === 'perspective';
         Renderer.Get.forceRedraw();
     }
@@ -128,8 +294,35 @@ export class ArcballCamera {
 
     public updateCamera() {
         this._aspect = this._gl.canvas.width / this._gl.canvas.height;
+        const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        const dtSeconds = this._lastUpdateMs !== null ? (nowMs - this._lastUpdateMs) / 1000 : (1 / 60);
+        this._lastUpdateMs = nowMs;
 
         const rawMouseDelta = MouseManager.Get.getMouseDelta();
+        const blockUnit = Renderer.Get.getSceneBlockUnit();
+        this._characterCam.setBlockUnit(blockUnit);
+
+        if (this._controlMode === 'character') {
+            const lookActive = this.isCharacterPointerLookActive();
+            const changed = this._characterCam.update({
+                isLooking: lookActive,
+                isPointerLocked: lookActive,
+                isRotationLocked: this.isRotationLocked,
+                mouseDelta: rawMouseDelta,
+                moveInput: this._moveInput,
+                dtSeconds,
+                projectionMode: 'perspective',
+                blockUnit,
+                collider: Renderer.Get.getActiveBlockCollider(),
+            });
+            this._moveInput.toggleFlight = false;
+            this.eye = this._characterCam.getEye();
+            if (changed) {
+                Renderer.Get.forceRedraw();
+            }
+            return;
+        }
+
         const rotDeltaX = rawMouseDelta.dx * AppConfig.Get.CAMERA_SENSITIVITY_ROTATION;
         const rotDeltaY = rawMouseDelta.dy * AppConfig.Get.CAMERA_SENSITIVITY_ROTATION;
 
@@ -153,7 +346,7 @@ export class ArcballCamera {
 
         if (this.isUserTranslating) {
             const currentDist = this._distance.getTarget();
-            const panFactor = AppConfig.Get.CAMERA_SENSITIVITY_PAN * (Math.max(currentDist, 0.05) / AppConfig.Get.CAMERA_DEFAULT_DISTANCE_UNITS);
+            const panFactor = AppConfig.Get.CAMERA_SENSITIVITY_PAN * (Math.max(currentDist, 1e-7) / AppConfig.Get.CAMERA_DEFAULT_DISTANCE_UNITS);
             const my = rawMouseDelta.dy * panFactor;
             const mx = rawMouseDelta.dx * panFactor;
             // Up-down
@@ -180,9 +373,9 @@ export class ArcballCamera {
         }
 
         if (Math.abs(this._zoomVelocity) > 0.00001) {
-            const currentDist = this._distance.getTarget();
-            const effectiveDist = Math.max(currentDist, 0.04);
-            this._distance.addToTarget(effectiveDist * this._zoomVelocity);
+            const currentDist = Math.max(this._distance.getTarget(), 1e-6);
+            const step = clamp(this._zoomVelocity, -0.35, 0.35);
+            this._distance.setTarget(currentDist * Math.exp(step));
             this._zoomVelocity *= 0.82;
             if (Math.abs(this._zoomVelocity) < 0.00001) {
                 this._zoomVelocity = 0;
@@ -287,10 +480,13 @@ export class ArcballCamera {
     }
 
     private _shouldSnapCameraAngle() {
-        return this.isOrthographic() && this._angleSnap;
+        return this._controlMode === 'orbit' && this.isOrthographic() && this._angleSnap;
     }
 
     getCameraPosition(azimuthOffset: number, elevationOffset: number): Vector3 {
+        if (this._controlMode === 'character') {
+            return this._characterCam.getLightPosition(azimuthOffset, elevationOffset);
+        }
         const azimuth = this._azimuth.getActual() + azimuthOffset;
         const elevation = this._elevation.getActual() + elevationOffset;
         return new Vector3(
@@ -301,12 +497,19 @@ export class ArcballCamera {
     }
 
     public getCameraDirection(): Vector3 {
+        if (this._controlMode === 'character') {
+            return this._characterCam.getCameraDirection();
+        }
         return this.getCameraPosition(0.0, 0.0)
             .sub(this._target.getActual())
             .normalise();
     }
 
     public onMouseDown(e: MouseEvent) {
+        if (this._controlMode === 'character') {
+            this.requestCharacterPointerLock();
+            return;
+        }
         if (e.buttons === 1) {
             if (!this.isRotationLocked) {
                 this.isUserRotating = true;
@@ -325,25 +528,43 @@ export class ArcballCamera {
     }
 
     public onWheelScroll(e: WheelEvent) {
+        if (this._controlMode === 'character') {
+            this._characterCam.addWheelZoom(e.deltaY);
+            Renderer.Get.forceRedraw();
+            return;
+        }
         const clampedDelta = clamp(e.deltaY, -150, 150);
         this._zoomVelocity = clamp(this._zoomVelocity + clampedDelta * AppConfig.Get.CAMERA_SENSITIVITY_ZOOM, -0.06, 0.06);
         Renderer.Get.forceRedraw();
     }
 
     public getProjectionMatrix() {
+        if (this._controlMode === 'character') {
+            return this._characterCam.getProjectionMatrix(this.getProjectionMode(), this._aspect);
+        }
+        const dist = Math.max(this._distance.getActual(), 1e-7);
         if (this._isPerspective) {
-            return m4.perspective(this._fov, this._aspect, this._zNear, this._zFar);
+            const zNear = Math.max(1e-8, dist * 0.001);
+            const zFar = Math.max(dist * 120.0, Math.min(200.0, dist * 5000.0));
+            return m4.perspective(this._fov, this._aspect, zNear, zFar);
         } else {
-            const zoom = this._distance.getActual() / 3.6;
-            return m4.ortho(-zoom * this._aspect, zoom * this._aspect, -zoom, zoom, -1000, 1000);
+            const zoom = dist / 3.6;
+            const orthoDepth = Math.max(1000.0, dist * 8.0);
+            return m4.ortho(-zoom * this._aspect, zoom * this._aspect, -zoom, zoom, -orthoDepth, orthoDepth);
         }
     }
 
     public getCameraMatrix() {
+        if (this._controlMode === 'character') {
+            return this._characterCam.getCameraMatrix();
+        }
         return m4.lookAt(this.eye, this._target.getActual().toArray(), this.up);
     }
 
     public getViewMatrix() {
+        if (this._controlMode === 'character') {
+            return this._characterCam.getViewMatrix();
+        }
         return m4.inverse(this.getCameraMatrix());
     }
 
@@ -368,16 +589,29 @@ export class ArcballCamera {
     }
 
     public onZoomOut() {
+        if (this._controlMode === 'character') {
+            this._characterCam.zoomOut();
+            Renderer.Get.forceRedraw();
+            return;
+        }
         this._zoomVelocity += 0.025;
         Renderer.Get.forceRedraw();
     }
 
     public onZoomIn() {
+        if (this._controlMode === 'character') {
+            this._characterCam.zoomIn();
+            Renderer.Get.forceRedraw();
+            return;
+        }
         this._zoomVelocity -= 0.025;
         Renderer.Get.forceRedraw();
     }
 
     public isMoving(): boolean {
+        if (this._controlMode === 'character') {
+            return this._characterCam.isMoving(this._moveInput);
+        }
         return this.isUserRotating ||
             this.isUserTranslating ||
             Math.abs(this._azimuthVelocity) > 0.00001 ||
@@ -393,6 +627,15 @@ export class ArcballCamera {
     }
 
     public reset() {
+        if (this._controlMode === 'character') {
+            this._characterCam.reset(
+                Renderer.Get.getSceneBlockUnit(),
+                Renderer.Get.getActiveBlockCollider(),
+            );
+            this.eye = this._characterCam.getEye();
+            Renderer.Get.forceRedraw();
+            return;
+        }
         this._azimuthVelocity = 0;
         this._elevationVelocity = 0;
         this._panVelocity.set(0, 0, 0);
@@ -421,6 +664,20 @@ export class ArcballCamera {
     }
 
     public setTarget(newTarget: Vector3) {
+        if (this._controlMode === 'character') {
+            const eye = this._characterCam.getEye();
+            this._characterCam.placeFromOrbit(
+                eye,
+                newTarget,
+                Renderer.Get.getSceneBlockUnit(),
+                Renderer.Get.getActiveBlockCollider(),
+            );
+            this.eye = this._characterCam.getEye();
+            if (typeof document !== 'undefined') {
+                Renderer.Get.forceRedraw();
+            }
+            return;
+        }
         this._target.setTarget(newTarget.copy());
         this._panVelocity.set(0, 0, 0);
         if (typeof document !== 'undefined') {
@@ -433,19 +690,25 @@ export class ArcballCamera {
     }
 
     public getDistance(): number {
+        if (this._controlMode === 'character') {
+            return this._characterCam.getEffectiveDistance();
+        }
         return this._distance.getActual();
     }
 
     public getEye(): [number, number, number] {
+        if (this._controlMode === 'character') {
+            return this._characterCam.getEye();
+        }
         return [this.eye[0], this.eye[1], this.eye[2]];
     }
 
     public getAzimuth(): number {
-        return this._azimuth.getActual();
+        return this._controlMode === 'character' ? this._characterCam.getYaw() : this._azimuth.getActual();
     }
 
     public getElevation(): number {
-        return this._elevation.getActual();
+        return this._controlMode === 'character' ? this._characterCam.getPitch() : this._elevation.getActual();
     }
 
     public setViewAngles(azimuthRadians: number, elevationRadians?: number) {

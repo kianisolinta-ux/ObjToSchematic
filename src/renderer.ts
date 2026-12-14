@@ -7,6 +7,7 @@ import { BlockMesh } from './block_mesh';
 import { Bounds } from './bounds';
 import { BufferGenerator } from './buffer';
 import { ArcballCamera } from './camera';
+import { computeGroundedGridOffset, IBlockCollider } from './character_camera';
 import { RGBA, RGBAUtil } from './colour';
 import { AppConfig } from './config';
 import { AppRuntimeConstants } from './constants';
@@ -175,6 +176,7 @@ export type IExperimentalGpuScene =
         voxelSize: number;
         gridOffset: [number, number, number];
         enableAO: boolean;
+        collider: IBlockCollider;
         chunks: Array<{
             buffer: twgl.BufferInfo;
             numElements: number;
@@ -187,6 +189,7 @@ export type IExperimentalGpuScene =
         atlasSize: number;
         colorChart: boolean;
         useBlockLighting: boolean;
+        collider: IBlockCollider;
         chunks: Array<{
             buffer: twgl.BufferInfo;
             numElements: number;
@@ -244,6 +247,7 @@ export class Renderer {
     }) => void;
     private _blockBuffer?: twgl.BufferInfo[];
     private _blockSelectionData: Array<{ position: [number, number, number], id: number }> = [];
+    private _blockColliderKeys: Set<number> = new Set();
     private _blockInspectData: Map<number, IBlockInspectData> = new Map();
     private _assignInspectMeta?: TAssignInspectMeta;
     private _blockEditGrid: VoxelEditGrid = new VoxelEditGrid();
@@ -287,6 +291,9 @@ export class Renderer {
     };
     private _gridEnabled: boolean;
     private _meshWireframeBuffer?: RenderBuffer;
+    private _horizonGroundBuffer?: twgl.BufferInfo;
+    private _characterVerticalLinesBuffer?: twgl.BufferInfo;
+    private _characterVerticalLinesCount = 0;
 
     private _rotationGizmoEnabled: boolean = false;
     private _appliedVoxelRotation: IRotationAngles = { x: 0, y: 0, z: 0 };
@@ -385,7 +392,7 @@ export class Renderer {
         this._materialBuffers = new Map();
 
         this._gridBuffers = { x: {}, y: {}, z: {} };
-        this._gridEnabled = false;
+        this._gridEnabled = true;
 
         this._isGridComponentEnabled = {};
         this._axesEnabled = true;
@@ -553,6 +560,9 @@ export class Renderer {
     }
 
     public toggleIsGridEnabled() {
+        if (ArcballCamera.Get.isCharacterMode() && this._gridEnabled) {
+            return;
+        }
         this._gridEnabled = !this._gridEnabled;
         this.forceRedraw();
     }
@@ -703,6 +713,7 @@ export class Renderer {
             this._blockBuffer = undefined;
         }
         this._blockInspectData.clear();
+        this._blockColliderKeys.clear();
         this._assignInspectMeta = undefined;
     }
 
@@ -869,6 +880,17 @@ export class Renderer {
             }
         }
         if (Number.isFinite(minX)) {
+            const groundShiftY = Number.isFinite(minY) ? -minY : 0;
+            if (Math.abs(groundShiftY) > 1e-7) {
+                for (const b of params.buffers) {
+                    const pos = b.buffer.position.data;
+                    for (let i = 1; i < pos.length; i += 3) {
+                        pos[i] += groundShiftY;
+                    }
+                }
+                minY += groundShiftY;
+                maxY += groundShiftY;
+            }
             this._meshMonoCenter = [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5];
             this._meshMonoScale = Math.max(0.001, maxX - minX, maxY - minY, maxZ - minZ);
             this._sceneBoundsCenter = {
@@ -909,6 +931,15 @@ export class Renderer {
 
         this._modelsAvailable = 1;
         this.setModelToUse(MeshType.TriangleMesh);
+    }
+
+    private _updateVoxelGridGroundOffset(): void {
+        const vBounds = this._voxelEditGrid.getBounds();
+        if (!vBounds) {
+            return;
+        }
+        const grounded = computeGroundedGridOffset(vBounds);
+        this._gridOffset.y = grounded[1];
     }
 
     private _rebuildSpatialVoxelChunks(chunkKeys: readonly number[]): void {
@@ -1006,10 +1037,11 @@ export class Renderer {
             const voxelSize = this._voxelSize;
             const dimensions = new Vector3(0, 0, 0);
             dimensions.setFrom(params.dimensions);
+            const initialMinY = this._voxelEditGrid.getBounds()?.minY ?? 0;
 
             this._gridOffset = new Vector3(
                 dimensions.x % 2 === 0 ? 0 : -0.5,
-                dimensions.y % 2 === 0 ? 0 : -0.5,
+                0.5 - initialMinY,
                 dimensions.z % 2 === 0 ? 0 : -0.5,
             );
             dimensions.add(1);
@@ -1023,6 +1055,7 @@ export class Renderer {
         }
 
         if (!params.moreVoxelsToBuffer) {
+            this._updateVoxelGridGroundOffset();
             this._recomputeGizmoBounds();
             this._markShadowsDirty();
             this._syncGizmoDebugDataset();
@@ -1057,6 +1090,8 @@ export class Renderer {
         if (meshState.changedMeshToUse) {
             this.setModelToUse(meshState.nextMeshToUse as MeshType);
         }
+        this._updateVoxelGridGroundOffset();
+        this._recomputeGizmoBounds();
         this.forceRedraw();
     }
 
@@ -1102,6 +1137,8 @@ export class Renderer {
             const ix = Math.round(bx);
             const iy = Math.round(by);
             const iz = Math.round(bz);
+            const vKey = encodeVoxelKey(ix, iy, iz);
+            this._blockColliderKeys.add(vKey);
             const cOff = blockIdx * 96;
             const fallbackVoxel = this._voxelEditGrid.get(ix, iy, iz);
             const sourceColour: RGBA = blockColours.length >= cOff + 4 ?
@@ -1113,7 +1150,7 @@ export class Renderer {
                 } :
                 (fallbackVoxel ? { ...fallbackVoxel.colour } : { ...opaqueDummy });
             const inspectMeta = chunkInspectMeta?.[blockIdx];
-            this._blockInspectData.set(encodeVoxelKey(ix, iy, iz), {
+            this._blockInspectData.set(vKey, {
                 gridPos: [ix, iy, iz],
                 blockName: BufferGenerator.getBlockNameById(typeId) ?? 'minecraft:stone',
                 sourceColour,
@@ -1148,13 +1185,22 @@ export class Renderer {
             this._atlasSize = params.atlasSize;
 
             this._gridBuffers.y[MeshType.BlockMesh] = this._gridBuffers.y[MeshType.VoxelMesh];
+            if (Number.isFinite(this._blockBounds.min.y)) {
+                this._gridOffset.y = 0.5 - this._blockBounds.min.y;
+                if (this._voxelEditGrid.size === 0) {
+                    const bDims = this._blockBounds.getDimensions();
+                    this._gridOffset.x = Math.round(bDims.x) % 2 === 0 ? 0 : -0.5;
+                    this._gridOffset.z = Math.round(bDims.z) % 2 === 0 ? 0 : -0.5;
+                }
+            }
 
             this._modelsAvailable = 3;
             this.setModelToUse(MeshType.BlockMesh);
         }
 
-        if (!params.moreBlocksToBuffer && this._voxelEditGrid.size === 0) {
+        if (!params.moreBlocksToBuffer) {
             this._recomputeGizmoBounds();
+            this._rebuildSelectionOutline();
         }
 
         this.forceRedraw();
@@ -1193,31 +1239,20 @@ export class Renderer {
             //this._gl.enable(this._gl.DEPTH_TEST);
         }
 
-        // Draw grid
-        if (this._gridEnabled) {
-            if (ArcballCamera.Get.isAlignedWithAxis('x') && !ArcballCamera.Get.isAlignedWithAxis('y') && !ArcballCamera.Get.isUserRotating) {
-                const gridBuffer = this._gridBuffers.x[this._meshToUse];
-                if (gridBuffer !== undefined) {
-                    this._drawBuffer(this._gl.LINES, gridBuffer.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
-                        u_worldViewProjection: ArcballCamera.Get.getWorldViewProjection(),
-                    });
-                }
-            } else if (ArcballCamera.Get.isAlignedWithAxis('z') && !ArcballCamera.Get.isAlignedWithAxis('y') && !ArcballCamera.Get.isUserRotating) {
-                const gridBuffer = this._gridBuffers.z[this._meshToUse];
-                if (gridBuffer !== undefined) {
-                    this._drawBuffer(this._gl.LINES, gridBuffer.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
-                        u_worldViewProjection: ArcballCamera.Get.getWorldViewProjection(),
-                    });
-                }
-            } else {
-                const gridBuffer = this._gridBuffers.y[this._meshToUse];
-                if (gridBuffer !== undefined) {
-                    this._drawBuffer(this._gl.LINES, gridBuffer.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
-                        u_worldViewProjection: ArcballCamera.Get.getWorldViewProjection(),
-                        u_worldOffset: [0, this._sliceViewEnabled ? this._sliceHeight * this._voxelSize: 0, 0],
-                    });
-                }
-            }
+        // Draw horizon surface at y = 0 (fractal grid in Orbit mode, glassy neon-green floor in Character mode)
+        if (this._gridEnabled || ArcballCamera.Get.isCharacterMode()) {
+            const gridOffsetXZ: [number, number] = (this._meshToUse === MeshType.VoxelMesh || this._meshToUse === MeshType.BlockMesh) ?
+                [this._gridOffset.x, this._gridOffset.z] :
+                [0, 0];
+            this._drawHorizonGround(
+                ArcballCamera.Get.getWorldViewProjection(),
+                ArcballCamera.Get.getEye(),
+                this.getSceneBlockUnit(),
+                gridOffsetXZ,
+                ArcballCamera.Get.getDistance(),
+                ArcballCamera.Get.isCharacterMode(),
+                ArcballCamera.Get.isOrthographic(),
+            );
         }
 
         if (this._meshToUse === MeshType.TriangleMesh && this._isGridComponentEnabled[EDebugBufferComponents.Wireframe] && this._meshWireframeBuffer && this._meshWireframeBuffer.getCount() > 0) {
@@ -1994,6 +2029,215 @@ export class Renderer {
         return this._voxelSize;
     }
 
+    public getSceneBlockUnit(scene?: IExperimentalGpuScene | null): number {
+        if (scene) {
+            if (scene.kind === 'voxels' || scene.kind === 'blocks') {
+                return scene.voxelSize;
+            }
+            const desiredHeight = Math.max(3, Number(UI.Get?._ui?.voxelise?.components?.size?.getValue?.()) || 80);
+            return 1.0 / desiredHeight;
+        }
+        if (this._meshToUse === MeshType.VoxelMesh || this._meshToUse === MeshType.BlockMesh) {
+            return this._voxelSize;
+        }
+        if (this._meshToUse === MeshType.TriangleMesh) {
+            const desiredHeight = Math.max(3, Number(UI.Get?._ui?.voxelise?.components?.size?.getValue?.()) || 80);
+            return 1.0 / desiredHeight;
+        }
+        return 0.05;
+    }
+
+    public getActiveBlockCollider(): IBlockCollider | null {
+        if (this._meshToUse === MeshType.VoxelMesh && this._voxelEditGrid.size > 0) {
+            const gridOffset: [number, number, number] = [
+                this._gridOffset.x,
+                this._gridOffset.y,
+                this._gridOffset.z,
+            ];
+            return {
+                gridOffset,
+                hasSolidBlock: (ix: number, iy: number, iz: number) => this._voxelEditGrid.has(ix, iy, iz),
+            };
+        }
+        if (this._meshToUse === MeshType.BlockMesh && this._blockColliderKeys.size > 0) {
+            const gridOffset: [number, number, number] = [
+                this._gridOffset.x,
+                this._gridOffset.y,
+                this._gridOffset.z,
+            ];
+            return {
+                gridOffset,
+                hasSolidBlock: (ix: number, iy: number, iz: number) => this._blockColliderKeys.has(encodeVoxelKey(ix, iy, iz)),
+            };
+        }
+        return null;
+    }
+
+    public getSceneCollider(scene?: IExperimentalGpuScene | null): IBlockCollider | null {
+        if (!scene) {
+            return null;
+        }
+        if (scene.kind === 'voxels' || scene.kind === 'blocks') {
+            return scene.collider;
+        }
+        return null;
+    }
+
+    private _getOrCreateHorizonGroundBuffer(): twgl.BufferInfo {
+        const gl = this._gl;
+        if (!this._horizonGroundBuffer) {
+            this._horizonGroundBuffer = twgl.createBufferInfoFromArrays(gl, {
+                position: {
+                    numComponents: 3,
+                    data: new Float32Array([
+                        -1, 0, -1,
+                        1, 0, -1,
+                        1, 0, 1,
+                        -1, 0, 1,
+                    ]),
+                },
+                indices: {
+                    numComponents: 3,
+                    data: new Uint16Array([0, 1, 2, 0, 2, 3]),
+                },
+            });
+        }
+        return this._horizonGroundBuffer;
+    }
+
+    private _getOrCreateCharacterVerticalLinesBuffer(): twgl.BufferInfo {
+        const gl = this._gl;
+        if (!this._characterVerticalLinesBuffer) {
+            const radiusCells = 14;
+            const positions: number[] = [];
+            const colours: number[] = [];
+            for (let ix = -radiusCells; ix <= radiusCells; ++ix) {
+                for (let iz = -radiusCells; iz <= radiusCells; ++iz) {
+                    const distNorm = Math.hypot(ix, iz) / radiusCells;
+                    if (distNorm > 1.0) {
+                        continue;
+                    }
+                    const s = Math.max(0, Math.min(1, (distNorm - 0.35) / 0.65));
+                    const radialFade = 1.0 - s * s * (3.0 - 2.0 * s);
+                    const wx = ix * 4;
+                    const wz = iz * 4;
+                    positions.push(wx, 0.0, wz, wx, -1.0, wz);
+                    colours.push(
+                        0.12, 0.84, 0.42, 0.36 * radialFade,
+                        0.06, 0.52, 0.24, 0.0,
+                    );
+                }
+            }
+            this._characterVerticalLinesCount = positions.length / 3;
+            this._characterVerticalLinesBuffer = twgl.createBufferInfoFromArrays(gl, {
+                position: { numComponents: 3, data: new Float32Array(positions) },
+                colour: { numComponents: 4, data: new Float32Array(colours) },
+            });
+        }
+        return this._characterVerticalLinesBuffer;
+    }
+
+    private _drawHorizonGround(
+        wvp: twgl.m4.Mat4,
+        eyePos: readonly [number, number, number],
+        blockUnit: number,
+        gridOffsetXZ: readonly [number, number],
+        camDist: number,
+        isCharacterMode: boolean,
+        isOrthographic = false,
+    ): void {
+        const gl = this._gl;
+        const buffer = this._getOrCreateHorizonGroundBuffer();
+        const shader = ShaderManager.Get.groundProgram;
+
+        const wasCullFace = gl.isEnabled(gl.CULL_FACE);
+        const wasBlend = gl.isEnabled(gl.BLEND);
+        gl.disable(gl.CULL_FACE);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LESS);
+        gl.depthMask(false);
+        gl.enable(gl.BLEND);
+        gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+
+        const safeBlockUnit = Math.max(1e-7, blockUnit);
+        const scaleRef = Math.max(camDist, Math.abs(eyePos[1]), safeBlockUnit * 2.0);
+        const groundHalfExtent = isCharacterMode ?
+            Math.max(180.0, scaleRef * 50.0) :
+            Math.max(scaleRef * 50.0, Math.min(180.0, scaleRef * 2000.0));
+        const fadeStart = groundHalfExtent * 0.46;
+        const fadeEnd = groundHalfExtent * 0.90;
+
+        const originX = (0.5 + gridOffsetXZ[0]) * safeBlockUnit;
+        const originZ = (0.5 + gridOffsetXZ[1]) * safeBlockUnit;
+
+        if (isCharacterMode) {
+            const vLines = this._getOrCreateCharacterVerticalLinesBuffer();
+            const step4 = 4.0 * safeBlockUnit;
+            const snapX = originX + Math.round((eyePos[0] - originX) / step4) * step4;
+            const snapZ = originZ + Math.round((eyePos[2] - originZ) / step4) * step4;
+            const depthWorld = 10.0 * safeBlockUnit;
+            const modelMat = twgl.m4.scale(
+                twgl.m4.translation([snapX, 0, snapZ]),
+                [safeBlockUnit, depthWorld, safeBlockUnit],
+            );
+            const linesWvp = twgl.m4.multiply(wvp, modelMat);
+            const vShader = ShaderManager.Get.debugProgram;
+            gl.useProgram(vShader.program);
+            disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
+            twgl.setBuffersAndAttributes(gl, vShader, vLines);
+            twgl.setUniforms(vShader, {
+                u_worldViewProjection: linesWvp,
+                u_worldOffset: [0, 0, 0],
+            });
+            gl.drawArrays(gl.LINES, 0, this._characterVerticalLinesCount);
+        }
+
+        const viewScale = isOrthographic ? (camDist / 3.6) * 2.0 : camDist * 0.55;
+        const desiredCellWorld = Math.max(1e-9, viewScale * 0.055);
+        const logLevel = Math.log(desiredCellWorld / safeBlockUnit) / Math.log(4.0);
+        const baseLevel = Math.floor(logLevel);
+        const lodFrac = logLevel - baseLevel;
+        const cellSize0 = safeBlockUnit * Math.pow(4.0, baseLevel);
+
+        const anchorStep = isCharacterMode ? (16.0 * safeBlockUnit) : (cellSize0 * 256.0);
+        const anchorX = originX + Math.round((eyePos[0] - originX) / anchorStep) * anchorStep;
+        const anchorZ = originZ + Math.round((eyePos[2] - originZ) / anchorStep) * anchorStep;
+        const centerOffsetX = eyePos[0] - anchorX;
+        const centerOffsetZ = eyePos[2] - anchorZ;
+
+        gl.enable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(1.0, 1.0);
+
+        gl.useProgram(shader.program);
+        disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
+        twgl.setBuffersAndAttributes(gl, shader, buffer);
+        twgl.setUniforms(shader, {
+            u_worldViewProjection: wvp,
+            u_groundCenterXZ: [eyePos[0], eyePos[2]],
+            u_groundHalfExtent: groundHalfExtent,
+            u_centerOffsetFromAnchorXZ: [centerOffsetX, centerOffsetZ],
+            u_charCamOffsetFromAnchorXZ: [centerOffsetX, centerOffsetZ],
+            u_blockUnit: safeBlockUnit,
+            u_cellSize0: cellSize0,
+            u_lodFrac: lodFrac,
+            u_uvOffset: [0.5 + gridOffsetXZ[0], 0.5 + gridOffsetXZ[1]],
+            u_cameraPos: [eyePos[0], eyePos[1], eyePos[2]],
+            u_fadeStart: fadeStart,
+            u_fadeEnd: fadeEnd,
+            u_isCharacterMode: isCharacterMode ? 1.0 : 0.0,
+        });
+        gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+
+        gl.disable(gl.POLYGON_OFFSET_FILL);
+        gl.depthMask(true);
+        if (!wasBlend) {
+            gl.disable(gl.BLEND);
+        }
+        if (wasCullFace) {
+            gl.enable(gl.CULL_FACE);
+        }
+    }
+
     public getGizmoPivot(): Vector3 {
         return this._gizmoPivot;
     }
@@ -2255,6 +2499,7 @@ export class Renderer {
             this._maskOverlayBuffer = undefined;
         }
         if (res.boundsChanged) {
+            this._updateVoxelGridGroundOffset();
             this._recomputeGizmoBounds();
         }
         if (this._modelsAvailable >= MeshType.BlockMesh) {
@@ -2300,6 +2545,7 @@ export class Renderer {
             this._maskOverlayBuffer = undefined;
         }
         if (res.boundsChanged) {
+            this._updateVoxelGridGroundOffset();
             this._recomputeGizmoBounds();
         }
         if (this._modelsAvailable >= MeshType.BlockMesh) {
@@ -2331,6 +2577,7 @@ export class Renderer {
             this._maskOverlayBuffer = undefined;
         }
         if (res.boundsChanged) {
+            this._updateVoxelGridGroundOffset();
             this._recomputeGizmoBounds();
         }
         if (this._modelsAvailable >= MeshType.BlockMesh) {
@@ -2913,6 +3160,9 @@ export class Renderer {
         };
 
         canvas.addEventListener('mousedown', (e: MouseEvent) => {
+            if (ArcballCamera.Get.isCharacterMode()) {
+                return;
+            }
             if (e.button !== 0) {
                 return;
             }
@@ -3499,6 +3749,9 @@ export class Renderer {
         });
 
         canvas.addEventListener('mousedown', (e: MouseEvent) => {
+            if (ArcballCamera.Get.isCharacterMode()) {
+                return;
+            }
             if (e.button !== 0 || this._activeGizmoDragAxis !== null) {
                 return;
             }
@@ -3731,6 +3984,19 @@ export class Renderer {
             }
         }
         const hasBounds = Number.isFinite(minX);
+        if (hasBounds) {
+            const groundShiftY = Number.isFinite(minY) ? -minY : 0;
+            if (Math.abs(groundShiftY) > 1e-7) {
+                for (const b of buffers) {
+                    const pos = b.buffer.position.data;
+                    for (let i = 1; i < pos.length; i += 3) {
+                        pos[i] += groundShiftY;
+                    }
+                }
+                minY += groundShiftY;
+                maxY += groundShiftY;
+            }
+        }
         const monoCenter: [number, number, number] = hasBounds ?
             [(minX + maxX) * 0.5, (minY + maxY) * 0.5, (minZ + maxZ) * 0.5] :
             [0, 0, 0];
@@ -3781,12 +4047,14 @@ export class Renderer {
     }
 
     public createExperimentalSceneFromVoxels(voxelMesh: VoxelMesh, enableAO: boolean): IExperimentalGpuScene {
-        const dims = voxelMesh.getBounds().getDimensions();
+        const bounds = voxelMesh.getBounds();
+        const dims = bounds.getDimensions();
         const desiredHeight = Math.max(1, dims.y + 1);
         const voxelSize = 1.0 / desiredHeight;
+        const minY = Number.isFinite(bounds.min.y) ? bounds.min.y : 0;
         const gridOffset: [number, number, number] = [
             dims.x % 2 === 0 ? 0 : -0.5,
-            dims.y % 2 === 0 ? 0 : -0.5,
+            0.5 - minY,
             dims.z % 2 === 0 ? 0 : -0.5,
         ];
 
@@ -3817,12 +4085,17 @@ export class Renderer {
             voxelSize,
             gridOffset,
             enableAO,
+            collider: {
+                gridOffset,
+                hasSolidBlock: (ix: number, iy: number, iz: number) => grid.has(ix, iy, iz),
+            },
             chunks,
         };
     }
 
     public createExperimentalSceneFromBlocks(blockMesh: BlockMesh): IExperimentalGpuScene | null {
-        if (blockMesh.getBlocks().length === 0) {
+        const blocks = blockMesh.getBlocks();
+        if (blocks.length === 0) {
             return null;
         }
         const atlas = Atlas.load('vanilla');
@@ -3830,7 +4103,8 @@ export class Renderer {
             return null;
         }
         const voxelMesh = blockMesh.getVoxelMesh();
-        const dims = voxelMesh.getBounds().getDimensions();
+        const voxelBounds = voxelMesh.getBounds();
+        const dims = voxelBounds.getDimensions();
         const desiredHeight = Math.max(1, dims.y + 1);
         if (!voxelMesh.hasRenderParams()) {
             voxelMesh.setRenderParams({
@@ -3839,11 +4113,27 @@ export class Renderer {
             });
         }
         const voxelSize = 1.0 / desiredHeight;
+        let minBlockY = Infinity;
+        for (let i = 0; i < blocks.length; ++i) {
+            const by = blocks[i].voxel.position.y;
+            if (by < minBlockY) {
+                minBlockY = by;
+            }
+        }
+        if (!Number.isFinite(minBlockY)) {
+            minBlockY = Number.isFinite(voxelBounds.min.y) ? voxelBounds.min.y : 0;
+        }
         const gridOffset: [number, number, number] = [
             dims.x % 2 === 0 ? 0 : -0.5,
-            dims.y % 2 === 0 ? 0 : -0.5,
+            0.5 - minBlockY,
             dims.z % 2 === 0 ? 0 : -0.5,
         ];
+
+        const blockColliderKeys = new Set<number>();
+        for (let i = 0; i < blocks.length; ++i) {
+            const vp = blocks[i].voxel.position;
+            blockColliderKeys.add(encodeVoxelKey(vp.x, vp.y, vp.z));
+        }
 
         const chunks: Array<{ buffer: twgl.BufferInfo; numElements: number }> = [];
         let chunkIndex = 0;
@@ -3865,6 +4155,10 @@ export class Renderer {
             atlasSize: atlas.getAtlasSize(),
             colorChart: Boolean(blockMesh.experimentalShowHeatmap),
             useBlockLighting: Boolean(blockMesh.experimentalHasLighting),
+            collider: {
+                gridOffset,
+                hasSolidBlock: (ix: number, iy: number, iz: number) => blockColliderKeys.has(encodeVoxelKey(ix, iy, iz)),
+            },
             chunks,
         };
     }
@@ -4149,6 +4443,27 @@ export class Renderer {
                 }
                 gl.disable(gl.CULL_FACE);
             }
+        }
+
+        // Draw horizon surface at y = 0 (fractal grid in Orbit mode, glassy neon-green floor in Character mode)
+        const expIsCharacterMode = typeof camera.isCharacterMode === 'function' ? camera.isCharacterMode() : false;
+        const expIsOrthographic = typeof camera.isOrthographic === 'function' ? camera.isOrthographic() : false;
+        if (this._gridEnabled || expIsCharacterMode) {
+            const expGridOffsetXZ: [number, number] = (scene && (scene.kind === 'voxels' || scene.kind === 'blocks')) ?
+                [scene.gridOffset[0], scene.gridOffset[2]] :
+                [0, 0];
+            const expCamDist = typeof camera.getDistance === 'function' ?
+                camera.getDistance() :
+                4.0;
+            this._drawHorizonGround(
+                wvp,
+                camera.getEye(),
+                this.getSceneBlockUnit(scene),
+                expGridOffsetXZ,
+                expCamDist,
+                expIsCharacterMode,
+                expIsOrthographic,
+            );
         }
 
         // Draw XYZ origin axis overlay

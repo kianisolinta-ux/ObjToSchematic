@@ -14,6 +14,8 @@ export class MouseManager {
 
     private prevMouse: MouseState;
     private currMouse: MouseState;
+    private _lockDx = 0;
+    private _lockDy = 0;
 
     private static _instance: MouseManager;
 
@@ -32,9 +34,19 @@ export class MouseManager {
         document.addEventListener('mousemove', (e) => {
             this.onMouseMove(e);
         });
+        document.addEventListener('pointerlockchange', () => {
+            this._lockDx = 0;
+            this._lockDy = 0;
+            this.prevMouse = { ...this.currMouse };
+        });
     }
 
     public onMouseMove(e: MouseEvent) {
+        if (typeof document !== 'undefined' && document.pointerLockElement) {
+            this._lockDx += e.movementX || 0;
+            this._lockDy += -(e.movementY || 0);
+            return;
+        }
         this.currMouse = { x: e.clientX, y: e.clientY, buttons: e.buttons };
     }
 
@@ -47,6 +59,16 @@ export class MouseManager {
     }
 
     public getMouseDelta() {
+        if (typeof document !== 'undefined' && document.pointerLockElement) {
+            const delta = { dx: this._lockDx, dy: this._lockDy };
+            this._lockDx = 0;
+            this._lockDy = 0;
+            return delta;
+        }
+        if (this.prevMouse.x < 0 || this.prevMouse.y < 0) {
+            this.prevMouse = this.currMouse;
+            return { dx: 0, dy: 0 };
+        }
         const delta = {
             dx: this.currMouse.x - this.prevMouse.x,
             dy: -(this.currMouse.y - this.prevMouse.y),

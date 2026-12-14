@@ -17,6 +17,7 @@ export class ToolbarItemComponent extends BaseComponent<HTMLDivElement>  {
     private _label: string;
     private _onClick?: () => void;
     private _isActive: boolean;
+    private _isItemVisible: boolean;
     private _grow: boolean;
     private _tooltipLocKey: TLocalisedKey | null;
     private _tooltipPosition: TTooltipPosition;
@@ -25,6 +26,7 @@ export class ToolbarItemComponent extends BaseComponent<HTMLDivElement>  {
         super();
 
         this._isActive = false;
+        this._isItemVisible = true;
         this._grow = false;
 
         {
@@ -79,10 +81,24 @@ export class ToolbarItemComponent extends BaseComponent<HTMLDivElement>  {
                 this._updateStyles();
             }
         }
+
+        if (this._isVisibleDelegate !== undefined) {
+            const newIsVisible = this._isVisibleDelegate();
+            if (newIsVisible !== this._isItemVisible) {
+                this._isItemVisible = newIsVisible;
+                this._updateItemVisibility();
+            }
+        }
     }
 
     protected _onEnabledChanged(): void {
         this._updateStyles();
+    }
+
+    private _isVisibleDelegate?: () => boolean;
+    public isVisible(delegate: () => boolean) {
+        this._isVisibleDelegate = delegate;
+        return this;
     }
 
     private _isActiveDelegate?: () => boolean;
@@ -157,6 +173,14 @@ export class ToolbarItemComponent extends BaseComponent<HTMLDivElement>  {
 
     public override finalise(): void {
         this._updateStyles();
+        this._updateItemVisibility();
+    }
+
+    private _updateItemVisibility() {
+        const el = document.getElementById(this._getId());
+        if (el) {
+            el.style.display = this._isItemVisible ? '' : 'none';
+        }
     }
 
     private _getSVGElement() {

@@ -15,6 +15,7 @@ import {
 import { FallableBehaviour } from '../block_mesh';
 import { filterBlockNamesByMaterialStyle, TMaterialFilter } from '../block_styles';
 import { ArcballCamera } from '../camera';
+import { ICharacterMoveInput } from '../character_camera';
 import {
     IColorChartBlockCandidate,
     IColorChartBlockEntry,
@@ -74,6 +75,7 @@ import { computeVoxelPostControlState } from '../voxel_post_helpers';
 import { TMorphMode, TVoxelMirrorAxis } from '../voxel_postprocess';
 import { TVoxelisers } from '../voxelisers/voxelisers';
 import { PreviewParams, TReplaceMode, TReplaceScope } from '../worker_types';
+import { CharacterPhysicsHUD } from './character_physics_hud';
 import { ButtonComponent } from './components/button';
 import { CheckboxComponent } from './components/checkbox';
 import { ComboboxComponent } from './components/combobox';
@@ -999,10 +1001,10 @@ export class UI {
                             Renderer.Get.toggleIsGridEnabled();
                         })
                         .isActive(() => {
-                            return Renderer.Get.isGridEnabled();
+                            return ArcballCamera.Get.isCharacterMode() || Renderer.Get.isGridEnabled();
                         })
                         .isEnabled(() => {
-                            return Renderer.Get.getActiveMeshType() !== MeshType.None;
+                            return !ArcballCamera.Get.isCharacterMode();
                         })
                         .setTooltip('toolbar.toggle_grid', 'bottom'),
                     'axes': new ToolbarItemComponent({ id: 'axes', iconSVG: AppIcons.AXES })
@@ -1115,9 +1117,28 @@ export class UI {
                         .isActive(() => {
                             return ArcballCamera.Get.isOrthographic();
                         })
+                        .isEnabled(() => {
+                            return !ArcballCamera.Get.isCharacterMode();
+                        })
+                        .isVisible(() => {
+                            return !ArcballCamera.Get.isCharacterMode();
+                        })
                         .setTooltip('toolbar.orthographic_camera', 'bottom'),
+                    'character': new ToolbarItemComponent({ id: 'charcam', iconSVG: AppIcons.CHARACTER_CAMERA })
+                        .onClick(() => {
+                            const nextMode = ArcballCamera.Get.toggleControlMode();
+                            if (nextMode === 'character') {
+                                ArcballCamera.Get.requestCharacterPointerLock();
+                            } else {
+                                ArcballCamera.Get.exitCharacterPointerLock();
+                            }
+                        })
+                        .isActive(() => {
+                            return ArcballCamera.Get.isCharacterMode();
+                        })
+                        .setTooltip('toolbar.character_camera', 'bottom'),
                 },
-                componentOrder: ['perspective', 'orthographic'],
+                componentOrder: ['perspective', 'orthographic', 'character'],
             },
             'preview': {
                 components: {
@@ -1188,6 +1209,9 @@ export class UI {
     };
     private _autoAssignScheduler!: IAutoAssignScheduler;
     private _activeSidebarSections = new Set<TSidebarSectionId>();
+    private _heldMoveKeys = new Set<string>();
+    private _lastSpaceDownMs = 0;
+    private _pendingToggleFlight = false;
 
     private _toggleCameraSettings() {
         const opening = !this._isCameraSettingsOpen;
@@ -1419,7 +1443,9 @@ export class UI {
         }
 
         const canvasColumn = UIUtil.getElementById('col-canvas');
-        if (PaintingPanel.Get.isCanvasEditorOpen()) {
+        if (ArcballCamera.Get.isCharacterMode()) {
+            canvasColumn.style.cursor = ArcballCamera.Get.isCharacterPointerLookActive() ? 'none' : 'pointer';
+        } else if (PaintingPanel.Get.isCanvasEditorOpen()) {
             canvasColumn.style.cursor = 'default';
         } else if (
             ArcballCamera.Get.isUserRotating ||
@@ -1453,7 +1479,14 @@ export class UI {
         this._syncSliceReadout();
         this._syncMonochromeToolbarState();
         this._syncLightingAvailabilityIfChanged();
-        ExperimentalModeManager.Get.syncCameraUI();
+        if (ExperimentalModeManager.Get.isActive()) {
+            ExperimentalModeManager.Get.syncCameraUI();
+        } else {
+            CharacterPhysicsHUD.Get.sync(
+                ArcballCamera.Get.isCharacterMode(),
+                ArcballCamera.Get.getCharacterState(),
+            );
+        }
         if (this._lastColorChartInspectKey && !Renderer.Get.isColorChartEnabled()) {
             this._hideColorChartInspector();
         }
@@ -1910,6 +1943,7 @@ export class UI {
         this._refreshColorChartInspectorTranslations();
         this._refreshLightingSectionTranslations();
         ExperimentalModeManager.Get.refreshTranslations();
+        CharacterPhysicsHUD.Get.refreshTranslations();
 
         AppConsole.success(LOC('settings.changed_language'));
     }
@@ -2319,16 +2353,56 @@ export class UI {
         this._registerLightingEvents();
 
         if (typeof window !== 'undefined') {
+            const moveKeyCodes = new Set([
+                'KeyW', 'KeyA', 'KeyS', 'KeyD',
+                'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+                'ShiftLeft', 'ShiftRight',
+                'Space',
+                'ControlLeft', 'ControlRight',
+            ]);
+            const isEditableTarget = () => {
+                const activeEl = document.activeElement as HTMLElement | null;
+                if (!activeEl) {
+                    return false;
+                }
+                const tag = activeEl.tagName;
+                return tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl.isContentEditable;
+            };
+            const isCharacterInputActive = () => {
+                return ExperimentalModeManager.Get.isActive() ?
+                    ExperimentalModeManager.Get.isActiveCameraInCharacterMode() :
+                    ArcballCamera.Get.isCharacterMode();
+            };
+
             window.addEventListener('keydown', (e: KeyboardEvent) => {
-                if (!Renderer.Get.isSliceViewerEnabled()) {
+                if (isEditableTarget()) {
                     return;
                 }
-                const activeEl = document.activeElement as HTMLElement | null;
-                if (activeEl) {
-                    const tag = activeEl.tagName;
-                    if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl.isContentEditable) {
-                        return;
+                const charActive = isCharacterInputActive();
+                if (moveKeyCodes.has(e.code) && !e.metaKey && !e.altKey) {
+                    this._heldMoveKeys.add(e.code);
+                    if (charActive) {
+                        if (e.code === 'Space' && !e.repeat) {
+                            const nowMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+                            if (nowMs - this._lastSpaceDownMs <= 300) {
+                                this._pendingToggleFlight = true;
+                                this._lastSpaceDownMs = 0;
+                            } else {
+                                this._lastSpaceDownMs = nowMs;
+                            }
+                        }
+                        if (
+                            e.code.startsWith('Arrow') ||
+                            e.code === 'Space' ||
+                            ((e.ctrlKey || this._heldMoveKeys.has('ControlLeft') || this._heldMoveKeys.has('ControlRight')) &&
+                                (e.code === 'KeyA' || e.code === 'KeyS' || e.code === 'KeyD'))
+                        ) {
+                            e.preventDefault();
+                        }
                     }
+                }
+                if (!Renderer.Get.isSliceViewerEnabled()) {
+                    return;
                 }
                 if (e.key === '[' || e.code === 'BracketLeft') {
                     e.preventDefault();
@@ -2340,7 +2414,41 @@ export class UI {
                     this._syncSliceReadout(true);
                 }
             });
+
+            window.addEventListener('keyup', (e: KeyboardEvent) => {
+                this._heldMoveKeys.delete(e.code);
+                if (e.code === 'Space' && !isEditableTarget() && isCharacterInputActive()) {
+                    e.preventDefault();
+                }
+            });
+
+            window.addEventListener('blur', () => {
+                this._heldMoveKeys.clear();
+                this._lastSpaceDownMs = 0;
+                this._pendingToggleFlight = false;
+            });
         }
+    }
+
+    public consumeCharacterMoveInput(): ICharacterMoveInput {
+        const toggleFlight = this._pendingToggleFlight;
+        this._pendingToggleFlight = false;
+
+        const activeEl = typeof document !== 'undefined' ? (document.activeElement as HTMLElement | null) : null;
+        if (activeEl) {
+            const tag = activeEl.tagName;
+            if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl.isContentEditable) {
+                return { forward: 0, strafe: 0, sprint: false, jump: false, crouch: false, toggleFlight: false };
+            }
+        }
+        const forward = (this._heldMoveKeys.has('KeyW') || this._heldMoveKeys.has('ArrowUp') ? 1 : 0) -
+            (this._heldMoveKeys.has('KeyS') || this._heldMoveKeys.has('ArrowDown') ? 1 : 0);
+        const strafe = (this._heldMoveKeys.has('KeyD') || this._heldMoveKeys.has('ArrowRight') ? 1 : 0) -
+            (this._heldMoveKeys.has('KeyA') || this._heldMoveKeys.has('ArrowLeft') ? 1 : 0);
+        const sprint = this._heldMoveKeys.has('ShiftLeft') || this._heldMoveKeys.has('ShiftRight');
+        const jump = this._heldMoveKeys.has('Space');
+        const crouch = this._heldMoveKeys.has('ControlLeft') || this._heldMoveKeys.has('ControlRight');
+        return { forward, strafe, sprint, jump, crouch, toggleFlight };
     }
 
     public get layout() {

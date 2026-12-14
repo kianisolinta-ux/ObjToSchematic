@@ -111,6 +111,16 @@ export namespace AppIcons {
         </svg>
     `;
 
+    export const CHARACTER_CAMERA = `
+        <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-walk" width="44" height="44" viewBox="0 0 24 24" stroke-width="1.5" stroke="#00abfb" fill="none" stroke-linecap="round" stroke-linejoin="round" id="character-camera-svg">
+            <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
+            <circle cx="13" cy="4" r="1" />
+            <path d="M7 21l3 -4" />
+            <path d="M16 21l-2 -4l-3 -3l1 -6" />
+            <path d="M6 12l2 -3l4 -1l3 3l3 1" />
+        </svg>
+    `;
+
     export const MAGNET = `
         <svg xmlns="http://www.w3.org/2000/svg" class="icon icon-tabler icon-tabler-magnet" width="44" height="44" viewBox="0 0 24 24" stroke-width="1.5" stroke="#00abfb" fill="none" stroke-linecap="round" stroke-linejoin="round" id="magnet-svg">
             <path stroke="none" d="M0 0h24v24H0z" fill="none"/>
