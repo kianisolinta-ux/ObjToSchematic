@@ -83,6 +83,7 @@ export class SmoothVariable {
     private _smoothing: number;
     private _min: number;
     private _max: number;
+    private _logSpace: boolean;
 
     public constructor(value: number, smoothing: number) {
         this._actual = value;
@@ -90,11 +91,16 @@ export class SmoothVariable {
         this._smoothing = smoothing;
         this._min = -Infinity;
         this._max = Infinity;
+        this._logSpace = false;
     }
 
     public setClamp(min: number, max: number) {
         this._min = min;
         this._max = max;
+    }
+
+    public setLogSpace(enabled: boolean) {
+        this._logSpace = enabled;
     }
 
     public addToTarget(delta: number) {
@@ -110,10 +116,24 @@ export class SmoothVariable {
     }
 
     public tick() {
+        if (this._logSpace && this._actual > 0 && this._target > 0) {
+            const ratio = this._target / this._actual;
+            if (!Number.isFinite(ratio) || ratio <= 0 || Math.abs(ratio - 1.0) <= 0.0005) {
+                this._actual = this._target;
+            } else {
+                const next = this._actual * Math.pow(ratio, this._smoothing);
+                this._actual = clamp(next, this._min, this._max);
+            }
+            return;
+        }
         this._actual += (this._target - this._actual) * this._smoothing;
     }
 
     public isMoving(): boolean {
+        if (this._logSpace && this._actual > 0 && this._target > 0) {
+            const ratio = this._target / this._actual;
+            return !Number.isFinite(ratio) || Math.abs(ratio - 1.0) > 0.0005;
+        }
         const tol = Math.min(0.00005, Math.max(1e-10, Math.abs(this._actual) * 0.0005));
         return Math.abs(this._target - this._actual) > tol;
     }
@@ -150,10 +170,10 @@ export class SmoothVectorVariable {
         this._actual.add(Vector3.sub(this._target, this._actual).mulScalar(this._smoothing));
     }
 
-    public isMoving(): boolean {
-        return Math.abs(this._target.x - this._actual.x) > 0.00005 ||
-            Math.abs(this._target.y - this._actual.y) > 0.00005 ||
-            Math.abs(this._target.z - this._actual.z) > 0.00005;
+    public isMoving(tolerance = 0.00005): boolean {
+        return Math.abs(this._target.x - this._actual.x) > tolerance ||
+            Math.abs(this._target.y - this._actual.y) > tolerance ||
+            Math.abs(this._target.z - this._actual.z) > tolerance;
     }
 
     public getActual() {

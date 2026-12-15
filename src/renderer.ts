@@ -7,6 +7,7 @@ import { BlockMesh } from './block_mesh';
 import { Bounds } from './bounds';
 import { BufferGenerator } from './buffer';
 import { ArcballCamera } from './camera';
+import { computeOriginAxisWorldScale, MIN_ORBIT_DISTANCE, ORIGIN_AXIS_ARROW_LENGTH } from './camera_scale';
 import { computeGroundedGridOffset, IBlockCollider } from './character_camera';
 import { RGBA, RGBAUtil } from './colour';
 import { AppConfig } from './config';
@@ -410,9 +411,9 @@ export class Renderer {
             { name: 'position', numComponents: 3 },
             { name: 'colour', numComponents: 4 },
         ]);
-        this._axisBuffer.add(DebugGeometryTemplates.arrow(new Vector3(0, 0, 0), new Vector3(0.125, 0, 0), { r: 0.96, g: 0.21, b: 0.32, a: 1.0 }));
-        this._axisBuffer.add(DebugGeometryTemplates.arrow(new Vector3(0, 0, 0), new Vector3(0, 0.125, 0), { r: 0.44, g: 0.64, b: 0.11, a: 1.0 }));
-        this._axisBuffer.add(DebugGeometryTemplates.arrow(new Vector3(0, 0, 0), new Vector3(0, 0, 0.125), { r: 0.18, g: 0.52, b: 0.89, a: 1.0 }));
+        this._axisBuffer.add(DebugGeometryTemplates.arrow(new Vector3(0, 0, 0), new Vector3(ORIGIN_AXIS_ARROW_LENGTH, 0, 0), { r: 0.96, g: 0.21, b: 0.32, a: 1.0 }));
+        this._axisBuffer.add(DebugGeometryTemplates.arrow(new Vector3(0, 0, 0), new Vector3(0, ORIGIN_AXIS_ARROW_LENGTH, 0), { r: 0.44, g: 0.64, b: 0.11, a: 1.0 }));
+        this._axisBuffer.add(DebugGeometryTemplates.arrow(new Vector3(0, 0, 0), new Vector3(0, 0, ORIGIN_AXIS_ARROW_LENGTH), { r: 0.18, g: 0.52, b: 0.89, a: 1.0 }));
 
         const resizeObserver = new ResizeObserver(() => {
             this.forceRedraw();
@@ -1245,7 +1246,7 @@ export class Renderer {
                 [this._gridOffset.x, this._gridOffset.z] :
                 [0, 0];
             this._drawHorizonGround(
-                ArcballCamera.Get.getWorldViewProjection(),
+                ArcballCamera.Get,
                 ArcballCamera.Get.getEye(),
                 this.getSceneBlockUnit(),
                 gridOffsetXZ,
@@ -1287,12 +1288,10 @@ export class Renderer {
         }
 
         if (visibility.showOriginArrows) {
-            this._gl.disable(this._gl.DEPTH_TEST);
-            this._drawBuffer(this._gl.LINES, this._axisBuffer.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
-                u_worldViewProjection: ArcballCamera.Get.getWorldViewProjection(),
-                u_worldOffset: visibility.showRotationCircles ? this._gizmoPivot.toArray() : [0, 0, 0],
-            });
-            this._gl.enable(this._gl.DEPTH_TEST);
+            const pivot: readonly [number, number, number] = visibility.showRotationCircles ?
+                [this._gizmoPivot.x, this._gizmoPivot.y, this._gizmoPivot.z] :
+                [0, 0, 0];
+            this._drawOriginAxes(ArcballCamera.Get, pivot);
         }
     }
 
@@ -2137,8 +2136,42 @@ export class Renderer {
         return this._characterVerticalLinesBuffer;
     }
 
+    private _drawOriginAxes(
+        camera: ICameraUniformProvider,
+        pivot: readonly [number, number, number] = [0, 0, 0],
+    ): void {
+        const isCharMode = typeof camera.isCharacterMode === 'function' ? camera.isCharacterMode() : false;
+        const dist = typeof camera.getDistance === 'function' ? camera.getDistance() : 4.0;
+        const worldScale = computeOriginAxisWorldScale(dist, isCharMode);
+        const hasRelWvp = typeof camera.getRelativeWorldViewProjection === 'function';
+        const wvp = hasRelWvp ?
+            camera.getRelativeWorldViewProjection!(pivot, worldScale) :
+            camera.getWorldViewProjection();
+
+        this._gl.disable(this._gl.DEPTH_TEST);
+        this._drawBuffer(this._gl.LINES, this._axisBuffer.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
+            u_worldViewProjection: wvp,
+            u_worldOffset: hasRelWvp ? [0, 0, 0] : [pivot[0], pivot[1], pivot[2]],
+        });
+        this._gl.enable(this._gl.DEPTH_TEST);
+    }
+
+    private _wrapAnchoredCells(
+        worldCoord: number,
+        originCoord: number,
+        unitSize: number,
+        periodCells: number,
+    ): number {
+        const originCells = originCoord / unitSize;
+        const deltaCells = Math.abs(worldCoord - originCoord) / unitSize;
+        const exactCells = deltaCells < 1e13 ?
+            (worldCoord - originCoord) / unitSize :
+            (Math.abs(originCells) < 1e13 ? ((worldCoord / unitSize) - originCells) : (worldCoord / unitSize));
+        return exactCells - Math.round(exactCells / periodCells) * periodCells;
+    }
+
     private _drawHorizonGround(
-        wvp: twgl.m4.Mat4,
+        camera: ICameraUniformProvider,
         eyePos: readonly [number, number, number],
         blockUnit: number,
         gridOffsetXZ: readonly [number, number],
@@ -2160,12 +2193,13 @@ export class Renderer {
         gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
 
         const safeBlockUnit = Math.max(1e-7, blockUnit);
-        const scaleRef = Math.max(camDist, Math.abs(eyePos[1]), safeBlockUnit * 2.0);
+        const safeDist = Math.max(MIN_ORBIT_DISTANCE, camDist);
+        const scaleRef = isCharacterMode ?
+            Math.max(safeDist, Math.abs(eyePos[1]), safeBlockUnit * 2.0) :
+            Math.max(safeDist, Math.abs(eyePos[1]));
         const groundHalfExtent = isCharacterMode ?
             Math.max(180.0, scaleRef * 50.0) :
-            Math.max(scaleRef * 50.0, Math.min(180.0, scaleRef * 2000.0));
-        const fadeStart = groundHalfExtent * 0.46;
-        const fadeEnd = groundHalfExtent * 0.90;
+            scaleRef * 50.0;
 
         const originX = (0.5 + gridOffsetXZ[0]) * safeBlockUnit;
         const originZ = (0.5 + gridOffsetXZ[1]) * safeBlockUnit;
@@ -2180,7 +2214,7 @@ export class Renderer {
                 twgl.m4.translation([snapX, 0, snapZ]),
                 [safeBlockUnit, depthWorld, safeBlockUnit],
             );
-            const linesWvp = twgl.m4.multiply(wvp, modelMat);
+            const linesWvp = twgl.m4.multiply(camera.getWorldViewProjection(), modelMat);
             const vShader = ShaderManager.Get.debugProgram;
             gl.useProgram(vShader.program);
             disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
@@ -2192,18 +2226,29 @@ export class Renderer {
             gl.drawArrays(gl.LINES, 0, this._characterVerticalLinesCount);
         }
 
-        const viewScale = isOrthographic ? (camDist / 3.6) * 2.0 : camDist * 0.55;
-        const desiredCellWorld = Math.max(1e-9, viewScale * 0.055);
+        const viewScale = isOrthographic ? (safeDist / 3.6) * 2.0 : safeDist * 0.55;
+        const desiredCellWorld = Math.max(MIN_ORBIT_DISTANCE * 0.01, groundHalfExtent / 1e6, viewScale * 0.055);
         const logLevel = Math.log(desiredCellWorld / safeBlockUnit) / Math.log(4.0);
         const baseLevel = Math.floor(logLevel);
         const lodFrac = logLevel - baseLevel;
-        const cellSize0 = safeBlockUnit * Math.pow(4.0, baseLevel);
+        const cellSize0 = Math.max(Number.MIN_VALUE, safeBlockUnit * Math.pow(4.0, baseLevel));
 
-        const anchorStep = isCharacterMode ? (16.0 * safeBlockUnit) : (cellSize0 * 256.0);
-        const anchorX = originX + Math.round((eyePos[0] - originX) / anchorStep) * anchorStep;
-        const anchorZ = originZ + Math.round((eyePos[2] - originZ) / anchorStep) * anchorStep;
-        const centerOffsetX = eyePos[0] - anchorX;
-        const centerOffsetZ = eyePos[2] - anchorZ;
+        const centerOffsetCellsX = isCharacterMode ?
+            this._wrapAnchoredCells(eyePos[0], originX, safeBlockUnit, 16.0) :
+            this._wrapAnchoredCells(eyePos[0], originX, cellSize0, 256.0);
+        const centerOffsetCellsZ = isCharacterMode ?
+            this._wrapAnchoredCells(eyePos[2], originZ, safeBlockUnit, 16.0) :
+            this._wrapAnchoredCells(eyePos[2], originZ, cellSize0, 256.0);
+
+        const wvp = typeof camera.getRelativeWorldViewProjection === 'function' ?
+            camera.getRelativeWorldViewProjection([eyePos[0], 0.0, eyePos[2]], groundHalfExtent) :
+            twgl.m4.multiply(
+                camera.getWorldViewProjection(),
+                twgl.m4.scale(
+                    twgl.m4.translation([eyePos[0], 0.0, eyePos[2]]),
+                    [groundHalfExtent, 1.0, groundHalfExtent],
+                ),
+            );
 
         gl.enable(gl.POLYGON_OFFSET_FILL);
         gl.polygonOffset(1.0, 1.0);
@@ -2213,17 +2258,12 @@ export class Renderer {
         twgl.setBuffersAndAttributes(gl, shader, buffer);
         twgl.setUniforms(shader, {
             u_worldViewProjection: wvp,
-            u_groundCenterXZ: [eyePos[0], eyePos[2]],
-            u_groundHalfExtent: groundHalfExtent,
-            u_centerOffsetFromAnchorXZ: [centerOffsetX, centerOffsetZ],
-            u_charCamOffsetFromAnchorXZ: [centerOffsetX, centerOffsetZ],
-            u_blockUnit: safeBlockUnit,
-            u_cellSize0: cellSize0,
+            u_halfExtentInCells: groundHalfExtent / cellSize0,
+            u_centerOffsetInCells: [centerOffsetCellsX, centerOffsetCellsZ],
             u_lodFrac: lodFrac,
-            u_uvOffset: [0.5 + gridOffsetXZ[0], 0.5 + gridOffsetXZ[1]],
-            u_cameraPos: [eyePos[0], eyePos[1], eyePos[2]],
-            u_fadeStart: fadeStart,
-            u_fadeEnd: fadeEnd,
+            u_charHalfExtentBlocks: groundHalfExtent / safeBlockUnit,
+            u_charOffsetInBlocks: [centerOffsetCellsX, centerOffsetCellsZ],
+            u_camHeightInBlocks: eyePos[1] / safeBlockUnit,
             u_isCharacterMode: isCharacterMode ? 1.0 : 0.0,
         });
         gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
@@ -4456,7 +4496,7 @@ export class Renderer {
                 camera.getDistance() :
                 4.0;
             this._drawHorizonGround(
-                wvp,
+                camera,
                 camera.getEye(),
                 this.getSceneBlockUnit(scene),
                 expGridOffsetXZ,
@@ -4467,12 +4507,7 @@ export class Renderer {
         }
 
         // Draw XYZ origin axis overlay
-        gl.disable(gl.DEPTH_TEST);
-        this._drawBuffer(gl.LINES, this._axisBuffer.getWebGLBuffer(), ShaderManager.Get.debugProgram, {
-            u_worldViewProjection: wvp,
-            u_worldOffset: [0, 0, 0],
-        });
-        gl.enable(gl.DEPTH_TEST);
+        this._drawOriginAxes(camera, [0, 0, 0]);
 
         if (targetCanvas.width !== targetW || targetCanvas.height !== targetH) {
             targetCanvas.width = targetW;

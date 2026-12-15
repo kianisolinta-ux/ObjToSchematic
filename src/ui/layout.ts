@@ -75,6 +75,7 @@ import { computeVoxelPostControlState } from '../voxel_post_helpers';
 import { TMorphMode, TVoxelMirrorAxis } from '../voxel_postprocess';
 import { TVoxelisers } from '../voxelisers/voxelisers';
 import { PreviewParams, TReplaceMode, TReplaceScope } from '../worker_types';
+import { bindCameraScaleHud, buildCameraScaleHudHTML, ICameraScaleHudBinding } from './camera_scale_hud';
 import { CharacterPhysicsHUD } from './character_physics_hud';
 import { ButtonComponent } from './components/button';
 import { CheckboxComponent } from './components/checkbox';
@@ -116,6 +117,9 @@ export interface ToolbarGroup {
 }
 
 export class UI {
+    private _scaleHudEl: HTMLElement | null = null;
+    private _scaleHudBinding: ICameraScaleHudBinding | null = null;
+
     /* Singleton */
     private static _instance: UI;
     public static get Get() {
@@ -1480,8 +1484,11 @@ export class UI {
         this._syncMonochromeToolbarState();
         this._syncLightingAvailabilityIfChanged();
         if (ExperimentalModeManager.Get.isActive()) {
+            this._scaleHudEl?.classList.add('hide');
             ExperimentalModeManager.Get.syncCameraUI();
         } else {
+            this._scaleHudEl?.classList.remove('hide');
+            this._scaleHudBinding?.sync();
             CharacterPhysicsHUD.Get.sync(
                 ArcballCamera.Get.isCharacterMode(),
                 ArcballCamera.Get.getCharacterState(),
@@ -1632,6 +1639,23 @@ export class UI {
                 document.body.insertAdjacentHTML('beforeend', this._getColorChartInspectorHTML());
                 document.body.insertAdjacentHTML('beforeend', this._getLightSettingsModalHTML());
                 this.setPreviewAvailable(this._isPreviewAvailable);
+            }
+        }
+
+        // Build bottom-left camera scale HUD inside #col-canvas
+        {
+            const colCanvas = UIUtil.getElementById('col-canvas');
+            const wrapper = document.createElement('div');
+            wrapper.innerHTML = buildCameraScaleHudHTML(undefined, false).trim();
+            const hudEl = wrapper.firstElementChild as HTMLElement | null;
+            if (hudEl) {
+                colCanvas.appendChild(hudEl);
+                this._scaleHudEl = hudEl;
+                this._scaleHudBinding = bindCameraScaleHud(hudEl, {
+                    getScale: () => ArcballCamera.Get.getScale(),
+                    setScale: (scale) => ArcballCamera.Get.setScale(scale),
+                    isCharacterMode: () => ArcballCamera.Get.isCharacterMode(),
+                });
             }
         }
 
@@ -1944,6 +1968,7 @@ export class UI {
         this._refreshLightingSectionTranslations();
         ExperimentalModeManager.Get.refreshTranslations();
         CharacterPhysicsHUD.Get.refreshTranslations();
+        this._scaleHudBinding?.refreshTranslations();
 
         AppConsole.success(LOC('settings.changed_language'));
     }

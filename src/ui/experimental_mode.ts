@@ -133,6 +133,7 @@ import { download, downloadAsZip } from '../util/file_util';
 import { VoxelMesh } from '../voxel_mesh';
 import { deriveModelNameFromVoxelFilename, parseVoxelModelJson, serializeVoxelModel } from '../voxel_model_io';
 import { ALL_VOXEL_ROTATION_ALGORITHMS } from '../voxel_rotate_types';
+import { bindCameraScaleHud, buildCameraScaleHudHTML, ICameraScaleHudBinding } from './camera_scale_hud';
 import { CharacterPhysicsHUD } from './character_physics_hud';
 import { loadExperimentalWorkspaceState, saveExperimentalWorkspaceState } from './experimental_storage';
 import { AppIcons } from './icons';
@@ -224,6 +225,7 @@ export class ExperimentalModeManager {
     private _didModifyRenderer = false;
     private _activeCameraPanelId: string | null = null;
     private _cameraEntries: Map<string, IExperimentalCameraEntry> = new Map();
+    private _scaleHudBindings: Map<string, ICameraScaleHudBinding> = new Map();
     private _gpuScenesByKey: Map<string, ICachedExperimentalScene> = new Map();
     private _activeCameraDragPanelId: string | null = null;
     private _lastTextureRevision = -1;
@@ -469,6 +471,7 @@ export class ExperimentalModeManager {
         }
 
         const activeEntry = activeCamId ? this._cameraEntries.get(activeCamId) : undefined;
+        this._scaleHudBindings.forEach((binding) => binding.sync());
         CharacterPhysicsHUD.Get.sync(
             Boolean(activeEntry && activeEntry.camera.isCharacterMode()),
             activeEntry?.camera.getCharacterState(),
@@ -532,6 +535,7 @@ export class ExperimentalModeManager {
         });
 
         const activeEntry = activeCamId ? this._cameraEntries.get(activeCamId) : undefined;
+        this._scaleHudBindings.forEach((binding) => binding.sync());
         CharacterPhysicsHUD.Get.sync(
             Boolean(activeEntry && activeEntry.camera.isCharacterMode()),
             activeEntry?.camera.getCharacterState(),
@@ -2298,6 +2302,7 @@ export class ExperimentalModeManager {
                             </button>
                         </div>
                     </div>
+                    ${buildCameraScaleHudHTML(panelId, true)}
                 </div>
             `;
         }
@@ -3017,6 +3022,23 @@ export class ExperimentalModeManager {
 
     private _wireCameraPanelEvents(): void {
         if (!this._rootEl) return;
+
+        this._scaleHudBindings.clear();
+        this._rootEl.querySelectorAll<HTMLElement>('.camera-scale-hud[data-panel-id]').forEach((hudEl) => {
+            const panelId = hudEl.dataset.panelId;
+            if (!panelId) return;
+            const entry = this._ensureCameraEntry(panelId);
+            const binding = bindCameraScaleHud(hudEl, {
+                getScale: () => entry.camera.getScale(),
+                setScale: (scale) => {
+                    this._activeCameraPanelId = panelId;
+                    entry.camera.setScale(scale);
+                    entry.dirty = true;
+                },
+                isCharacterMode: () => entry.camera.isCharacterMode(),
+            });
+            this._scaleHudBindings.set(panelId, binding);
+        });
 
         this._rootEl.querySelectorAll<HTMLElement>('.exp-camera-controls').forEach((toolbar) => {
             toolbar.addEventListener('mousedown', (e) => e.stopPropagation());

@@ -1,4 +1,4 @@
-precision mediump float;
+precision highp float;
 
 uniform bool u_ambientOcclusion;
 uniform float u_globalAlpha;

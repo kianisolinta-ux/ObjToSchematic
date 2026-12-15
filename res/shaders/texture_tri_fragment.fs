@@ -1,4 +1,4 @@
-precision mediump float;
+precision highp float;
 
 uniform vec3 u_lightWorldPos;
 uniform vec3 u_cameraDir;

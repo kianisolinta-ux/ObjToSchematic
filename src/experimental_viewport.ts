@@ -1,7 +1,16 @@
 import { m4, v3 } from 'twgl.js';
 
 import {
+    cameraScaleToDistance,
+    clampOrbitDistance,
+    distanceToCameraScale,
+    MAX_ORBIT_DISTANCE,
+    MIN_ORBIT_DISTANCE,
+} from './camera_scale';
+import {
+    CHARACTER_DEFAULT_FOV_DEGREES,
     CharacterCameraController,
+    getCharacterPhysicsSettings,
     IBlockCollider,
     ICharacterMoveInput,
     TCameraControlMode,
@@ -14,6 +23,7 @@ import { Vector3 } from './vector';
 export interface ICameraUniformProvider {
     setAspect(aspect: number): void;
     getWorldViewProjection(): m4.Mat4;
+    getRelativeWorldViewProjection?(worldOffset?: readonly [number, number, number], worldScale?: number): m4.Mat4;
     getWorldInverseTranspose(): m4.Mat4;
     getCameraPosition(azimuthOffset: number, elevationOffset: number): Vector3;
     getCameraDirection(): Vector3;
@@ -79,7 +89,8 @@ export class ViewportCamera implements ICameraUniformProvider {
         );
 
         this._elevation.setClamp(0.001, Math.PI - 0.001);
-        this._distance.setClamp(1e-6, 1e12);
+        this._distance.setClamp(MIN_ORBIT_DISTANCE, MAX_ORBIT_DISTANCE);
+        this._distance.setLogSpace(true);
         this._recomputeEye();
     }
 
@@ -331,10 +342,11 @@ export class ViewportCamera implements ICameraUniformProvider {
             }
         }
 
+        const panTol = Math.min(0.00001, Math.max(MIN_ORBIT_DISTANCE, this._distance.getActual() * 1e-6));
         if (this.isUserTranslating) {
             const currentDist = this._distance.getTarget();
             const panFactor = AppConfig.Get.CAMERA_SENSITIVITY_PAN * (
-                Math.max(currentDist, 1e-7) / AppConfig.Get.CAMERA_DEFAULT_DISTANCE_UNITS
+                Math.max(currentDist, MIN_ORBIT_DISTANCE) / AppConfig.Get.CAMERA_DEFAULT_DISTANCE_UNITS
             );
             const my = mouseDelta.dy * panFactor;
             const mx = mouseDelta.dx * panFactor;
@@ -357,19 +369,19 @@ export class ViewportCamera implements ICameraUniformProvider {
             );
             this._target.addToTarget(panStep);
         } else if (
-            Math.abs(this._panVelocity.x) > 0.00001 ||
-            Math.abs(this._panVelocity.y) > 0.00001 ||
-            Math.abs(this._panVelocity.z) > 0.00001
+            Math.abs(this._panVelocity.x) > panTol ||
+            Math.abs(this._panVelocity.y) > panTol ||
+            Math.abs(this._panVelocity.z) > panTol
         ) {
             this._target.addToTarget(this._panVelocity);
             this._panVelocity.mulScalar(0.65);
-            if (Math.abs(this._panVelocity.x) < 0.00001) this._panVelocity.x = 0;
-            if (Math.abs(this._panVelocity.y) < 0.00001) this._panVelocity.y = 0;
-            if (Math.abs(this._panVelocity.z) < 0.00001) this._panVelocity.z = 0;
+            if (Math.abs(this._panVelocity.x) < panTol) this._panVelocity.x = 0;
+            if (Math.abs(this._panVelocity.y) < panTol) this._panVelocity.y = 0;
+            if (Math.abs(this._panVelocity.z) < panTol) this._panVelocity.z = 0;
         }
 
         if (Math.abs(this._zoomVelocity) > 0.00001) {
-            const currentDist = Math.max(this._distance.getTarget(), 1e-6);
+            const currentDist = Math.max(this._distance.getTarget(), MIN_ORBIT_DISTANCE);
             const step = clamp(this._zoomVelocity, -0.35, 0.35);
             this._distance.setTarget(currentDist * Math.exp(step));
             this._zoomVelocity *= 0.82;
@@ -443,19 +455,21 @@ export class ViewportCamera implements ICameraUniformProvider {
         if (this._controlMode === 'character') {
             return this._characterCam.isMoving();
         }
+        const panTol = Math.min(0.00001, Math.max(MIN_ORBIT_DISTANCE, this._distance.getActual() * 1e-6));
+        const targetTol = Math.min(0.00005, Math.max(MIN_ORBIT_DISTANCE, this._distance.getActual() * 1e-6));
         return (
             this.isUserRotating ||
             this.isUserTranslating ||
             Math.abs(this._azimuthVelocity) > 0.00001 ||
             Math.abs(this._elevationVelocity) > 0.00001 ||
             Math.abs(this._zoomVelocity) > 0.00001 ||
-            Math.abs(this._panVelocity.x) > 0.00001 ||
-            Math.abs(this._panVelocity.y) > 0.00001 ||
-            Math.abs(this._panVelocity.z) > 0.00001 ||
+            Math.abs(this._panVelocity.x) > panTol ||
+            Math.abs(this._panVelocity.y) > panTol ||
+            Math.abs(this._panVelocity.z) > panTol ||
             this._distance.isMoving() ||
             this._azimuth.isMoving() ||
             this._elevation.isMoving() ||
-            this._target.isMoving()
+            this._target.isMoving(targetTol)
         );
     }
 
@@ -502,18 +516,42 @@ export class ViewportCamera implements ICameraUniformProvider {
             .normalise();
     }
 
+    public getScale(): number {
+        if (this._controlMode === 'character') {
+            const fovRad = Math.max(1e-4, getCharacterPhysicsSettings().fovDegrees * degreesToRadians);
+            return Math.tan(CHARACTER_DEFAULT_FOV_DEGREES * degreesToRadians * 0.5) / Math.tan(fovRad * 0.5);
+        }
+        return distanceToCameraScale(this._distance.getActual(), AppConfig.Get.CAMERA_DEFAULT_DISTANCE_UNITS);
+    }
+
+    public setScale(scale: number): void {
+        if (this._controlMode === 'character') {
+            return;
+        }
+        this.setDistanceInstant(cameraScaleToDistance(scale, AppConfig.Get.CAMERA_DEFAULT_DISTANCE_UNITS));
+    }
+
+    public setDistanceInstant(distance: number): void {
+        const safeDist = clampOrbitDistance(distance);
+        this._zoomVelocity = 0;
+        this._distance.setTarget(safeDist);
+        this._distance.setActual(safeDist);
+        this._recomputeEye();
+        this._dirty = true;
+    }
+
     public getProjectionMatrix(): m4.Mat4 {
         if (this._controlMode === 'character') {
             return this._characterCam.getProjectionMatrix(this.getProjectionMode(), this._aspect);
         }
-        const dist = Math.max(this._distance.getActual(), 1e-7);
+        const dist = Math.max(this._distance.getActual(), MIN_ORBIT_DISTANCE);
         if (this._isPerspective) {
-            const zNear = Math.max(1e-8, dist * 0.001);
-            const zFar = Math.max(dist * 120.0, Math.min(200.0, dist * 5000.0));
+            const zNear = dist * 0.001;
+            const zFar = Math.max(dist * 250.0, Math.min(200.0, dist * 5000.0));
             return m4.perspective(this._fov, this._aspect, zNear, zFar);
         }
         const zoom = dist / 3.6;
-        const orthoDepth = Math.max(1000.0, dist * 8.0);
+        const orthoDepth = Math.max(1000.0 * dist, dist * 8.0);
         return m4.ortho(-zoom * this._aspect, zoom * this._aspect, -zoom, zoom, -orthoDepth, orthoDepth);
     }
 
@@ -531,8 +569,73 @@ export class ViewportCamera implements ICameraUniformProvider {
         return m4.inverse(this.getCameraMatrix());
     }
 
+    public getRelativeWorldViewProjection(
+        worldOffset: readonly [number, number, number] = [0, 0, 0],
+        worldScale = 1.0,
+    ): m4.Mat4 {
+        if (this._controlMode === 'character') {
+            const vp = m4.multiply(this.getProjectionMatrix(), this.getViewMatrix());
+            if (worldOffset[0] === 0 && worldOffset[1] === 0 && worldOffset[2] === 0 && worldScale === 1.0) {
+                return vp;
+            }
+            const model = m4.scale(
+                m4.translation([worldOffset[0], worldOffset[1], worldOffset[2]]),
+                [worldScale, worldScale, worldScale],
+            );
+            return m4.multiply(vp, model);
+        }
+
+        const dist = Math.max(this._distance.getActual(), MIN_ORBIT_DISTANCE);
+        const az = this._azimuth.getActual();
+        const el = this._elevation.getActual();
+        const target = this._target.getActual();
+
+        const sinEl = Math.sin(el);
+        const cosEl = Math.cos(el);
+        const cosAz = Math.cos(az);
+        const sinAz = Math.sin(az);
+        const zAxis: v3.Vec3 = [cosAz * -sinEl, cosEl, sinAz * -sinEl];
+        const xAxis = v3.normalize(v3.cross(this._up, zAxis));
+        const yAxis = v3.cross(zAxis, xAxis);
+
+        const relX = (worldOffset[0] - target.x) / dist - zAxis[0];
+        const relY = (worldOffset[1] - target.y) / dist - zAxis[1];
+        const relZ = (worldOffset[2] - target.z) / dist - zAxis[2];
+
+        const tx = xAxis[0] * relX + xAxis[1] * relY + xAxis[2] * relZ;
+        const ty = yAxis[0] * relX + yAxis[1] * relY + yAxis[2] * relZ;
+        const tz = zAxis[0] * relX + zAxis[1] * relY + zAxis[2] * relZ;
+        const s = worldScale / dist;
+
+        const mvNorm: m4.Mat4 = [
+            xAxis[0] * s, yAxis[0] * s, zAxis[0] * s, 0,
+            xAxis[1] * s, yAxis[1] * s, zAxis[1] * s, 0,
+            xAxis[2] * s, yAxis[2] * s, zAxis[2] * s, 0,
+            tx, ty, tz, 1,
+        ];
+
+        let pNorm: m4.Mat4;
+        if (this._isPerspective) {
+            const zNearNorm = 0.001;
+            const zFarNorm = Math.max(250.0, Math.min(200.0 / dist, 5000.0));
+            pNorm = m4.perspective(this._fov, this._aspect, zNearNorm, zFarNorm);
+        } else {
+            const zoomNorm = 1.0 / 3.6;
+            const orthoDepthNorm = 1000.0;
+            pNorm = m4.ortho(
+                -zoomNorm * this._aspect,
+                zoomNorm * this._aspect,
+                -zoomNorm,
+                zoomNorm,
+                -orthoDepthNorm,
+                orthoDepthNorm,
+            );
+        }
+        return m4.multiply(pNorm, mvNorm);
+    }
+
     public getViewProjection(): m4.Mat4 {
-        return m4.multiply(this.getProjectionMatrix(), this.getViewMatrix());
+        return this.getRelativeWorldViewProjection([0, 0, 0], 1.0);
     }
 
     public getWorldMatrix(): m4.Mat4 {
@@ -540,7 +643,7 @@ export class ViewportCamera implements ICameraUniformProvider {
     }
 
     public getWorldViewProjection(): m4.Mat4 {
-        return m4.multiply(this.getViewProjection(), this.getWorldMatrix());
+        return this.getRelativeWorldViewProjection([0, 0, 0], 1.0);
     }
 
     public getWorldInverseTranspose(): m4.Mat4 {

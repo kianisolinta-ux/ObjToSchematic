@@ -1,7 +1,7 @@
-precision mediump float;
+precision highp float;
 
-uniform mat4 u_worldViewProjection;
-uniform vec3 u_worldOffset;
+uniform highp mat4 u_worldViewProjection;
+uniform highp vec3 u_worldOffset;
 
 attribute vec3 position;
 attribute vec4 colour;

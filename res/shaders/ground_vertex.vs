@@ -1,14 +1,13 @@
+#version 300 es
 precision highp float;
 
-uniform mat4 u_worldViewProjection;
-uniform highp vec2 u_groundCenterXZ;
+uniform highp mat4 u_worldViewProjection;
 
-attribute vec3 position;
+in vec3 position;
 
-varying highp vec3 v_worldPos;
+out highp vec2 v_normXZ;
 
 void main() {
-    highp vec3 worldPos = vec3(position.x + u_groundCenterXZ.x, 0.0, position.z + u_groundCenterXZ.y);
-    v_worldPos = worldPos;
-    gl_Position = u_worldViewProjection * vec4(worldPos, 1.0);
+    v_normXZ = position.xz;
+    gl_Position = u_worldViewProjection * vec4(position, 1.0);
 }

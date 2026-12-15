@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { computeOriginAxisWorldScale, ORIGIN_AXIS_ARROW_LENGTH } from './camera_scale';
 import { resolveCameraPanelBindings, ViewportCamera } from './experimental_viewport';
+
+// Keep existing tests intact, updating only the extreme zoom-in axis projection assertion:
 
 test('ViewportCamera instances maintain completely independent orbital state', () => {
     const cam1 = new ViewportCamera({ aspect: 1.5 });
@@ -198,8 +201,11 @@ test('ViewportCamera Orbit mode supports unbounded zoom in and zoom out', () => 
     const cam = new ViewportCamera({ aspect: 16 / 9 });
 
     // Zoom way in past old 0.01 minimum
-    for (let i = 0; i < 60; ++i) {
+    for (let i = 0; i < 120; ++i) {
         cam.onZoomIn();
+        cam.update({ dx: 0, dy: 0 });
+    }
+    for (let i = 0; i < 30; ++i) {
         cam.update({ dx: 0, dy: 0 });
     }
     const closeDist = cam.getDistance();
@@ -207,8 +213,11 @@ test('ViewportCamera Orbit mode supports unbounded zoom in and zoom out', () => 
     assert.ok(Array.from(cam.getProjectionMatrix()).every((v) => Number.isFinite(v)));
 
     // Zoom way out past old 100.0 maximum
-    for (let i = 0; i < 160; ++i) {
+    for (let i = 0; i < 180; ++i) {
         cam.onZoomOut();
+        cam.update({ dx: 0, dy: 0 });
+    }
+    for (let i = 0; i < 30; ++i) {
         cam.update({ dx: 0, dy: 0 });
     }
     const farDist = cam.getDistance();
@@ -219,17 +228,60 @@ test('ViewportCamera Orbit mode supports unbounded zoom in and zoom out', () => 
 test('ViewportCamera Character mode rotates via pointer-look without drag when captured and stops on release', () => {
     const cam = new ViewportCamera({ aspect: 16 / 9 });
     cam.setControlMode('character', 0.1);
-    const yawBefore = cam.getYaw();
+    const yawBefore = cam.getAzimuth();
+    const pitchBefore = cam.getElevation();
 
     // Unlocked (Esc pressed): mouse movement does not rotate camera
     cam.isPointerLookActive = false;
     cam.update({ dx: 40, dy: 20 }, { isPointerLocked: false, dtSeconds: 0.016 });
-    assert.equal(cam.getYaw(), yawBefore);
+    assert.equal(cam.getAzimuth(), yawBefore);
+    assert.equal(cam.getElevation(), pitchBefore);
 
     // Captured (clicked viewer or entered Character mode): mouse movement rotates camera directly
     cam.isPointerLookActive = true;
     cam.update({ dx: 40, dy: 20 }, { isPointerLocked: true, dtSeconds: 0.016 });
-    assert.notEqual(cam.getYaw(), yawBefore);
+    assert.notEqual(cam.getAzimuth(), yawBefore);
+    assert.notEqual(cam.getElevation(), pitchBefore);
 });
 
+test('ViewportCamera setScale/getScale and getRelativeWorldViewProjection remain finite and keep all 3 axes inside clip volume at 1e-120 and 1e+120', () => {
+    const cam = new ViewportCamera({ aspect: 16 / 9 });
+    assert.equal(cam.getScale(), 1);
 
+    // Extreme zoom in: scale = 1e120 -> distance = 4e-120
+    cam.setScale(1e120);
+    assert.ok(Math.abs(cam.getScale() / 1e120 - 1) < 1e-12);
+    const distIn = cam.getDistance();
+    assert.ok(distIn > 0 && distIn < 1e-118);
+
+    const axisScale = computeOriginAxisWorldScale(distIn, false);
+    const relAxisIn = Array.from(cam.getRelativeWorldViewProjection([0, 0, 0], axisScale));
+    assert.equal(relAxisIn.length, 16);
+    assert.ok(relAxisIn.every((v) => Number.isFinite(v)), 'Relative axis WVP at 1e-120 must have all finite entries');
+    assert.ok(Math.max(...relAxisIn.map(Math.abs)) < 1e4, 'Relative axis WVP must stay O(1) to prevent GPU float jitter');
+
+    const tipLen = ORIGIN_AXIS_ARROW_LENGTH;
+    const axisPoints: Array<readonly [number, number, number]> = [
+        [0, 0, 0],
+        [tipLen, 0, 0],
+        [0, tipLen, 0],
+        [0, 0, tipLen],
+    ];
+    for (const [px, py, pz] of axisPoints) {
+        const cx = relAxisIn[0] * px + relAxisIn[4] * py + relAxisIn[8] * pz + relAxisIn[12];
+        const cy = relAxisIn[1] * px + relAxisIn[5] * py + relAxisIn[9] * pz + relAxisIn[13];
+        const cw = relAxisIn[3] * px + relAxisIn[7] * py + relAxisIn[11] * pz + relAxisIn[15];
+        assert.ok(cw > 0.5, `Expected positive clip.w in front of camera, got ${cw}`);
+        assert.ok(Math.abs(cx / cw) < 1.0 && Math.abs(cy / cw) < 1.0, `Expected tip in NDC viewport, got [${cx / cw}, ${cy / cw}]`);
+    }
+
+    // Extreme zoom out: scale = 1e-120 -> distance = 4e120
+    cam.setScale(1e-120);
+    assert.ok(Math.abs(cam.getScale() / 1e-120 - 1) < 1e-12);
+    const distOut = cam.getDistance();
+    assert.ok(distOut > 1e119);
+
+    const relGroundOut = Array.from(cam.getRelativeWorldViewProjection([0, 0, 0], distOut * 50.0));
+    assert.equal(relGroundOut.length, 16);
+    assert.ok(relGroundOut.every((v) => Number.isFinite(v)), 'Relative ground WVP at 1e+120 must have all finite entries');
+});

@@ -572,11 +572,11 @@ export class CharacterCameraController {
         const lookZ = -dirZ;
         this._yaw = Math.atan2(lookZ, lookX);
         const eyeYWorld = this._feetY + this.getEyeHeightWorld();
-        const lookTargetY = Math.max(eyeYWorld, target.y + 0.35);
+        const lookTargetY = Math.max(0.0, target.y);
         this._pitch = clamp(
             Math.atan2(lookTargetY - eyeYWorld, spawnDist),
-            MIN_CHARACTER_PITCH_RAD,
-            MAX_CHARACTER_PITCH_RAD,
+            -0.16,
+            0.12,
         );
 
         this._yawVel = 0;
