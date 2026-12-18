@@ -1,4 +1,6 @@
 import { ArcballCamera } from './camera';
+import { EAppEvent, EventManager } from './event';
+import { LOC } from './localiser';
 import { MeshType, Renderer } from './renderer';
 import { Vector3 } from './vector';
 import { raycastVoxelGrid } from './voxel_edit_engine';
@@ -119,6 +121,10 @@ export class InteractionManager {
 
         document.addEventListener('mouseup', (e: MouseEvent) => {
             this._onMouseUp(e);
+        });
+
+        EventManager.Get.add(EAppEvent.onLanguageChanged, () => {
+            this._refreshRadialMenuTranslations();
         });
     }
 
@@ -600,8 +606,8 @@ export class InteractionManager {
                     </svg>
                 </div>
                 <div class="radial-item-text">
-                    <div class="radial-item-title">Центр орбиты</div>
-                    <div class="radial-item-desc">Установить точку камеры</div>
+                    <div class="radial-item-title">${LOC('toolbar.radial_orbit_center')}</div>
+                    <div class="radial-item-desc">${LOC('toolbar.radial_orbit_center_desc')}</div>
                 </div>
                 <div class="radial-item-arrow">→</div>
             </div>
@@ -610,5 +616,17 @@ export class InteractionManager {
         colCanvas.appendChild(menu);
         this._radialMenuElement = menu;
         this._rightOptionElement = menu.querySelector('#radial-item-right') as HTMLDivElement;
+    }
+
+    private _refreshRadialMenuTranslations() {
+        if (!this._radialMenuElement) return;
+        const titleEl = this._radialMenuElement.querySelector('.radial-item-title');
+        const descEl = this._radialMenuElement.querySelector('.radial-item-desc');
+        if (titleEl) {
+            titleEl.textContent = LOC('toolbar.radial_orbit_center');
+        }
+        if (descEl) {
+            descEl.textContent = LOC('toolbar.radial_orbit_center_desc');
+        }
     }
 }

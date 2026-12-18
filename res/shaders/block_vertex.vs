@@ -6,6 +6,10 @@ uniform float u_voxelSize;
 uniform vec3 u_gridOffset;
 uniform bool u_nightVision;
 uniform float u_sliceHeight;
+uniform bool u_stageHighlightEnabled;
+uniform float u_stageHighlightMinY;
+uniform float u_stageHighlightMaxY;
+uniform float u_activeBuildStage;
 
 attribute vec3 position;
 attribute vec3 normal;
@@ -16,6 +20,7 @@ attribute vec3 blockPosition;
 attribute float lighting;
 attribute highp float blockTypeId;
 attribute float colourError;
+attribute float blockStage;
 
 varying float v_lighting;
 varying vec4 v_occlusion;
@@ -23,6 +28,7 @@ varying vec2 v_texcoord;
 varying vec2 v_blockTexcoord;
 varying float v_blockLighting;
 varying float v_sliced;
+varying float v_stageHighlight;
 varying highp float v_blockTypeId;
 varying float v_colourError;
 varying highp vec3 v_worldPos;
@@ -39,7 +45,20 @@ void main() {
     v_blockTypeId = blockTypeId;
     v_colourError = colourError;
 
-    v_sliced = blockPosition.y > u_sliceHeight ? 1.0 : 0.0;
+    if (u_stageHighlightEnabled && u_activeBuildStage > 0.5) {
+        bool visibleInStage = (blockStage > 0.5 && blockStage <= u_activeBuildStage + 0.5);
+        bool visibleInSlice = blockPosition.y <= u_sliceHeight;
+        v_sliced = (visibleInStage && visibleInSlice) ? 0.0 : 1.0;
+        v_stageHighlight = (v_sliced < 0.5 && abs(blockStage - u_activeBuildStage) < 0.5) ? 1.0 : 0.0;
+    } else {
+        v_sliced = blockPosition.y > u_sliceHeight ? 1.0 : 0.0;
+        v_stageHighlight = (
+            u_stageHighlightEnabled &&
+            v_sliced < 0.5 &&
+            blockPosition.y >= (u_stageHighlightMinY - 0.5) &&
+            blockPosition.y <= (u_stageHighlightMaxY + 0.5)
+        ) ? 1.0 : 0.0;
+    }
 
     // Disable ambient occlusion on the top layer of the slice view
     bool isBlockOnTopLayer = (v_sliced < 0.5 && abs(blockPosition.y - u_sliceHeight) < 0.5);

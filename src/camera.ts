@@ -3,6 +3,7 @@ import { m4, v3 } from 'twgl.js';
 import {
     cameraScaleToDistance,
     clampOrbitDistance,
+    computeStageFramingDistance,
     distanceToCameraScale,
     MAX_ORBIT_DISTANCE,
     MIN_ORBIT_DISTANCE,
@@ -795,6 +796,31 @@ export class ArcballCamera {
 
     public getTarget(): Vector3 {
         return this._target.getTarget();
+    }
+
+    public focusWorldBounds(
+        center: { x: number; y: number; z: number },
+        halfExtents: { x: number; y: number; z: number },
+    ) {
+        if (this._controlMode === 'character') {
+            this.setTarget(new Vector3(center.x, center.y, center.z));
+            return;
+        }
+        this._panVelocity.set(0, 0, 0);
+        this._zoomVelocity = 0;
+        this._azimuthVelocity = 0;
+        this._elevationVelocity = 0;
+        this._target.setTarget(new Vector3(center.x, center.y, center.z));
+        const fitDist = computeStageFramingDistance(
+            halfExtents,
+            this._fov,
+            this._aspect,
+            this._isPerspective,
+        );
+        this._distance.setTarget(fitDist);
+        if (typeof document !== 'undefined') {
+            Renderer.Get.forceRedraw();
+        }
     }
 
     public getDistance(): number {

@@ -28,6 +28,28 @@ export function computeOriginAxisWorldScale(distance: number, isCharacterMode = 
     return Math.min(1.0, (0.12 / ORIGIN_AXIS_ARROW_LENGTH) * safeDist);
 }
 
+/**
+ * Anchors the horizon grid center intersection at world (0, 0) so the origin XYZ axes
+ * always sit directly on the major grid cross at every zoom level.
+ */
+export function computeHorizonGridOriginXZ(): readonly [number, number] {
+    return [0.0, 0.0];
+}
+
+export function wrapHorizonGridAnchoredCells(
+    worldCoord: number,
+    originCoord: number,
+    unitSize: number,
+    periodCells: number,
+): number {
+    const originCells = originCoord / unitSize;
+    const deltaCells = Math.abs(worldCoord - originCoord) / unitSize;
+    const exactCells = deltaCells < 1e13 ?
+        (worldCoord - originCoord) / unitSize :
+        (Math.abs(originCells) < 1e13 ? ((worldCoord / unitSize) - originCells) : (worldCoord / unitSize));
+    return exactCells - Math.round(exactCells / periodCells) * periodCells;
+}
+
 export function clampCameraScale(scale: number): number {
     if (!Number.isFinite(scale)) {
         return scale > 0 ? MAX_CAMERA_SCALE : 1.0;
@@ -185,3 +207,26 @@ export function parseCameraScaleInput(raw: string): number | null {
 
     return clampCameraScale(parsed);
 }
+
+export function computeStageFramingDistance(
+    halfExtents: { x: number; y: number; z: number },
+    fovRadians: number,
+    aspect: number,
+    isPerspective: boolean,
+): number {
+    const rx = Math.max(0, halfExtents.x);
+    const ry = Math.max(0, halfExtents.y);
+    const rz = Math.max(0, halfExtents.z);
+    const radius = Math.max(1e-6, Math.hypot(rx, ry, rz));
+    const safeAspect = Number.isFinite(aspect) && aspect > 0 ? Math.max(0.25, aspect) : 1.0;
+
+    if (!isPerspective) {
+        return clampOrbitDistance((radius * 1.45 * 3.6) / Math.min(1.0, safeAspect));
+    }
+
+    const halfFovY = Math.max(0.05, Math.min(Math.PI * 0.45, fovRadians * 0.5));
+    const halfFovX = Math.atan(Math.tan(halfFovY) * safeAspect);
+    const limitingHalfFov = Math.min(halfFovX, halfFovY);
+    return clampOrbitDistance((radius * 1.45) / Math.sin(limitingHalfFov));
+}
+

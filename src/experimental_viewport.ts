@@ -3,6 +3,7 @@ import { m4, v3 } from 'twgl.js';
 import {
     cameraScaleToDistance,
     clampOrbitDistance,
+    computeStageFramingDistance,
     distanceToCameraScale,
     MAX_ORBIT_DISTANCE,
     MIN_ORBIT_DISTANCE,
@@ -266,6 +267,37 @@ export class ViewportCamera implements ICameraUniformProvider {
         while (this._azimuth.getActual() > AppConfig.Get.CAMERA_DEFAULT_AZIMUTH_RADIANS + Math.PI) {
             this._azimuth.setActual(this._azimuth.getActual() - Math.PI * 2);
         }
+        this._dirty = true;
+    }
+
+    public focusWorldBounds(
+        center: { x: number; y: number; z: number },
+        halfExtents: { x: number; y: number; z: number },
+        blockUnit?: number,
+        collider?: IBlockCollider | null,
+    ): void {
+        if (this._controlMode === 'character') {
+            this._characterCam.placeFromOrbit(
+                this._characterCam.getEye(),
+                new Vector3(center.x, center.y, center.z),
+                blockUnit,
+                collider,
+            );
+            this._dirty = true;
+            return;
+        }
+        this._panVelocity.set(0, 0, 0);
+        this._zoomVelocity = 0;
+        this._azimuthVelocity = 0;
+        this._elevationVelocity = 0;
+        this._target.setTarget(new Vector3(center.x, center.y, center.z));
+        const fitDist = computeStageFramingDistance(
+            halfExtents,
+            this._fov,
+            this._aspect,
+            this._isPerspective,
+        );
+        this._distance.setTarget(fitDist);
         this._dirty = true;
     }
 

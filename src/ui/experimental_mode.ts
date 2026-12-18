@@ -1,5 +1,7 @@
 import { BlockMesh } from '../block_mesh';
+import { computeBuildStageFocus, getModelBlockStageMap, IBuildBlockRecord, IBuildPlanSummary, IBuildTripPlan } from '../build_planner';
 import { getCharacterPhysicsRevision, ICharacterMoveInput } from '../character_camera';
+import { RGBAUtil } from '../colour';
 import {
     ACTION_BAR_DWELL_MS,
     addFloatingPanel,
@@ -121,7 +123,7 @@ import { ObjImporter } from '../importers/obj_importer';
 import { LOC, TLocalisedKey } from '../localiser';
 import { Mesh } from '../mesh';
 import { BUILTIN_MONOCHROME_PATTERN_IDS, loadCustomMonochromePatterns } from '../monochrome_patterns';
-import { IExperimentalGpuScene, Renderer } from '../renderer';
+import { IBuildStagePreviewState, IExperimentalGpuScene, Renderer } from '../renderer';
 import {
     createDefaultSceneLight,
     ISceneLight,
@@ -135,6 +137,7 @@ import { deriveModelNameFromVoxelFilename, parseVoxelModelJson, serializeVoxelMo
 import { ALL_VOXEL_ROTATION_ALGORITHMS } from '../voxel_rotate_types';
 import { bindCameraScaleHud, buildCameraScaleHudHTML, ICameraScaleHudBinding } from './camera_scale_hud';
 import { CharacterPhysicsHUD } from './character_physics_hud';
+import { BuildPlannerView } from './components/build_planner_view';
 import { loadExperimentalWorkspaceState, saveExperimentalWorkspaceState } from './experimental_storage';
 import { AppIcons } from './icons';
 
@@ -237,6 +240,15 @@ export class ExperimentalModeManager {
     private _openAddNodeMenuPanelId: string | null = null;
     private _openCatalogPanelId: string | null = null;
     private _pendingSocket: IPendingSocketSelection | null = null;
+    private _isExpPlannerOpen = false;
+    private _expPlannerView = new BuildPlannerView('exp-build-planner');
+    private _expPlannerPos: { x: number; y: number } | null = null;
+    private _lastExpPlannerKey = '';
+    private _activeExpStagePreview: {
+        sourceKey: string;
+        sourceNodeId: string;
+        preview: IBuildStagePreviewState;
+    } | null = null;
 
     private _hooks?: IExperimentalModeHooks;
     private _rootEl: HTMLDivElement | null = null;
@@ -325,6 +337,11 @@ export class ExperimentalModeManager {
         this._openAddNodeMenuPanelId = null;
         this._openCatalogPanelId = null;
         this._pendingSocket = null;
+        this._isExpPlannerOpen = false;
+        this._lastExpPlannerKey = '';
+        this._activeExpStagePreview = null;
+        this._expPlannerView.mount(null);
+        this._expPlannerView.clear();
         if (this._activeDrag?.dwellTimer !== null && this._activeDrag?.dwellTimer !== undefined) {
             window.clearTimeout(this._activeDrag.dwellTimer);
         }
@@ -463,7 +480,14 @@ export class ExperimentalModeManager {
                 width !== entry.renderedWidth ||
                 height !== entry.renderedHeight
             ) {
-                Renderer.Get.renderExperimentalView(gpuScene, entry.camera, entry.canvas, width, height);
+                const stagePreview = (
+                    this._activeExpStagePreview &&
+                    gpuScene?.kind === 'blocks' &&
+                    entry.boundSourceId === this._activeExpStagePreview.sourceNodeId
+                ) ?
+                    this._activeExpStagePreview.preview :
+                    null;
+                Renderer.Get.renderExperimentalView(gpuScene, entry.camera, entry.canvas, width, height, stagePreview);
                 entry.dirty = false;
                 entry.renderedWidth = width;
                 entry.renderedHeight = height;
@@ -524,6 +548,13 @@ export class ExperimentalModeManager {
             const active = isActiveCam && settingsOpen;
             btn.classList.toggle('active', active);
             btn.setAttribute('aria-expanded', String(active));
+        });
+        this._rootEl.querySelectorAll<HTMLButtonElement>('[data-exp-cam-action="buildplan"]').forEach((btn) => {
+            const pid = btn.dataset.panelId;
+            const hasBlocks = this._resolveExpBlockMeshSource(pid) !== null;
+            btn.disabled = !hasBlocks;
+            btn.classList.toggle('active', this._isExpPlannerOpen && hasBlocks);
+            btn.setAttribute('aria-expanded', String(this._isExpPlannerOpen && hasBlocks));
         });
 
         this._cameraEntries.forEach((entry) => {
@@ -1302,7 +1333,7 @@ export class ExperimentalModeManager {
                         <span class="exp-diagram-kpi-num">${m.maxDeltaE00.toFixed(1)}</span>
                     </div>
                 </div>
-                <svg class="exp-diagram-bar" viewBox="0 0 260 12" preserveAspectRatio="none" role="img" aria-label="ΔE00 distribution">
+                <svg class="exp-diagram-bar" viewBox="0 0 260 12" preserveAspectRatio="none" role="img" aria-label="${this._escapeHTML(LOC('experimental.diagram_distribution_aria'))}">
                     <rect x="${xExc}" y="0" width="${(wExc * 2.6).toFixed(2)}" height="12" fill="#10b981"></rect>
                     <rect x="${xGood.toFixed(2)}" y="0" width="${(wGood * 2.6).toFixed(2)}" height="12" fill="#84cc16"></rect>
                     <rect x="${xFair.toFixed(2)}" y="0" width="${(wFair * 2.6).toFixed(2)}" height="12" fill="#f59e0b"></rect>
@@ -1851,7 +1882,7 @@ export class ExperimentalModeManager {
                             <label class="exp-param-mini">
                                 <span>${this._escapeHTML(LOC('experimental.param_mono_projection'))}</span>
                                 <select class="exp-node-select" data-exp-param="projection" data-exp-ptype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
-                                    <option value="auto" ${s.projection === 'auto' ? 'selected' : ''}>Auto</option>
+                                    <option value="auto" ${s.projection === 'auto' ? 'selected' : ''}>${this._escapeHTML(LOC('toolbar.monochrome_proj_auto'))}</option>
                                     <option value="xy" ${s.projection === 'xy' ? 'selected' : ''}>XY</option>
                                     <option value="xz" ${s.projection === 'xz' ? 'selected' : ''}>XZ</option>
                                     <option value="zy" ${s.projection === 'zy' ? 'selected' : ''}>ZY</option>
@@ -1936,7 +1967,7 @@ export class ExperimentalModeManager {
                                 <input type="checkbox" ${light.enabled ? 'checked' : ''} data-exp-light-toggle="${light.id}" data-node-id="${node.id}" data-panel-id="${panelId}" title="${this._escapeHTML(LOC('experimental.param_light_enabled'))}" />
                                 <span class="exp-light-swatch" style="background: ${this._escapeHTML(light.colorHex)};"></span>
                                 <span class="exp-light-name">${this._escapeHTML(light.name)}</span>
-                                <button type="button" class="exp-light-del" data-exp-light-delete="${light.id}" data-node-id="${node.id}" data-panel-id="${panelId}" aria-label="Remove light">×</button>
+                                <button type="button" class="exp-light-del" data-exp-light-delete="${light.id}" data-node-id="${node.id}" data-panel-id="${panelId}" aria-label="${this._escapeHTML(LOC('experimental.param_light_remove'))}">×</button>
                             </div>
                         `;
     }).join('')}
@@ -1948,9 +1979,9 @@ export class ExperimentalModeManager {
                         <label class="exp-param-row is-grow">
                             <span class="exp-param-label">${this._escapeHTML(LOC('experimental.param_light_type'))}</span>
                             <select class="exp-node-select" data-exp-light-prop="type" data-light-id="${selected.id}" data-exp-ltype="string" data-node-id="${node.id}" data-panel-id="${panelId}">
-                                <option value="spot" ${selected.type === 'spot' ? 'selected' : ''}>Spot</option>
-                                <option value="point" ${selected.type === 'point' ? 'selected' : ''}>Point</option>
-                                <option value="directional" ${selected.type === 'directional' ? 'selected' : ''}>Directional</option>
+                                <option value="spot" ${selected.type === 'spot' ? 'selected' : ''}>${this._escapeHTML(LOC('lighting.type_spot'))}</option>
+                                <option value="point" ${selected.type === 'point' ? 'selected' : ''}>${this._escapeHTML(LOC('lighting.type_point'))}</option>
+                                <option value="directional" ${selected.type === 'directional' ? 'selected' : ''}>${this._escapeHTML(LOC('lighting.type_directional'))}</option>
                             </select>
                         </label>
                         <label class="exp-param-mini">
@@ -2045,7 +2076,7 @@ export class ExperimentalModeManager {
                         </label>
                         <label class="exp-param-check">
                             <input type="checkbox" ${s.showHeatmap ? 'checked' : ''} data-exp-param="showHeatmap" data-exp-ptype="bool" data-node-id="${node.id}" data-panel-id="${panelId}" />
-                            <span>Heatmap</span>
+                            <span>${this._escapeHTML(LOC('experimental.param_diagram_heatmap'))}</span>
                         </label>
                     </div>
                     <div class="exp-diagram-host" data-exp-diagram-host="${node.id}">
@@ -2299,6 +2330,9 @@ export class ExperimentalModeManager {
                             </button>
                             <button type="button" ${isActiveCam ? 'id="exp-camera-settings-btn"' : ''} data-exp-cam-action="settings" data-panel-id="${panelId}" class="exp-tool-btn ${camSettingsOpen ? 'active' : ''}" aria-expanded="${camSettingsOpen}" title="${this._escapeHTML(LOC('toolbar.camera_settings'))}" aria-label="${this._escapeHTML(LOC('toolbar.camera_settings'))}">
                                 ${AppIcons.CAMERA_SETTINGS}
+                            </button>
+                            <button type="button" data-exp-cam-action="buildplan" data-panel-id="${panelId}" class="exp-tool-btn ${this._isExpPlannerOpen ? 'active' : ''}" aria-expanded="${this._isExpPlannerOpen}" title="${this._escapeHTML(LOC('toolbar.toggle_build_planner'))}" aria-label="${this._escapeHTML(LOC('toolbar.toggle_build_planner'))}">
+                                ${AppIcons.BUILD_PLAN}
                             </button>
                         </div>
                     </div>
@@ -2929,14 +2963,248 @@ export class ExperimentalModeManager {
             ${this._renderFloatingPanelsHTML()}
             ${this._renderActionBarDropGuidesHTML()}
             ${this._renderActionBarHTML()}
+            ${this._renderExpBuildPlannerPopoverHTML()}
         `;
 
         this._mountAllCameraCanvases();
         this._restoreStageScrollPositions(scrollMap);
         this._wireEvents();
+        this._wireExpBuildPlannerPopover();
         this._syncAllPanelWiresDOM();
         this.syncCameraUI();
         this._hooks?.onLayoutChanged();
+    }
+
+    private _resolveExpBlockMeshSource(preferredPanelId?: string | null): {
+        key: string;
+        nodeId: string;
+        panelId: string | null;
+        records: IBuildBlockRecord[];
+        colourLookup: Map<string, string>;
+        structureName: string;
+    } | null {
+        let targetRuntime: INodeRuntimeState | undefined;
+        let targetNodeId: string | undefined;
+
+        const camId = preferredPanelId ?? this._resolveActiveCameraPanelId();
+        if (camId) {
+            const entry = this._cameraEntries.get(camId);
+            if (entry?.boundSourceId) {
+                const rt = this._runtimeByNodeId.get(entry.boundSourceId);
+                if (rt?.kind === 'blocks' && rt.data instanceof BlockMesh) {
+                    targetRuntime = rt;
+                    targetNodeId = entry.boundSourceId;
+                }
+            }
+        }
+
+        if (!targetRuntime) {
+            this._runtimeByNodeId.forEach((rt, nodeId) => {
+                if (!targetRuntime && rt.kind === 'blocks' && rt.data instanceof BlockMesh) {
+                    targetRuntime = rt;
+                    targetNodeId = nodeId;
+                }
+            });
+        }
+
+        if (!targetRuntime || !(targetRuntime.data instanceof BlockMesh) || !targetNodeId) {
+            return null;
+        }
+
+        const blockMesh = targetRuntime.data;
+        const rawBlocks = blockMesh.getBlocks();
+        if (rawBlocks.length === 0) {
+            return null;
+        }
+
+        const records: IBuildBlockRecord[] = [];
+        const colourLookup = new Map<string, string>();
+        for (let i = 0; i < rawBlocks.length; ++i) {
+            const b = rawBlocks[i];
+            const name = b.blockInfo.name;
+            records.push({
+                x: Math.round(b.voxel.position.x),
+                y: Math.round(b.voxel.position.y),
+                z: Math.round(b.voxel.position.z),
+                blockName: name,
+            });
+            if (!colourLookup.has(name) && b.blockInfo.colour) {
+                colourLookup.set(name, RGBAUtil.toHexString(b.blockInfo.colour));
+            }
+        }
+
+        return {
+            key: `${targetNodeId}:${targetRuntime.version}`,
+            nodeId: targetNodeId,
+            panelId: camId,
+            records,
+            colourLookup,
+            structureName: this._sanitizeExportBaseName(targetRuntime.filename),
+        };
+    }
+
+    private _handleExpSelectStage(
+        sourceKey: string,
+        sourceNodeId: string,
+        preferredPanelId: string | null,
+        trip: IBuildTripPlan | null,
+        plan: IBuildPlanSummary | null,
+    ): void {
+        if (!trip || !plan) {
+            this._cameraEntries.forEach((camEntry) => {
+                if (camEntry.boundSourceId === sourceNodeId) {
+                    const camScene = this._getOrBuildGpuScene(camEntry.boundSceneKey);
+                    Renderer.Get.syncExperimentalBlockStageMap(camScene, null);
+                    camEntry.dirty = true;
+                }
+            });
+            if (this._activeExpStagePreview) {
+                this._activeExpStagePreview = null;
+                this._markVisibleCamerasDirty();
+            }
+            return;
+        }
+
+        let targetEntry = preferredPanelId ? this._cameraEntries.get(preferredPanelId) : undefined;
+        if (!targetEntry || targetEntry.boundSourceId !== sourceNodeId) {
+            const activeId = this._resolveActiveCameraPanelId();
+            const activeEntry = activeId ? this._cameraEntries.get(activeId) : undefined;
+            if (activeEntry && activeEntry.boundSourceId === sourceNodeId) {
+                targetEntry = activeEntry;
+            } else {
+                this._cameraEntries.forEach((candidate) => {
+                    if (candidate.boundSourceId === sourceNodeId) {
+                        targetEntry = candidate;
+                    }
+                });
+            }
+        }
+
+        const gpuScene = targetEntry ? this._getOrBuildGpuScene(targetEntry.boundSceneKey) : null;
+        const gridOffset = gpuScene?.kind === 'blocks' ?
+            { x: gpuScene.gridOffset[0], y: gpuScene.gridOffset[1], z: gpuScene.gridOffset[2] } :
+            { x: 0, y: 0.5, z: 0 };
+        const voxelSize = gpuScene?.kind === 'blocks' ? gpuScene.voxelSize : Renderer.Get.getVoxelSize();
+        const focus = computeBuildStageFocus(plan, trip.iteration, gridOffset, voxelSize);
+        if (!focus) {
+            this._activeExpStagePreview = null;
+            this._markVisibleCamerasDirty();
+            return;
+        }
+
+        const stageMap = getModelBlockStageMap(plan);
+        this._activeExpStagePreview = {
+            sourceKey,
+            sourceNodeId,
+            preview: {
+                activeStage: trip.iteration,
+                maxVisibleY: focus.maxVisibleY,
+                highlightMinY: focus.highlightMinY,
+                highlightMaxY: focus.highlightMaxY,
+            },
+        };
+
+        this._cameraEntries.forEach((camEntry) => {
+            if (camEntry.boundSourceId === sourceNodeId) {
+                const camScene = this._getOrBuildGpuScene(camEntry.boundSceneKey);
+                Renderer.Get.syncExperimentalBlockStageMap(camScene, stageMap);
+                camEntry.dirty = true;
+            }
+        });
+
+        if (targetEntry) {
+            targetEntry.camera.focusWorldBounds(
+                focus.center,
+                focus.halfExtents,
+                voxelSize,
+                gpuScene?.kind === 'blocks' ? gpuScene.collider : null,
+            );
+            targetEntry.dirty = true;
+        }
+    }
+
+    private _renderExpBuildPlannerPopoverHTML(): string {
+        const source = this._resolveExpBlockMeshSource();
+        const isOpen = this._isExpPlannerOpen && source !== null;
+        const posStyle = this._expPlannerPos ?
+            `style="left: ${this._expPlannerPos.x}px; top: ${this._expPlannerPos.y}px; right: auto;"` :
+            'style="top: 64px; right: 20px;"';
+        return `
+            <div id="exp-build-planner-popover" class="camera-settings-popover preview-panel-popover is-planner-tab ${isOpen ? '' : 'hide'}" ${posStyle}>
+                <div class="camera-settings-header" id="exp-build-planner-header">
+                    <span class="camera-settings-title">${this._escapeHTML(LOC('toolbar.toggle_build_planner'))}</span>
+                    <button type="button" class="camera-settings-close-btn" id="exp-build-planner-close" title="${this._escapeHTML(LOC('misc.close'))}" aria-label="${this._escapeHTML(LOC('misc.close'))}">×</button>
+                </div>
+                <div class="camera-settings-body preview-panel-body" id="exp-build-planner-host"></div>
+            </div>
+        `;
+    }
+
+    private _wireExpBuildPlannerPopover(): void {
+        if (!this._rootEl) return;
+        const panel = this._rootEl.querySelector<HTMLElement>('#exp-build-planner-popover');
+        const header = this._rootEl.querySelector<HTMLElement>('#exp-build-planner-header');
+        const closeBtn = this._rootEl.querySelector<HTMLElement>('#exp-build-planner-close');
+        const host = this._rootEl.querySelector<HTMLElement>('#exp-build-planner-host');
+
+        if (!panel || !host) {
+            return;
+        }
+
+        const source = this._resolveExpBlockMeshSource();
+        if (this._isExpPlannerOpen && source) {
+            if (this._lastExpPlannerKey !== source.key) {
+                this._lastExpPlannerKey = source.key;
+                this._activeExpStagePreview = null;
+                this._expPlannerView.setSource({
+                    records: source.records,
+                    colourLookup: source.colourLookup,
+                    structureName: source.structureName,
+                    enabled: true,
+                    onSelectStage: (trip, plan) => {
+                        this._handleExpSelectStage(source.key, source.nodeId, source.panelId, trip, plan);
+                    },
+                });
+            }
+            this._expPlannerView.mount(host);
+        } else {
+            this._expPlannerView.mount(null);
+            panel.classList.add('hide');
+        }
+
+        panel.addEventListener('mousedown', (e) => e.stopPropagation());
+        closeBtn?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this._isExpPlannerOpen = false;
+            panel.classList.add('hide');
+            this.syncCameraUI();
+        });
+
+        header?.addEventListener('mousedown', (e: MouseEvent) => {
+            if ((e.target as HTMLElement).closest('.camera-settings-close-btn')) return;
+            if (e.button !== 0) return;
+            e.preventDefault();
+            e.stopPropagation();
+            const rect = panel.getBoundingClientRect();
+            const offsetX = e.clientX - rect.left;
+            const offsetY = e.clientY - rect.top;
+            const onMove = (mv: MouseEvent) => {
+                const pw = panel.offsetWidth || 460;
+                const ph = panel.offsetHeight || 260;
+                const cx = Math.max(10, Math.min(window.innerWidth - pw - 10, mv.clientX - offsetX));
+                const cy = Math.max(10, Math.min(window.innerHeight - ph - 10, mv.clientY - offsetY));
+                this._expPlannerPos = { x: cx, y: cy };
+                panel.style.left = `${cx}px`;
+                panel.style.top = `${cy}px`;
+                panel.style.right = 'auto';
+            };
+            const onUp = () => {
+                window.removeEventListener('mousemove', onMove);
+                window.removeEventListener('mouseup', onUp);
+            };
+            window.addEventListener('mousemove', onMove);
+            window.addEventListener('mouseup', onUp);
+        });
     }
 
     private _wireActionBarEvents(): void {
@@ -3111,6 +3379,32 @@ export class ExperimentalModeManager {
                         this._hooks?.onToggleCameraSettings();
                         this.syncCameraUI();
                         break;
+                    case 'buildplan': {
+                        const source = this._resolveExpBlockMeshSource(panelId);
+                        if (!source) break;
+                        this._isExpPlannerOpen = !this._isExpPlannerOpen;
+                        const pop = this._rootEl?.querySelector<HTMLElement>('#exp-build-planner-popover');
+                        const host = this._rootEl?.querySelector<HTMLElement>('#exp-build-planner-host');
+                        if (this._isExpPlannerOpen && pop && host) {
+                            this._lastExpPlannerKey = source.key;
+                            this._activeExpStagePreview = null;
+                            this._expPlannerView.setSource({
+                                records: source.records,
+                                colourLookup: source.colourLookup,
+                                structureName: source.structureName,
+                                enabled: true,
+                                onSelectStage: (trip, plan) => {
+                                    this._handleExpSelectStage(source.key, source.nodeId, panelId, trip, plan);
+                                },
+                            });
+                            this._expPlannerView.mount(host);
+                            pop.classList.remove('hide');
+                        } else if (pop) {
+                            pop.classList.add('hide');
+                        }
+                        this.syncCameraUI();
+                        break;
+                    }
                 }
             });
         });

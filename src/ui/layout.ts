@@ -1148,15 +1148,28 @@ export class UI {
                 components: {
                     'previewPanel': new ToolbarItemComponent({ id: 'preview-panel-btn', iconSVG: AppIcons.IMAGE })
                         .onClick(() => {
-                            this._togglePreviewPanel();
+                            this._togglePreviewPanel('blocks');
                         })
                         .isActive(() => {
-                            return this._isPreviewPanelOpen;
+                            const comp = this._ui.preview.components.blockList as PreviewComponent;
+                            return this._isPreviewPanelOpen && comp.getActiveTab() === 'blocks';
                         })
                         .isEnabled(() => {
                             return this._isPreviewAvailable;
                         })
                         .setTooltip('toolbar.toggle_preview_panel', 'bottom'),
+                    'buildPlanner': new ToolbarItemComponent({ id: 'build-planner-btn', iconSVG: AppIcons.BUILD_PLAN })
+                        .onClick(() => {
+                            this._togglePreviewPanel('planner');
+                        })
+                        .isActive(() => {
+                            const comp = this._ui.preview.components.blockList as PreviewComponent;
+                            return this._isPreviewPanelOpen && comp.getActiveTab() === 'planner';
+                        })
+                        .isEnabled(() => {
+                            return this._isPreviewAvailable;
+                        })
+                        .setTooltip('toolbar.toggle_build_planner', 'bottom'),
                     'blockInteraction': new ToolbarItemComponent({ id: 'block-interaction-btn', iconSVG: AppIcons.INTERACTION })
                         .onClick(() => {
                             InteractionManager.Get.toggleEnabled();
@@ -1169,7 +1182,7 @@ export class UI {
                         })
                         .setTooltip('toolbar.toggle_block_interaction', 'left'),
                 },
-                componentOrder: ['previewPanel', 'blockInteraction'],
+                componentOrder: ['previewPanel', 'buildPlanner', 'blockInteraction'],
             },
         },
         groupsOrder: ['camera', 'preview', 'zoom'],
@@ -1279,9 +1292,20 @@ export class UI {
         }
     }
 
-    private _togglePreviewPanel() {
+    private _togglePreviewPanel(preferredTab?: 'blocks' | 'planner') {
         if (!this._isPreviewAvailable) {
             return;
+        }
+
+        const previewComp = this._ui.preview.components.blockList as PreviewComponent;
+        if (preferredTab && this._isPreviewPanelOpen && previewComp.getActiveTab() !== preferredTab) {
+            previewComp.setActiveTab(preferredTab);
+            this._syncPreviewPanelToolbarState();
+            return;
+        }
+
+        if (preferredTab && !this._isPreviewPanelOpen) {
+            previewComp.setActiveTab(preferredTab);
         }
 
         const shouldOpen = !this._isPreviewPanelOpen;
@@ -1291,6 +1315,27 @@ export class UI {
             }
         }
         this._setPreviewPanelOpen(shouldOpen);
+    }
+
+    private _syncPreviewPanelToolbarState() {
+        const previewComp = this._ui.preview.components.blockList as PreviewComponent;
+        const activeTab = previewComp.getActiveTab();
+        const isPlanner = activeTab === 'planner';
+
+        const panel = document.getElementById('preview-panel-popover');
+        if (panel) {
+            panel.classList.toggle('is-planner-tab', isPlanner);
+        }
+
+        const titleEl = document.querySelector('#preview-panel-header .camera-settings-title');
+        if (titleEl) {
+            titleEl.textContent = isPlanner ?
+                LOC('toolbar.toggle_build_planner') :
+                LOC('toolbar.toggle_preview_panel');
+        }
+
+        this._toolbarRight.groups.preview.components.previewPanel?.setActive(this._isPreviewPanelOpen && !isPlanner);
+        this._toolbarRight.groups.preview.components.buildPlanner?.setActive(this._isPreviewPanelOpen && isPlanner);
     }
 
     private _setPreviewPanelOpen(isOpen: boolean) {
@@ -1310,8 +1355,7 @@ export class UI {
             }
         }
 
-        const toolbarItem = this._toolbarRight.groups.preview.components.previewPanel;
-        toolbarItem?.setActive(this._isPreviewPanelOpen);
+        this._syncPreviewPanelToolbarState();
     }
 
     private _positionCameraSettingsDefault(panel: HTMLElement) {
@@ -1431,6 +1475,8 @@ export class UI {
 
         const toolbarItem = this._toolbarRight.groups.preview.components.previewPanel;
         toolbarItem?.setEnabled(isAvailable);
+        const plannerItem = this._toolbarRight.groups.preview.components.buildPlanner;
+        plannerItem?.setEnabled(isAvailable);
     }
 
     private _appContext?: AppContext;
@@ -1610,6 +1656,7 @@ export class UI {
                     }
                     toolbarHTML.add('</div><div class="toolbar-group toolbar-preview-button-group">');
                     toolbarHTML.add(previewGroup.components.previewPanel.generateHTML());
+                    toolbarHTML.add(previewGroup.components.buildPlanner.generateHTML());
                     toolbarHTML.add('</div><div class="toolbar-group toolbar-interaction-button-group">');
                     toolbarHTML.add(previewGroup.components.blockInteraction.generateHTML());
                     toolbarHTML.add('</div></div>');
@@ -1950,14 +1997,35 @@ export class UI {
         }
         PaintingPanel.Get.refreshTranslations();
 
-        const previewTitle = document.querySelector('#preview-panel-header .camera-settings-title');
-        if (previewTitle) {
-            previewTitle.textContent = LOC('toolbar.toggle_preview_panel');
-        }
+        this._syncPreviewPanelToolbarState();
         const cameraTitle = document.querySelector('#camera-settings-header .camera-settings-title');
         if (cameraTitle) {
             cameraTitle.textContent = LOC('toolbar.camera_settings');
         }
+        const closeText = LOC('misc.close');
+        ['camera-settings-close', 'preview-panel-close', 'monochrome-popover-close', 'color-chart-inspector-close', 'light-settings-close'].forEach((id) => {
+            const btn = document.getElementById(id);
+            if (btn) {
+                btn.setAttribute('title', closeText);
+                btn.setAttribute('aria-label', closeText);
+            }
+        });
+        const camFieldLabels: Array<[string, 'camera_rotation_speed' | 'camera_pan_speed' | 'camera_zoom_speed']> = [
+            ['camera-rot-speed', 'camera_rotation_speed'],
+            ['camera-pan-speed', 'camera_pan_speed'],
+            ['camera-zoom-speed', 'camera_zoom_speed'],
+        ];
+        camFieldLabels.forEach(([inputId, key]) => {
+            const fieldLabel = LOC(`toolbar.${key}`);
+            const labelEl = document.querySelector(`label[for="${inputId}"]`);
+            if (labelEl) {
+                labelEl.textContent = fieldLabel;
+            }
+            const wheelBtn = document.querySelector(`.camera-setting-wheel-btn[data-target="${inputId}"]`);
+            if (wheelBtn) {
+                wheelBtn.setAttribute('title', LOC('toolbar.camera_speed_wheel_hint', { label: fieldLabel }));
+            }
+        });
         const sliceReadout = document.getElementById('toolbar-slice-readout');
         if (sliceReadout) {
             sliceReadout.title = LOC('toolbar.slice_layer_tooltip');
@@ -2945,28 +3013,28 @@ export class UI {
             <div id="camera-settings-popover" class="camera-settings-popover hide">
                 <div class="camera-settings-header" id="camera-settings-header">
                     <span class="camera-settings-title">${LOC('toolbar.camera_settings')}</span>
-                    <button type="button" class="camera-settings-close-btn" id="camera-settings-close" title="Close">×</button>
+                    <button type="button" class="camera-settings-close-btn" id="camera-settings-close" title="${LOC('misc.close')}" aria-label="${LOC('misc.close')}">×</button>
                 </div>
                 <div class="camera-settings-body">
                     <div class="camera-setting-item">
                         <label for="camera-rot-speed">${LOC('toolbar.camera_rotation_speed')}</label>
                         <div class="camera-setting-input-wrapper">
                             <input id="camera-rot-speed" type="number" min="0" step="0.0005" value="${AppConfig.Get.CAMERA_SENSITIVITY_ROTATION.toFixed(4)}" />
-                            <button type="button" class="camera-setting-wheel-btn" data-target="camera-rot-speed" title="${LOC('toolbar.camera_rotation_speed')} (↕ Scroll / Drag)">↕</button>
+                            <button type="button" class="camera-setting-wheel-btn" data-target="camera-rot-speed" title="${LOC('toolbar.camera_speed_wheel_hint', { label: LOC('toolbar.camera_rotation_speed') })}">↕</button>
                         </div>
                     </div>
                     <div class="camera-setting-item">
                         <label for="camera-pan-speed">${LOC('toolbar.camera_pan_speed')}</label>
                         <div class="camera-setting-input-wrapper">
                             <input id="camera-pan-speed" type="number" min="0" step="0.0002" value="${AppConfig.Get.CAMERA_SENSITIVITY_PAN.toFixed(4)}" />
-                            <button type="button" class="camera-setting-wheel-btn" data-target="camera-pan-speed" title="${LOC('toolbar.camera_pan_speed')} (↕ Scroll / Drag)">↕</button>
+                            <button type="button" class="camera-setting-wheel-btn" data-target="camera-pan-speed" title="${LOC('toolbar.camera_speed_wheel_hint', { label: LOC('toolbar.camera_pan_speed') })}">↕</button>
                         </div>
                     </div>
                     <div class="camera-setting-item">
                         <label for="camera-zoom-speed">${LOC('toolbar.camera_zoom_speed')}</label>
                         <div class="camera-setting-input-wrapper">
                             <input id="camera-zoom-speed" type="number" min="0" step="0.00002" value="${AppConfig.Get.CAMERA_SENSITIVITY_ZOOM.toFixed(5)}" />
-                            <button type="button" class="camera-setting-wheel-btn" data-target="camera-zoom-speed" title="${LOC('toolbar.camera_zoom_speed')} (↕ Scroll / Drag)">↕</button>
+                            <button type="button" class="camera-setting-wheel-btn" data-target="camera-zoom-speed" title="${LOC('toolbar.camera_speed_wheel_hint', { label: LOC('toolbar.camera_zoom_speed') })}">↕</button>
                         </div>
                     </div>
                 </div>
@@ -2980,7 +3048,7 @@ export class UI {
             <div id="preview-panel-popover" class="camera-settings-popover preview-panel-popover hide">
                 <div class="camera-settings-header" id="preview-panel-header">
                     <span class="camera-settings-title">${LOC('toolbar.toggle_preview_panel')}</span>
-                    <button type="button" class="camera-settings-close-btn" id="preview-panel-close" title="Close">×</button>
+                    <button type="button" class="camera-settings-close-btn" id="preview-panel-close" title="${LOC('misc.close')}" aria-label="${LOC('misc.close')}">×</button>
                 </div>
                 <div class="camera-settings-body preview-panel-body" id="subcomponents_${group.id}">
                     ${this._getComponentsHTML(group)}
@@ -2993,6 +3061,10 @@ export class UI {
         const panel = document.getElementById('preview-panel-popover');
         const header = document.getElementById('preview-panel-header');
         const closeBtn = document.getElementById('preview-panel-close');
+
+        (this._ui.preview.components.blockList as PreviewComponent).setOnTabChanged(() => {
+            this._syncPreviewPanelToolbarState();
+        });
 
         if (closeBtn) {
             closeBtn.addEventListener('click', (e) => {
@@ -3338,7 +3410,7 @@ export class UI {
             <div id="monochrome-pattern-popover" class="camera-settings-popover monochrome-pattern-popover hide">
                 <div class="camera-settings-header" id="monochrome-popover-header">
                     <span class="camera-settings-title" id="monochrome-popover-title">${LOC('toolbar.monochrome_panel_title')}</span>
-                    <button type="button" class="camera-settings-close-btn" id="monochrome-popover-close" title="Close">×</button>
+                    <button type="button" class="camera-settings-close-btn" id="monochrome-popover-close" title="${LOC('misc.close')}" aria-label="${LOC('misc.close')}">×</button>
                 </div>
                 <div class="camera-settings-body monochrome-popover-body">
                     <div class="mono-voxel-note hide" id="monochrome-voxel-note">${LOC('toolbar.monochrome_voxel_note')}</div>
@@ -4139,7 +4211,7 @@ export class UI {
             <div id="color-chart-inspector-popover" class="camera-settings-popover color-chart-inspector-popover hide">
                 <div class="camera-settings-header" id="color-chart-inspector-header">
                     <span class="camera-settings-title" id="color-chart-inspector-title">${LOC('toolbar.color_chart_inspector_title')}</span>
-                    <button type="button" class="camera-settings-close-btn" id="color-chart-inspector-close" title="Close">×</button>
+                    <button type="button" class="camera-settings-close-btn" id="color-chart-inspector-close" title="${LOC('misc.close')}" aria-label="${LOC('misc.close')}">×</button>
                 </div>
                 <div class="camera-settings-body color-chart-inspector-body" id="color-chart-inspector-body"></div>
             </div>
@@ -4502,7 +4574,7 @@ export class UI {
             <div id="light-settings-popover" class="camera-settings-popover light-settings-popover hide" role="dialog" aria-labelledby="light-settings-title">
                 <div class="camera-settings-header" id="light-settings-header">
                     <span class="camera-settings-title" id="light-settings-title">${this._escapeMonoHTML(LOC('lighting.modal_title'))}</span>
-                    <button type="button" class="camera-settings-close-btn" id="light-settings-close" aria-label="Close">×</button>
+                    <button type="button" class="camera-settings-close-btn" id="light-settings-close" title="${this._escapeMonoHTML(LOC('misc.close'))}" aria-label="${this._escapeMonoHTML(LOC('misc.close'))}">×</button>
                 </div>
                 <div class="camera-settings-body light-settings-body">
                     <div class="light-field-row light-name-row">

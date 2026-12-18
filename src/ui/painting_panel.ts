@@ -254,14 +254,14 @@ export class PaintingPanel {
                     <label class="paint-color-swatch-well" title="${LOC('voxel_post.painting.palette_colour')}">
                         <input type="color" id="paint-color-picker" class="paint-color-input" value="${this._activeColourHex}" />
                     </label>
-                    <input type="text" id="paint-color-hex" class="struct-prop paint-hex-input" value="${this._activeColourHex}" maxlength="7" aria-label="Hex colour" />
+                    <input type="text" id="paint-color-hex" class="struct-prop paint-hex-input" value="${this._activeColourHex}" maxlength="7" aria-label="${LOC('voxel_post.painting.palette_hex_aria')}" />
                 </div>
 
                 <div class="paint-swatch-grid" id="paint-swatch-grid">
                     ${swatchHTML}
                 </div>
 
-                <div class="paint-segmented" role="group" aria-label="Voxel painting mode">
+                <div class="paint-segmented" role="group" aria-label="${LOC('voxel_post.painting.mode_group_aria')}">
                     <button type="button" class="paint-seg-btn ${this._voxelTool === 'none' ? 'active' : ''}" data-voxel-tool="none">${LOC('voxel_post.painting.tool_orbit')}</button>
                     <button type="button" class="paint-seg-btn ${this._voxelTool === 'eyedropper' ? 'active' : ''}" data-voxel-tool="eyedropper">${LOC('voxel_post.painting.tool_eyedropper')}</button>
                     <button type="button" class="paint-seg-btn ${this._voxelTool === 'brush' ? 'active' : ''}" data-voxel-tool="brush">${LOC('voxel_post.painting.tool_brush')}</button>

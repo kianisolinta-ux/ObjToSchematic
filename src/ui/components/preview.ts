@@ -1,5 +1,7 @@
 import { PALETTE_ALL_RELEASE } from '../../../res/palettes/all';
 import { Atlas } from '../../atlas';
+import { computeBuildStageFocus, getModelBlockStageMap } from '../../build_planner';
+import { ArcballCamera } from '../../camera';
 import { LOC } from '../../localiser';
 import { formatMaterialListText, formatStackSummary } from '../../preview_stats';
 import { MeshType, Renderer } from '../../renderer';
@@ -8,7 +10,10 @@ import { download } from '../../util/file_util';
 import { PreviewParams, TReplaceMode, TReplaceScope } from '../../worker_types';
 import { AppConsole } from '../console';
 import { UI } from '../layout';
+import { BuildPlannerView } from './build_planner_view';
 import { ConfigComponent } from './config';
+
+export type TPreviewTab = 'blocks' | 'planner';
 
 export class PreviewComponent extends ConfigComponent<PreviewParams.Output, HTMLDivElement> {
     private _structureName?: string;
@@ -23,6 +28,9 @@ export class PreviewComponent extends ConfigComponent<PreviewParams.Output, HTML
     private _replaceTarget: string;
     private _replaceScope: TReplaceScope;
     private _canUndoReplace: boolean;
+    private _activeTab: TPreviewTab;
+    private _buildPlannerView: BuildPlannerView;
+    private _onTabChanged?: (tab: TPreviewTab) => void;
 
     public constructor() {
         super();
@@ -36,6 +44,8 @@ export class PreviewComponent extends ConfigComponent<PreviewParams.Output, HTML
         this._replaceTarget = '';
         this._replaceScope = 'all';
         this._canUndoReplace = false;
+        this._activeTab = 'blocks';
+        this._buildPlannerView = new BuildPlannerView('std-build-planner');
         this._setValue({
             total: 0,
             unique: 0,
@@ -45,6 +55,86 @@ export class PreviewComponent extends ConfigComponent<PreviewParams.Output, HTML
 
     public setStructureName(name?: string) {
         this._structureName = name?.trim() || undefined;
+        this._buildPlannerView.setStructureName(this._structureName);
+    }
+
+    public setOnTabChanged(cb?: (tab: TPreviewTab) => void) {
+        this._onTabChanged = cb;
+    }
+
+    public getActiveTab(): TPreviewTab {
+        return this._activeTab;
+    }
+
+    public setActiveTab(tab: TPreviewTab) {
+        if (this._activeTab === tab) {
+            return;
+        }
+        this._activeTab = tab;
+        this._renderContent();
+        this._onTabChanged?.(tab);
+    }
+
+    private _syncBuildPlannerSource() {
+        const val = this.getValue();
+        const colourLookup = new Map<string, string>();
+        if (val?.blocks) {
+            for (const b of val.blocks) {
+                if (b.hexColour) {
+                    colourLookup.set(b.name, b.hexColour);
+                }
+            }
+        }
+        const records = typeof Renderer.Get?.getBlockRecords === 'function' ?
+            Renderer.Get.getBlockRecords() :
+            [];
+        this._buildPlannerView.setSource({
+            records,
+            colourLookup,
+            structureName: this._structureName,
+            enabled: this.enabled,
+            onSelectBlock: (blockName) => {
+                if (Renderer.Get.getActiveMeshType() !== MeshType.BlockMesh) {
+                    this.clearSelection();
+                    return;
+                }
+                if (this._selectedBlocks.has(blockName)) {
+                    this._selectedBlocks.delete(blockName);
+                } else {
+                    this._selectedBlocks.add(blockName);
+                }
+                Renderer.Get.setSelectedBlockNames(Array.from(this._selectedBlocks));
+            },
+            onSelectStage: (trip, plan) => {
+                if (!trip || !plan) {
+                    Renderer.Get.setBuildStageMap(null);
+                    Renderer.Get.setBuildStagePreview(null);
+                    return;
+                }
+                if (
+                    Renderer.Get.getActiveMeshType() !== MeshType.BlockMesh &&
+                    Renderer.Get.getModelsAvailable() >= MeshType.BlockMesh
+                ) {
+                    Renderer.Get.setModelToUse(MeshType.BlockMesh);
+                }
+                const stageMap = getModelBlockStageMap(plan);
+                Renderer.Get.setBuildStageMap(stageMap);
+                const gridOffset = Renderer.Get.getGridOffset();
+                const voxelSize = Renderer.Get.getVoxelSize();
+                const focus = computeBuildStageFocus(plan, trip.iteration, gridOffset, voxelSize);
+                if (!focus) {
+                    Renderer.Get.setBuildStagePreview(null);
+                    return;
+                }
+                Renderer.Get.setBuildStagePreview({
+                    activeStage: trip.iteration,
+                    maxVisibleY: focus.maxVisibleY,
+                    highlightMinY: focus.highlightMinY,
+                    highlightMaxY: focus.highlightMaxY,
+                });
+                ArcballCamera.Get.focusWorldBounds(focus.center, focus.halfExtents);
+            },
+        });
     }
 
     public setCanUndoReplace(canUndo: boolean) {
@@ -62,6 +152,7 @@ export class PreviewComponent extends ConfigComponent<PreviewParams.Output, HTML
         this._checkedBlocks.clear();
         Renderer.Get.setSelectedBlockNames([]);
         this._setValue(summary);
+        this._syncBuildPlannerSource();
         this._renderContent();
     }
 
@@ -90,6 +181,7 @@ export class PreviewComponent extends ConfigComponent<PreviewParams.Output, HTML
             blocks: [],
         });
         this._searchTerm = '';
+        this._buildPlannerView.clear();
         this._renderContent();
     }
 
@@ -226,10 +318,39 @@ export class PreviewComponent extends ConfigComponent<PreviewParams.Output, HTML
             `;
         }
 
+        const tabsBarHTML = `
+            <div class="preview-mode-tabs" role="tablist" aria-label="${this._escapeHtml(LOC('toolbar.toggle_preview_panel'))}">
+                <button
+                    type="button"
+                    role="tab"
+                    id="${this._getId()}-tab-blocks"
+                    class="preview-mode-tab ${this._activeTab === 'blocks' ? 'active' : ''}"
+                    aria-selected="${this._activeTab === 'blocks'}"
+                    data-preview-tab="blocks"
+                >${this._escapeHtml(LOC('preview.components.tab_block_list'))}</button>
+                <button
+                    type="button"
+                    role="tab"
+                    id="${this._getId()}-tab-planner"
+                    class="preview-mode-tab ${this._activeTab === 'planner' ? 'active' : ''}"
+                    aria-selected="${this._activeTab === 'planner'}"
+                    data-preview-tab="planner"
+                >${this._escapeHtml(LOC('preview.components.tab_build_planner'))}</button>
+            </div>
+        `;
+
+        if (this._activeTab === 'planner') {
+            return `
+                ${tabsBarHTML}
+                <div id="${this._getId()}-planner-host" class="preview-planner-host"></div>
+            `;
+        }
+
         const displayVal = this._getDisplayedSummary();
         const { srcHTML, dstHTML } = this._generateReplaceSelectsHTML(val);
 
         return `
+            ${tabsBarHTML}
             <div class="preview-header-row">
                 <div class="preview-stats-box">
                     <span class="preview-stats-total" id="${this._getId()}-stats-total">
@@ -328,9 +449,9 @@ export class PreviewComponent extends ConfigComponent<PreviewParams.Output, HTML
                     </label>
                 </div>
                 <div class="preview-replace-row">
-                    <select class="preview-replace-select" id="${this._getId()}-replace-src" title="Source block" ${this.enabled ? '' : 'disabled'}>${srcHTML}</select>
+                    <select class="preview-replace-select" id="${this._getId()}-replace-src" title="${LOC('preview.components.replace_source_tooltip')}" ${this.enabled ? '' : 'disabled'}>${srcHTML}</select>
                     <span class="preview-replace-arrow">→</span>
-                    <select class="preview-replace-select" id="${this._getId()}-replace-dst" title="Target block" ${this.enabled ? '' : 'disabled'}>${dstHTML}</select>
+                    <select class="preview-replace-select" id="${this._getId()}-replace-dst" title="${LOC('preview.components.replace_target_tooltip')}" ${this.enabled ? '' : 'disabled'}>${dstHTML}</select>
                     <button
                         type="button"
                         class="preview-take-btn preview-replace-btn"
@@ -511,7 +632,13 @@ export class PreviewComponent extends ConfigComponent<PreviewParams.Output, HTML
         if (container) {
             container.innerHTML = this._generateInnerHTML();
             this._attachEventListeners();
-            this.updateSliceStatus();
+            if (this._activeTab === 'planner') {
+                const plannerHost = document.getElementById(`${this._getId()}-planner-host`);
+                this._buildPlannerView.mount(plannerHost);
+            } else {
+                this._buildPlannerView.mount(null);
+                this.updateSliceStatus();
+            }
         }
     }
 
@@ -570,6 +697,19 @@ export class PreviewComponent extends ConfigComponent<PreviewParams.Output, HTML
     }
 
     private _attachEventListeners() {
+        const blocksTabBtn = document.getElementById(`${this._getId()}-tab-blocks`);
+        if (blocksTabBtn) {
+            blocksTabBtn.addEventListener('click', () => {
+                this.setActiveTab('blocks');
+            });
+        }
+        const plannerTabBtn = document.getElementById(`${this._getId()}-tab-planner`);
+        if (plannerTabBtn) {
+            plannerTabBtn.addEventListener('click', () => {
+                this.setActiveTab('planner');
+            });
+        }
+
         const searchInput = document.getElementById(`${this._getId()}-search`) as HTMLInputElement | null;
         if (searchInput) {
             searchInput.addEventListener('input', () => {
@@ -1031,6 +1171,7 @@ export class PreviewComponent extends ConfigComponent<PreviewParams.Output, HTML
 
     protected override _onEnabledChanged(): void {
         super._onEnabledChanged();
+        this._buildPlannerView.setEnabled(this.enabled);
         const searchInput = document.getElementById(`${this._getId()}-search`) as HTMLInputElement | null;
         if (searchInput) {
             searchInput.disabled = !this.enabled;

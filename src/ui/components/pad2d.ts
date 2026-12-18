@@ -35,7 +35,7 @@ export class Pad2DComponent extends ConfigComponent<Point2D, HTMLDivElement> {
                     id="${this._getId()}-area"
                     tabindex="0"
                     role="slider"
-                    aria-label="2D Tone Pad"
+                    aria-label="${LOC('assign.components.dichrome_pad_aria')}"
                     aria-valuemin="-100"
                     aria-valuemax="100"
                 >
@@ -266,7 +266,13 @@ export class Pad2DComponent extends ConfigComponent<Point2D, HTMLDivElement> {
         const labelLeft = document.getElementById(this._getId() + '-label-left');
         const labelRight = document.getElementById(this._getId() + '-label-right');
 
-        if (resetBtn) resetBtn.textContent = LOC('assign.components.dichrome_pad_reset');
+        const area = document.getElementById(this._getId() + '-area');
+        if (area) area.setAttribute('aria-label', LOC('assign.components.dichrome_pad_aria'));
+        if (resetBtn) {
+            const resetText = LOC('assign.components.dichrome_pad_reset');
+            resetBtn.textContent = resetText;
+            resetBtn.setAttribute('title', resetText);
+        }
         if (labelTop) labelTop.textContent = LOC('assign.components.dichrome_pad_top');
         if (labelBottom) labelBottom.textContent = LOC('assign.components.dichrome_pad_bottom');
         if (labelLeft) labelLeft.textContent = LOC('assign.components.dichrome_pad_left');

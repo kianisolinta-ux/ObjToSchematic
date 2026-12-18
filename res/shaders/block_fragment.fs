@@ -15,6 +15,7 @@ varying vec2 v_texcoord;
 varying vec2 v_blockTexcoord;
 varying float v_blockLighting;
 varying float v_sliced;
+varying float v_stageHighlight;
 varying highp float v_blockTypeId;
 varying float v_colourError;
 varying highp vec3 v_worldPos;
@@ -160,6 +161,14 @@ void main() {
   vec3 litChartColour = chartColour * (0.84 + 0.16 * clamp(v_lighting, 0.0, 1.0));
 
   vec3 finalColour = u_colorChart ? litChartColour : normalColour;
+  if (v_stageHighlight > 0.5) {
+    if (u_colorChart) {
+      finalColour = mix(finalColour, vec3(1.0), 0.14);
+    } else {
+      vec3 lifted = min(vec3(1.0), finalColour * 1.15 + vec3(0.03, 0.04, 0.05));
+      finalColour = mix(lifted, vec3(0.45, 0.88, 1.0), 0.13);
+    }
+  }
 
   gl_FragColor = vec4(finalColour, outputAlpha);
 }

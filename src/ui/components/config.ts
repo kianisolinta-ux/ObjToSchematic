@@ -55,7 +55,14 @@ export abstract class ConfigComponent<T, F> extends BaseComponent<F> {
             this._label = LOC(this._labelLocalisedKey as any);
 
             const labelElement = UIUtil.getElementById(this._getLabelId());
-            labelElement.innerHTML = this._label;
+            labelElement.setAttribute('title', this._label);
+            if (this._canMinimise) {
+                const minimiserEl = document.getElementById(`${this._getId()}-minimiser`);
+                const minimiserHTML = minimiserEl ? minimiserEl.outerHTML : `<div style="display: flex;" id="${this._getId()}-minimiser">${AppIcons.ARROW_DOWN}</div>`;
+                labelElement.innerHTML = `${this._label} ${minimiserHTML}`;
+            } else {
+                labelElement.innerHTML = this._label;
+            }
         }
     }
 

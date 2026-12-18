@@ -384,16 +384,16 @@ export class RadialToneDistributionComponent extends ConfigComponent<TDichromeTo
                         </button>
                     </div>
                     <div class="radar-tone-presets">
-                        <button type="button" class="radar-tone-preset-btn" id="${this._getId()}-preset-equal" title="Поровну: равные доли всех тонов (1/N)">
+                        <button type="button" class="radar-tone-preset-btn" id="${this._getId()}-preset-equal" title="${this._escapeHTML(LOC('assign.components.dichrome_preset_equal_tooltip'))}">
                             ${LOC('assign.components.dichrome_preset_equal')}
                         </button>
-                        <button type="button" class="radar-tone-preset-btn" id="${this._getId()}-preset-bright" title="Светлый: преобладание светлых блоков, тёмные как акцент">
+                        <button type="button" class="radar-tone-preset-btn" id="${this._getId()}-preset-bright" title="${this._escapeHTML(LOC('assign.components.dichrome_preset_bright_tooltip'))}">
                             ${LOC('assign.components.dichrome_preset_bright')}
                         </button>
-                        <button type="button" class="radar-tone-preset-btn" id="${this._getId()}-preset-dark" title="Тёмный: преобладание тёмных блоков, светлые как блики">
+                        <button type="button" class="radar-tone-preset-btn" id="${this._getId()}-preset-dark" title="${this._escapeHTML(LOC('assign.components.dichrome_preset_dark_tooltip'))}">
                             ${LOC('assign.components.dichrome_preset_dark')}
                         </button>
-                        <button type="button" class="radar-tone-preset-btn" id="${this._getId()}-preset-contrast" title="Контраст: глубокие тени и яркие света, минимум полутонов">
+                        <button type="button" class="radar-tone-preset-btn" id="${this._getId()}-preset-contrast" title="${this._escapeHTML(LOC('assign.components.dichrome_preset_contrast_tooltip'))}">
                             ${LOC('assign.components.dichrome_preset_contrast')}
                         </button>
                     </div>
@@ -2138,10 +2138,22 @@ export class RadialToneDistributionComponent extends ConfigComponent<TDichromeTo
 
         if (btnWeights) btnWeights.textContent = LOC('assign.components.dichrome_mode_weights');
         if (btnPercents) btnPercents.textContent = LOC('assign.components.dichrome_mode_percentages');
-        if (btnEqual) btnEqual.textContent = LOC('assign.components.dichrome_preset_equal');
-        if (btnBright) btnBright.textContent = LOC('assign.components.dichrome_preset_bright');
-        if (btnDark) btnDark.textContent = LOC('assign.components.dichrome_preset_dark');
-        if (btnContrast) btnContrast.textContent = LOC('assign.components.dichrome_preset_contrast');
+        if (btnEqual) {
+            btnEqual.textContent = LOC('assign.components.dichrome_preset_equal');
+            btnEqual.setAttribute('title', LOC('assign.components.dichrome_preset_equal_tooltip'));
+        }
+        if (btnBright) {
+            btnBright.textContent = LOC('assign.components.dichrome_preset_bright');
+            btnBright.setAttribute('title', LOC('assign.components.dichrome_preset_bright_tooltip'));
+        }
+        if (btnDark) {
+            btnDark.textContent = LOC('assign.components.dichrome_preset_dark');
+            btnDark.setAttribute('title', LOC('assign.components.dichrome_preset_dark_tooltip'));
+        }
+        if (btnContrast) {
+            btnContrast.textContent = LOC('assign.components.dichrome_preset_contrast');
+            btnContrast.setAttribute('title', LOC('assign.components.dichrome_preset_contrast_tooltip'));
+        }
         if (noticeEl) noticeEl.textContent = LOC('assign.components.dichrome_detached_notice');
         if (placeholderDockBtn) placeholderDockBtn.textContent = LOC('assign.components.dichrome_dock_window');
         if (floatingTitle) floatingTitle.textContent = LOC('assign.components.dichrome_floating_title');

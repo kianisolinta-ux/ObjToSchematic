@@ -6,8 +6,15 @@ import { EFaceVisibility } from './block_assigner';
 import { BlockMesh } from './block_mesh';
 import { Bounds } from './bounds';
 import { BufferGenerator } from './buffer';
+import { IBuildBlockRecord } from './build_planner';
 import { ArcballCamera } from './camera';
-import { computeOriginAxisWorldScale, MIN_ORBIT_DISTANCE, ORIGIN_AXIS_ARROW_LENGTH } from './camera_scale';
+import {
+    computeHorizonGridOriginXZ,
+    computeOriginAxisWorldScale,
+    MIN_ORBIT_DISTANCE,
+    ORIGIN_AXIS_ARROW_LENGTH,
+    wrapHorizonGridAnchoredCells,
+} from './camera_scale';
 import { computeGroundedGridOffset, IBlockCollider } from './character_camera';
 import { RGBA, RGBAUtil } from './colour';
 import { AppConfig } from './config';
@@ -194,8 +201,17 @@ export type IExperimentalGpuScene =
         chunks: Array<{
             buffer: twgl.BufferInfo;
             numElements: number;
+            blockCoords: Int32Array;
+            blockStageData: Float32Array;
         }>;
     };
+
+export interface IBuildStagePreviewState {
+    activeStage?: number;
+    maxVisibleY: number;
+    highlightMinY: number;
+    highlightMaxY: number;
+}
 
 export class Renderer {
     public _gl: WebGL2RenderingContext;
@@ -247,6 +263,12 @@ export class Renderer {
         boundsChanged: boolean;
     }) => void;
     private _blockBuffer?: twgl.BufferInfo[];
+    private _blockChunkStages: Array<{
+        bufferInfo: twgl.BufferInfo;
+        blockCoords: Int32Array;
+        stageData: Float32Array;
+    }> = [];
+    private _buildStageMap: Map<string, number> = new Map();
     private _blockSelectionData: Array<{ position: [number, number, number], id: number }> = [];
     private _blockColliderKeys: Set<number> = new Set();
     private _blockInspectData: Map<number, IBlockInspectData> = new Map();
@@ -269,6 +291,7 @@ export class Renderer {
     private _axesEnabled: boolean;
     private _nightVisionEnabled: boolean;
     private _sliceViewEnabled: boolean;
+    private _buildStagePreview: IBuildStagePreviewState | null = null;
     private _colorChartEnabled: boolean = false;
     private _colourToneMode: TColourToneMode = 'normal';
     private _monoPatternId: TMonochromePatternId = DEFAULT_MONOCHROME_SETTINGS.patternId;
@@ -713,6 +736,7 @@ export class Renderer {
             }
             this._blockBuffer = undefined;
         }
+        this._blockChunkStages = [];
         this._blockInspectData.clear();
         this._blockColliderKeys.clear();
         this._assignInspectMeta = undefined;
@@ -1068,6 +1092,8 @@ export class Renderer {
     public clearBlockMesh() {
         this._disposeBlockBuffers();
         this._blockSelectionData = [];
+        this._blockInspectData.clear();
+        this._blockColliderKeys.clear();
         this._blockEditGrid.clear();
         this._blockYs = [];
         this._selectedBlockNames.clear();
@@ -1087,6 +1113,8 @@ export class Renderer {
         this._modelsAvailable = meshState.nextModelsAvailable;
         this._sliceViewEnabled = false;
         this._sliceHeight = 0.0;
+        this._buildStagePreview = null;
+        this._buildStageMap.clear();
         this._colorChartEnabled = false;
         if (meshState.changedMeshToUse) {
             this.setModelToUse(meshState.nextMeshToUse as MeshType);
@@ -1100,9 +1128,14 @@ export class Renderer {
         if (params.isFirstChunk) {
             this._disposeBlockBuffers();
             this._blockBuffer = [];
+            this._blockChunkStages = [];
             this._blockSelectionData = [];
+            this._blockInspectData.clear();
+            this._blockColliderKeys.clear();
             this._blockEditGrid.clear();
             this._blockYs = [];
+            this._buildStagePreview = null;
+            this._buildStageMap.clear();
             this._assignInspectMeta = params.assignMeta;
 
             // re-create objects, due to serialization.
@@ -1117,12 +1150,16 @@ export class Renderer {
             this._assignInspectMeta = params.assignMeta;
         }
 
-        this._blockBuffer?.push(twgl.createBufferInfoFromArrays(this._gl, params.buffer.buffer));
+        const chunkBufferInfo = twgl.createBufferInfoFromArrays(this._gl, params.buffer.buffer);
+        this._blockBuffer?.push(chunkBufferInfo);
 
         const blockPositions = params.buffer.buffer.blockPosition.data as Float32Array;
         const blockTypeIds = params.buffer.buffer.blockTypeId.data as Float32Array;
         const blockColours = params.buffer.buffer.colour.data as Float32Array;
         const blockErrors = params.buffer.buffer.colourError.data as Float32Array;
+        const numChunkBlocks = Math.floor(blockTypeIds.length / 24);
+        const chunkCoords = new Int32Array(numChunkBlocks * 3);
+        const chunkStageData = new Float32Array(numChunkBlocks * 24);
         const chunkInspectMeta = params.blockInspectMeta;
         const opaqueDummy = { r: 1, g: 1, b: 1, a: 1 };
         for (let i = 0; i < blockTypeIds.length; i += 24) {
@@ -1138,6 +1175,9 @@ export class Renderer {
             const ix = Math.round(bx);
             const iy = Math.round(by);
             const iz = Math.round(bz);
+            chunkCoords[blockIdx * 3 + 0] = ix;
+            chunkCoords[blockIdx * 3 + 1] = iy;
+            chunkCoords[blockIdx * 3 + 2] = iz;
             const vKey = encodeVoxelKey(ix, iy, iz);
             this._blockColliderKeys.add(vKey);
             const cOff = blockIdx * 96;
@@ -1163,6 +1203,11 @@ export class Renderer {
             this._blockEditGrid.setVoxel(bx, by, bz, opaqueDummy, false);
             this._blockYs.push(by);
         }
+        this._blockChunkStages.push({
+            bufferInfo: chunkBufferInfo,
+            blockCoords: chunkCoords,
+            stageData: chunkStageData,
+        });
         this._rebuildSelectionOutline();
 
         if (params.isFirstChunk) {
@@ -1242,14 +1287,10 @@ export class Renderer {
 
         // Draw horizon surface at y = 0 (fractal grid in Orbit mode, glassy neon-green floor in Character mode)
         if (this._gridEnabled || ArcballCamera.Get.isCharacterMode()) {
-            const gridOffsetXZ: [number, number] = (this._meshToUse === MeshType.VoxelMesh || this._meshToUse === MeshType.BlockMesh) ?
-                [this._gridOffset.x, this._gridOffset.z] :
-                [0, 0];
             this._drawHorizonGround(
                 ArcballCamera.Get,
                 ArcballCamera.Get.getEye(),
                 this.getSceneBlockUnit(),
-                gridOffsetXZ,
                 ArcballCamera.Get.getDistance(),
                 ArcballCamera.Get.isCharacterMode(),
                 ArcballCamera.Get.isOrthographic(),
@@ -1654,6 +1695,13 @@ export class Renderer {
         });
         const focusEnabled = selectedIds.length > 0;
 
+        const stage = this._buildStagePreview;
+        const hasExactStageFilter = Boolean(stage && (stage.activeStage ?? 0) > 0 && this._buildStageMap.size > 0);
+        const effectiveSliceHeight = Math.min(
+            this._sliceViewEnabled ? this._sliceHeight : 1e9,
+            (stage && !hasExactStageFilter) ? stage.maxVisibleY : 1e9,
+        );
+
         const baseUniforms = {
             u_worldViewProjection: this.getPreviewWorldViewProjection(),
             u_colorChart: this._colorChartEnabled,
@@ -1662,7 +1710,11 @@ export class Renderer {
             u_atlasSize: this._atlasSize,
             u_gridOffset: this._gridOffset.toArray(),
             u_nightVision: this.isNightVisionEnabled(),
-            u_sliceHeight: this._sliceViewEnabled ? this._sliceHeight : Infinity,
+            u_sliceHeight: effectiveSliceHeight,
+            u_stageHighlightEnabled: stage !== null,
+            u_stageHighlightMinY: stage ? stage.highlightMinY : 0.0,
+            u_stageHighlightMaxY: stage ? stage.highlightMaxY : 0.0,
+            u_activeBuildStage: (hasExactStageFilter && stage?.activeStage) ? stage.activeStage : 0.0,
             u_focusEnabled: focusEnabled,
             u_selectedBlockIds: selectedBlockIds,
             u_selectedCount: selectedIds.length,
@@ -1719,6 +1771,95 @@ export class Renderer {
         return BufferGenerator.getBlockTypeId(name);
     }
 
+    public setBuildStageMap(stageMap: ReadonlyMap<string, number> | null): void {
+        this._buildStageMap.clear();
+        if (stageMap) {
+            stageMap.forEach((val, key) => {
+                this._buildStageMap.set(key, val);
+            });
+        }
+        this._syncBlockChunksStageAttribute(this._blockChunkStages, this._buildStageMap);
+        this._rebuildSelectionOutline();
+        this.forceRedraw();
+    }
+
+    public syncExperimentalBlockStageMap(
+        scene: IExperimentalGpuScene | null,
+        stageMap: ReadonlyMap<string, number> | null,
+    ): void {
+        if (!scene || scene.kind !== 'blocks') {
+            return;
+        }
+        const entries = scene.chunks.map((c) => ({
+            bufferInfo: c.buffer,
+            blockCoords: c.blockCoords,
+            stageData: c.blockStageData,
+        }));
+        this._syncBlockChunksStageAttribute(entries, stageMap);
+    }
+
+    private _syncBlockChunksStageAttribute(
+        chunks: ReadonlyArray<{
+            bufferInfo: twgl.BufferInfo;
+            blockCoords: Int32Array;
+            stageData: Float32Array;
+        }>,
+        stageMap: ReadonlyMap<string, number> | null,
+    ): void {
+        if (chunks.length === 0) {
+            return;
+        }
+        let rebound = false;
+        for (let ci = 0; ci < chunks.length; ++ci) {
+            const entry = chunks[ci];
+            const attrib = entry.bufferInfo.attribs?.blockStage;
+            if (!attrib || !attrib.buffer) {
+                continue;
+            }
+            const numBlocks = Math.floor(entry.blockCoords.length / 3);
+            const data = entry.stageData;
+            if (!stageMap || stageMap.size === 0) {
+                data.fill(0);
+            } else {
+                for (let b = 0; b < numBlocks; ++b) {
+                    const x = entry.blockCoords[b * 3 + 0];
+                    const y = entry.blockCoords[b * 3 + 1];
+                    const z = entry.blockCoords[b * 3 + 2];
+                    const stageVal = stageMap.get(`${x},${y},${z}`) ?? 0;
+                    data.fill(stageVal, b * 24, (b + 1) * 24);
+                }
+            }
+            this._gl.bindBuffer(this._gl.ARRAY_BUFFER, attrib.buffer);
+            this._gl.bufferSubData(this._gl.ARRAY_BUFFER, 0, data);
+            rebound = true;
+        }
+        if (rebound) {
+            this._gl.bindBuffer(this._gl.ARRAY_BUFFER, null);
+        }
+    }
+
+    public setBuildStagePreview(stage: IBuildStagePreviewState | null): void {
+        const prev = this._buildStagePreview;
+        const unchanged = (prev === null && stage === null) || (
+            prev !== null &&
+            stage !== null &&
+            (prev.activeStage ?? 0) === (stage.activeStage ?? 0) &&
+            prev.maxVisibleY === stage.maxVisibleY &&
+            prev.highlightMinY === stage.highlightMinY &&
+            prev.highlightMaxY === stage.highlightMaxY
+        );
+        if (unchanged) {
+            return;
+        }
+        this._buildStagePreview = stage ? { ...stage } : null;
+        this._rebuildSelectionOutline();
+        this.forceRedraw();
+    }
+
+    public getBuildStagePreview(): IBuildStagePreviewState | null {
+        return this._buildStagePreview ? { ...this._buildStagePreview } : null;
+    }
+
     public setSelectedBlockNames(names: string[]) {
         this._selectedBlockNames = new Set(names);
         this._rebuildSelectionOutline();
@@ -1735,11 +1876,26 @@ export class Renderer {
         if (this._selectedBlockNames.size > 0) {
             const selectedIds = new Set(Array.from(this._selectedBlockNames).map((name) => this._getBlockTypeId(name)));
             const white = { r: 1, g: 1, b: 1, a: 1 };
+            const activeStage = this._buildStagePreview?.activeStage ?? 0;
+            const hasExactStageFilter = activeStage > 0 && this._buildStageMap.size > 0;
+            const effectiveMaxY = Math.min(
+                this._sliceViewEnabled ? this._sliceHeight : Infinity,
+                (this._buildStagePreview && !hasExactStageFilter) ? this._buildStagePreview.maxVisibleY : Infinity,
+            );
 
             for (let i = 0; i < this._blockSelectionData.length; ++i) {
                 const block = this._blockSelectionData[i];
                 if (selectedIds.has(block.id)) {
-                    if (this._sliceViewEnabled && block.position[1] > this._sliceHeight) {
+                    if (hasExactStageFilter) {
+                        const bx = Math.round(block.position[0]);
+                        const by = Math.round(block.position[1]);
+                        const bz = Math.round(block.position[2]);
+                        const st = this._buildStageMap.get(`${bx},${by},${bz}`) ?? 0;
+                        if (st <= 0 || st > activeStage) {
+                            continue;
+                        }
+                    }
+                    if (block.position[1] > effectiveMaxY) {
                         continue;
                     }
                     const centre = new Vector3(
@@ -1848,6 +2004,19 @@ export class Renderer {
             ...data,
             faceVisibility,
         };
+    }
+
+    public getBlockRecords(): IBuildBlockRecord[] {
+        const records: IBuildBlockRecord[] = [];
+        this._blockInspectData.forEach((data) => {
+            records.push({
+                x: data.gridPos[0],
+                y: data.gridPos[1],
+                z: data.gridPos[2],
+                blockName: data.blockName,
+            });
+        });
+        return records;
     }
 
     public toggleColorChart() {
@@ -2156,25 +2325,10 @@ export class Renderer {
         this._gl.enable(this._gl.DEPTH_TEST);
     }
 
-    private _wrapAnchoredCells(
-        worldCoord: number,
-        originCoord: number,
-        unitSize: number,
-        periodCells: number,
-    ): number {
-        const originCells = originCoord / unitSize;
-        const deltaCells = Math.abs(worldCoord - originCoord) / unitSize;
-        const exactCells = deltaCells < 1e13 ?
-            (worldCoord - originCoord) / unitSize :
-            (Math.abs(originCells) < 1e13 ? ((worldCoord / unitSize) - originCells) : (worldCoord / unitSize));
-        return exactCells - Math.round(exactCells / periodCells) * periodCells;
-    }
-
     private _drawHorizonGround(
         camera: ICameraUniformProvider,
         eyePos: readonly [number, number, number],
         blockUnit: number,
-        gridOffsetXZ: readonly [number, number],
         camDist: number,
         isCharacterMode: boolean,
         isOrthographic = false,
@@ -2201,8 +2355,7 @@ export class Renderer {
             Math.max(180.0, scaleRef * 50.0) :
             scaleRef * 50.0;
 
-        const originX = (0.5 + gridOffsetXZ[0]) * safeBlockUnit;
-        const originZ = (0.5 + gridOffsetXZ[1]) * safeBlockUnit;
+        const [originX, originZ] = computeHorizonGridOriginXZ();
 
         if (isCharacterMode) {
             const vLines = this._getOrCreateCharacterVerticalLinesBuffer();
@@ -2234,11 +2387,11 @@ export class Renderer {
         const cellSize0 = Math.max(Number.MIN_VALUE, safeBlockUnit * Math.pow(4.0, baseLevel));
 
         const centerOffsetCellsX = isCharacterMode ?
-            this._wrapAnchoredCells(eyePos[0], originX, safeBlockUnit, 16.0) :
-            this._wrapAnchoredCells(eyePos[0], originX, cellSize0, 256.0);
+            wrapHorizonGridAnchoredCells(eyePos[0], originX, safeBlockUnit, 16.0) :
+            wrapHorizonGridAnchoredCells(eyePos[0], originX, cellSize0, 256.0);
         const centerOffsetCellsZ = isCharacterMode ?
-            this._wrapAnchoredCells(eyePos[2], originZ, safeBlockUnit, 16.0) :
-            this._wrapAnchoredCells(eyePos[2], originZ, cellSize0, 256.0);
+            wrapHorizonGridAnchoredCells(eyePos[2], originZ, safeBlockUnit, 16.0) :
+            wrapHorizonGridAnchoredCells(eyePos[2], originZ, cellSize0, 256.0);
 
         const wvp = typeof camera.getRelativeWorldViewProjection === 'function' ?
             camera.getRelativeWorldViewProjection([eyePos[0], 0.0, eyePos[2]], groundHalfExtent) :
@@ -4175,14 +4328,29 @@ export class Renderer {
             blockColliderKeys.add(encodeVoxelKey(vp.x, vp.y, vp.z));
         }
 
-        const chunks: Array<{ buffer: twgl.BufferInfo; numElements: number }> = [];
+        const chunks: Array<{
+            buffer: twgl.BufferInfo;
+            numElements: number;
+            blockCoords: Int32Array;
+            blockStageData: Float32Array;
+        }> = [];
         let chunkIndex = 0;
         let moreBlocksToBuffer = true;
         while (moreBlocksToBuffer) {
             const chunk = blockMesh.getChunkedBuffer(chunkIndex);
+            const blockPosData = chunk.buffer.blockPosition.data as Float32Array;
+            const numChunkBlocks = Math.floor(blockPosData.length / 72);
+            const blockCoords = new Int32Array(numChunkBlocks * 3);
+            for (let b = 0; b < numChunkBlocks; ++b) {
+                blockCoords[b * 3 + 0] = Math.round(blockPosData[b * 72 + 0]);
+                blockCoords[b * 3 + 1] = Math.round(blockPosData[b * 72 + 1]);
+                blockCoords[b * 3 + 2] = Math.round(blockPosData[b * 72 + 2]);
+            }
             chunks.push({
                 buffer: twgl.createBufferInfoFromArrays(this._gl, chunk.buffer),
                 numElements: chunk.numElements,
+                blockCoords,
+                blockStageData: new Float32Array(numChunkBlocks * 24),
             });
             moreBlocksToBuffer = chunk.moreBlocksToBuffer;
             chunkIndex++;
@@ -4312,6 +4480,7 @@ export class Renderer {
         targetCanvas: HTMLCanvasElement,
         width: number,
         height: number,
+        stagePreview?: IBuildStagePreviewState | null,
     ): void {
         const targetW = Math.max(1, Math.round(width));
         const targetH = Math.max(1, Math.round(height));
@@ -4459,6 +4628,8 @@ export class Renderer {
             } else if (scene.kind === 'blocks') {
                 gl.enable(gl.CULL_FACE);
                 const shader = ShaderManager.Get.blockProgram;
+                const stage = stagePreview ?? null;
+                const activeStage = stage?.activeStage ?? 0;
                 const uniforms = {
                     u_worldViewProjection: wvp,
                     u_colorChart: scene.colorChart,
@@ -4467,7 +4638,11 @@ export class Renderer {
                     u_atlasSize: scene.atlasSize,
                     u_gridOffset: scene.gridOffset,
                     u_nightVision: !scene.useBlockLighting,
-                    u_sliceHeight: Infinity,
+                    u_sliceHeight: stage ? (activeStage > 0 ? 1e9 : stage.maxVisibleY) : 1e9,
+                    u_stageHighlightEnabled: stage !== null,
+                    u_stageHighlightMinY: stage ? stage.highlightMinY : 0.0,
+                    u_stageHighlightMaxY: stage ? stage.highlightMaxY : 0.0,
+                    u_activeBuildStage: activeStage,
                     u_focusEnabled: false,
                     u_selectedBlockIds: new Float32Array(64),
                     u_selectedCount: 0,
@@ -4489,9 +4664,6 @@ export class Renderer {
         const expIsCharacterMode = typeof camera.isCharacterMode === 'function' ? camera.isCharacterMode() : false;
         const expIsOrthographic = typeof camera.isOrthographic === 'function' ? camera.isOrthographic() : false;
         if (this._gridEnabled || expIsCharacterMode) {
-            const expGridOffsetXZ: [number, number] = (scene && (scene.kind === 'voxels' || scene.kind === 'blocks')) ?
-                [scene.gridOffset[0], scene.gridOffset[2]] :
-                [0, 0];
             const expCamDist = typeof camera.getDistance === 'function' ?
                 camera.getDistance() :
                 4.0;
@@ -4499,7 +4671,6 @@ export class Renderer {
                 camera,
                 camera.getEye(),
                 this.getSceneBlockUnit(scene),
-                expGridOffsetXZ,
                 expCamDist,
                 expIsCharacterMode,
                 expIsOrthographic,

@@ -3,6 +3,7 @@ import test from 'node:test';
 
 import {
     cameraScaleToDistance,
+    computeHorizonGridOriginXZ,
     computeOriginAxisWorldScale,
     distanceToCameraScale,
     formatCameraScale,
@@ -12,6 +13,7 @@ import {
     MIN_ORBIT_DISTANCE,
     ORIGIN_AXIS_ARROW_LENGTH,
     parseCameraScaleInput,
+    wrapHorizonGridAnchoredCells,
 } from './camera_scale';
 
 test('distanceToCameraScale and cameraScaleToDistance round-trip across 400+ orders of magnitude', () => {
@@ -83,5 +85,28 @@ test('computeOriginAxisWorldScale bounds arrow length inside camera sphere at ex
         const worldScale = computeOriginAxisWorldScale(dist, false);
         const normTipRadius = (ORIGIN_AXIS_ARROW_LENGTH * worldScale) / dist;
         assert.ok(normTipRadius > 0.1 && normTipRadius < 0.2, `Expected normTipRadius ~0.12 at dist=${dist}, got ${normTipRadius}`);
+    }
+});
+
+test('horizon grid origin anchors at (0, 0) so major fractal grid intersections align with axes at all zoom levels', () => {
+    const [originX, originZ] = computeHorizonGridOriginXZ();
+    assert.equal(originX, 0);
+    assert.equal(originZ, 0);
+
+    const eyeX = 2.75;
+    const eyeZ = -1.85;
+    for (const cellSize of [1e-12, 0.0125, 0.05, 0.2, 0.8, 3.2, 1e12]) {
+        const offX = wrapHorizonGridAnchoredCells(eyeX, originX, cellSize, 256.0);
+        const offZ = wrapHorizonGridAnchoredCells(eyeZ, originZ, cellSize, 256.0);
+        // Evaluate shader baseCoord at world (0, 0): (-eye / cellSize) + offset
+        const coordX = (-eyeX / cellSize) + offX;
+        const coordZ = (-eyeZ / cellSize) + offZ;
+        // Must be an exact integer multiple of 256 (= 4^4), so all k=0..4 fractal levels hit (0, 0) on a line
+        for (const divisor of [1, 4, 16, 64, 256]) {
+            const lx = coordX / divisor;
+            const lz = coordZ / divisor;
+            assert.ok(Math.abs(lx - Math.round(lx)) < 1e-9, `X misaligned at cellSize=${cellSize}, div=${divisor}: ${lx}`);
+            assert.ok(Math.abs(lz - Math.round(lz)) < 1e-9, `Z misaligned at cellSize=${cellSize}, div=${divisor}: ${lz}`);
+        }
     }
 });

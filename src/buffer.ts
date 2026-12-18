@@ -57,6 +57,7 @@ export type TBlockMeshBuffer = {
     blockPosition: { numComponents: 3, data: Float32Array, },
     blockTypeId: { numComponents: 1, data: Float32Array, },
     colourError: { numComponents: 1, data: Float32Array, },
+    blockStage: { numComponents: 1, data: Float32Array, },
     lighting: { numComponents: 1, data: Float32Array },
     indices: { numComponents: 3, data: Uint32Array },
 };
@@ -747,6 +748,10 @@ export class BufferGenerator {
                 data: new Float32Array(numBlocks * 24),
             },
             colourError: {
+                numComponents: 1,
+                data: new Float32Array(numBlocks * 24),
+            },
+            blockStage: {
                 numComponents: 1,
                 data: new Float32Array(numBlocks * 24),
             },
