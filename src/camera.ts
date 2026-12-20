@@ -220,12 +220,14 @@ export class ArcballCamera {
         this.isUserTranslating = false;
         if (mode === 'character') {
             this._isPerspective = true;
-            this._characterCam.placeFromOrbit(
+            this._characterCam.placeAtOrigin(
                 [this.eye[0], this.eye[1], this.eye[2]],
                 this._target.getActual(),
                 blockUnit,
                 Renderer.Get.getActiveBlockCollider(),
+                Renderer.Get.getGridOffset(),
             );
+            this.eye = this._characterCam.getEye();
         } else {
             this.exitCharacterPointerLock();
         }
@@ -255,6 +257,12 @@ export class ArcballCamera {
             isCrouching: this._characterCam.isCrouching(),
             isGrounded: this._characterCam.isGrounded(),
         };
+    }
+
+    public getCharacterBlockCoords(
+        gridOffset?: { x: number; y: number; z: number } | null,
+    ): { x: number; y: number; z: number } {
+        return this._characterCam.getFeetBlockCoords(gridOffset);
     }
 
     public syncBlockUnit(blockUnit: number) {
@@ -740,6 +748,7 @@ export class ArcballCamera {
             this._characterCam.reset(
                 Renderer.Get.getSceneBlockUnit(),
                 Renderer.Get.getActiveBlockCollider(),
+                Renderer.Get.getGridOffset(),
             );
             this.eye = this._characterCam.getEye();
             Renderer.Get.forceRedraw();

@@ -495,6 +495,20 @@ export class CharacterCameraController {
         return [this._posX, this._feetY + this.getEyeHeightWorld(), this._posZ];
     }
 
+    public getFeetBlockCoords(
+        gridOffset?: { x: number; y: number; z: number } | null,
+    ): { x: number; y: number; z: number } {
+        const unit = this._blockUnit > 0 ? this._blockUnit : 0.05;
+        const gx = gridOffset?.x ?? 0;
+        const gy = gridOffset?.y ?? 0.5;
+        const gz = gridOffset?.z ?? 0;
+        return {
+            x: this._posX / unit - gx,
+            y: this._feetY / unit - gy + 0.5,
+            z: this._posZ / unit - gz,
+        };
+    }
+
     public getYaw(): number {
         return this._yaw;
     }
@@ -511,11 +525,16 @@ export class CharacterCameraController {
         return Math.max(0.25, Math.hypot(this._posX, this._posZ));
     }
 
-    private _findClearSpawnY(px: number, pz: number, collider?: IBlockCollider | null): number {
+    private _findClearSpawnY(
+        px: number,
+        pz: number,
+        collider?: IBlockCollider | null,
+        startY = 0,
+    ): number {
         if (!collider) {
-            return 0;
+            return startY;
         }
-        let fy = 0;
+        let fy = Math.max(0, startY);
         for (let step = 0; step < 256; ++step) {
             if (!doesCharacterOverlapCollider(
                 px,
@@ -529,7 +548,51 @@ export class CharacterCameraController {
             }
             fy += 1.0;
         }
-        return 0;
+        return startY;
+    }
+
+    /**
+     * Positions the character at schematic origin (0, 0, 0) while preserving
+     * the horizontal viewing direction from the orbit camera.
+     */
+    public placeAtOrigin(
+        eye: readonly [number, number, number],
+        target: Vector3,
+        blockUnit?: number,
+        collider?: IBlockCollider | null,
+        gridOffset?: { x: number; y: number; z: number } | null,
+    ): void {
+        if (blockUnit !== undefined) {
+            this.setBlockUnit(blockUnit);
+        }
+        const gx = gridOffset?.x ?? collider?.gridOffset[0] ?? 0;
+        const gy = gridOffset?.y ?? collider?.gridOffset[1] ?? 0.5;
+        const gz = gridOffset?.z ?? collider?.gridOffset[2] ?? 0;
+
+        this._posX = gx * this._blockUnit;
+        this._posZ = gz * this._blockUnit;
+
+        const baseFeetY = Math.max(0, gy - 0.5);
+        const clearBlockY = this._findClearSpawnY(gx, gz, collider, baseFeetY);
+        this._feetY = clearBlockY * this._blockUnit;
+
+        this._velY = 0;
+        this._isFlying = false;
+        this._isCrouching = false;
+        this._isGrounded = true;
+        this._currentHeightBlocks = CHARACTER_HEIGHT_BLOCKS;
+        this._visualEyeHeightBlocks = CHARACTER_EYE_HEIGHT_BLOCKS;
+
+        const lookX = target.x - eye[0];
+        const lookZ = target.z - eye[2];
+        const horizLen = Math.hypot(lookX, lookZ);
+        this._yaw = horizLen > 1e-4 ? Math.atan2(lookZ, lookX) : 0.0;
+        this._pitch = 0.0;
+
+        this._yawVel = 0;
+        this._pitchVel = 0;
+        this._zoomVelocity = 0;
+        this._dirty = true;
     }
 
     /**
@@ -585,14 +648,22 @@ export class CharacterCameraController {
         this._dirty = true;
     }
 
-    public reset(blockUnit?: number, collider?: IBlockCollider | null): void {
+    public reset(
+        blockUnit?: number,
+        collider?: IBlockCollider | null,
+        gridOffset?: { x: number; y: number; z: number } | null,
+    ): void {
         if (blockUnit !== undefined) {
             this.setBlockUnit(blockUnit);
         }
-        const spawnDist = Math.max(1.65, this._blockUnit * 12);
-        this._posX = -spawnDist;
-        this._posZ = 0.0;
-        const clearBlockY = this._findClearSpawnY(this._posX / this._blockUnit, 0, collider);
+        const gx = gridOffset?.x ?? collider?.gridOffset[0] ?? 0;
+        const gy = gridOffset?.y ?? collider?.gridOffset[1] ?? 0.5;
+        const gz = gridOffset?.z ?? collider?.gridOffset[2] ?? 0;
+
+        this._posX = gx * this._blockUnit;
+        this._posZ = gz * this._blockUnit;
+        const baseFeetY = Math.max(0, gy - 0.5);
+        const clearBlockY = this._findClearSpawnY(gx, gz, collider, baseFeetY);
         this._feetY = clearBlockY * this._blockUnit;
         this._velY = 0;
         this._isFlying = false;
@@ -601,8 +672,7 @@ export class CharacterCameraController {
         this._currentHeightBlocks = CHARACTER_HEIGHT_BLOCKS;
         this._visualEyeHeightBlocks = CHARACTER_EYE_HEIGHT_BLOCKS;
         this._yaw = 0.0;
-        const eyeYWorld = this._feetY + this.getEyeHeightWorld();
-        this._pitch = clamp(Math.atan2(Math.max(0.0, 0.35 - eyeYWorld), spawnDist), MIN_CHARACTER_PITCH_RAD, MAX_CHARACTER_PITCH_RAD);
+        this._pitch = 0.0;
         this._yawVel = 0;
         this._pitchVel = 0;
         this._zoomVelocity = 0;

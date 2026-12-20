@@ -29,6 +29,7 @@ varying vec2 v_blockTexcoord;
 varying float v_blockLighting;
 varying float v_sliced;
 varying float v_stageHighlight;
+varying float v_blockStage;
 varying highp float v_blockTypeId;
 varying float v_colourError;
 varying highp vec3 v_worldPos;
@@ -44,6 +45,7 @@ void main() {
     v_blockLighting = lighting;
     v_blockTypeId = blockTypeId;
     v_colourError = colourError;
+    v_blockStage = blockStage;
 
     if (u_stageHighlightEnabled && u_activeBuildStage > 0.5) {
         bool visibleInStage = (blockStage > 0.5 && blockStage <= u_activeBuildStage + 0.5);

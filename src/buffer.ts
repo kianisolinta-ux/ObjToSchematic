@@ -270,14 +270,16 @@ export class ChunkedBufferGenerator {
                     continue;
                 }
 
+                // Official Minecraft 26.4.1 template_torch.json / template_torch_wall.json dimensions:
+                // from [7, 0, 7] to [9, 10, 9] (2×10×2 px), wall tilt 22.5° from origin [0, 3.5, 8].
                 let axisX = 0;
                 let axisY = 1;
                 let axisZ = 0;
                 let acrossX = 1;
                 const acrossY = 0;
                 let acrossZ = 0;
-                const stemLength = 0.7;
-                const stemWidth = 0.09;
+                const stemLength = 10 / 16;
+                const stemWidth = 2 / 16;
                 let centreX = blockPos.x;
                 let centreY = blockPos.y - 0.5 + stemLength / 2;
                 let centreZ = blockPos.z;
@@ -290,14 +292,17 @@ export class ChunkedBufferGenerator {
                     if (wallFacing === 'east') outwardX = 1;
                     if (wallFacing === 'west') outwardX = -1;
 
-                    axisX = outwardX * 0.32;
-                    axisY = Math.sqrt(1 - 0.32 * 0.32);
-                    axisZ = outwardZ * 0.32;
+                    const tiltRad = Math.PI / 8; // 22.5°
+                    const sinTilt = Math.sin(tiltRad);
+                    const cosTilt = Math.cos(tiltRad);
+                    axisX = outwardX * sinTilt;
+                    axisY = cosTilt;
+                    axisZ = outwardZ * sinTilt;
                     acrossX = -outwardZ;
                     acrossZ = outwardX;
-                    centreX = blockPos.x - outwardX * 0.46 + axisX * (stemLength / 2);
-                    centreY = blockPos.y - 0.5 + axisY * (stemLength / 2);
-                    centreZ = blockPos.z - outwardZ * 0.46 + axisZ * (stemLength / 2);
+                    centreX = blockPos.x - outwardX * 0.5 + axisX * (stemLength / 2);
+                    centreY = blockPos.y - 0.5 + (3.5 / 16) + axisY * (stemLength / 2);
+                    centreZ = blockPos.z - outwardZ * 0.5 + axisZ * (stemLength / 2);
                 }
 
                 // The third basis vector completes the rotated local coordinate frame.
@@ -325,6 +330,24 @@ export class ChunkedBufferGenerator {
                     newBuffer.normal.data[target + 1] = axisY * normalY + depthY * normalZ;
                     newBuffer.normal.data[target + 2] = acrossZ * normalX + axisZ * normalY + depthZ * normalZ;
                 }
+
+                // Map exact official 26.4.1 torch.png (16×16) UVs per cube face.
+                // Inset slightly so GL_NEAREST never samples adjacent transparent texels on quad edges.
+                const uvEps = 0.0005;
+                const uvMinU = 7 / 16 + uvEps;
+                const uvMaxU = 9 / 16 - uvEps;
+                for (let f = 0; f < AppConstants.FACES_PER_VOXEL; ++f) {
+                    const uvMinV = (f === 3 ? 13 : 6) / 16 + uvEps;
+                    const uvMaxV = (f === 2 ? 8 : f === 3 ? 15 : 16) / 16 - uvEps;
+                    for (let v = 0; v < AppConstants.VERTICES_PER_FACE; ++v) {
+                        const localIdx = f * 8 + v * 2;
+                        const srcU = cube.custom.texcoord[localIdx + 0];
+                        const srcV = cube.custom.texcoord[localIdx + 1];
+                        const dstIdx = i * 48 + localIdx;
+                        newBuffer.texcoord.data[dstIdx + 0] = uvMinU + srcU * (uvMaxU - uvMinU);
+                        newBuffer.texcoord.data[dstIdx + 1] = uvMinV + srcV * (uvMaxV - uvMinV);
+                    }
+                }
             }
         }
 
@@ -342,6 +365,8 @@ export class ChunkedBufferGenerator {
             const blockLighting = blockMesh.getBlockLighting(blockPos);
             const voxelColour = blockMesh.getTargetVoxelColour?.(blocks[blockIndex].voxel) ?? blocks[blockIndex].voxel.colour;
             const blockData = blocks[blockIndex].blockInfo;
+            const isTorchBlock = blockData.name === 'minecraft:torch' ||
+                blockData.name.startsWith('minecraft:wall_torch[facing=');
             const assignEntryMeta = blockMesh.getBlockInspectMeta?.(blockPos.hash());
             const faceVisibility = assignEntryMeta?.faceVisibility ?? (
                 contextualAveraging ? (blockMesh.getVoxelMesh?.()?.getFaceVisibility?.(blockPos) ?? 0) : 0
@@ -368,8 +393,8 @@ export class ChunkedBufferGenerator {
                 const faceInfo = blockData.faces[faceName];
                 const texcoord = faceInfo.texcoord;
                 for (let v = 0; v < AppConstants.VERTICES_PER_FACE; ++v) {
-                    newBuffer.blockTexcoord.data[insertIndex++] = texcoord.u;
-                    newBuffer.blockTexcoord.data[insertIndex++] = texcoord.v;
+                    newBuffer.blockTexcoord.data[insertIndex++] = isTorchBlock ? -1.0 : texcoord.u;
+                    newBuffer.blockTexcoord.data[insertIndex++] = isTorchBlock ? -1.0 : texcoord.v;
 
                     newBuffer.lighting.data[lightingInsertIndex++] = faceLighting;
                     newBuffer.colourError.data[colourErrorInsertIndex++] = blockColourError;

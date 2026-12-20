@@ -45,8 +45,20 @@ export class AppPaths {
         return PathUtil.join(this._base, './tests/data/');
     }
 
+    public get minecraft() {
+        return PathUtil.join(this.resources, './minecraft/');
+    }
+
     public get atlases() {
-        return PathUtil.join(this.resources, './atlases/');
+        return PathUtil.join(this.minecraft, './atlases/');
+    }
+
+    public get minecraftAssets() {
+        return PathUtil.join(this.minecraft, './assets/');
+    }
+
+    public get catalog() {
+        return PathUtil.join(this.minecraft, './catalog/');
     }
 
     public get palettes() {

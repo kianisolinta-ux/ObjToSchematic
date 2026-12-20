@@ -461,7 +461,7 @@ export const ja_JP: TLocaleDefinition = {
                 lighting_light_block: '光源ブロック',
                 lighting_light_block_auto: '自動 (パレットから)',
                 lighting_light_block_torch: 'たいまつ (minecraft:torch)',
-                vanilla: 'バニラ',
+                vanilla: 'Minecraft 26.4.1',
                 ordered: '規則的',
                 random: 'ランダム',
                 error_diffusion: '誤差拡散',

@@ -462,7 +462,7 @@ export const fr_FR: TLocaleDefinition = {
                 lighting_light_block: 'Bloc lumineux',
                 lighting_light_block_auto: 'Auto (depuis palette)',
                 lighting_light_block_torch: 'Torche (minecraft:torch)',
-                vanilla: 'Vanilla',
+                vanilla: 'Minecraft 26.4.1',
                 ordered: 'Ordonné',
                 random: 'Aléatoire',
                 error_diffusion: 'Diffusion d\'erreur',

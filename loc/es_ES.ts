@@ -461,7 +461,7 @@ export const es_ES: TLocaleDefinition = {
                 lighting_light_block: 'Bloque emisor de luz',
                 lighting_light_block_auto: 'Auto (desde paleta)',
                 lighting_light_block_torch: 'Antorcha (minecraft:torch)',
-                vanilla: 'Vanilla',
+                vanilla: 'Minecraft 26.4.1',
                 ordered: 'Ordenado',
                 random: 'Aleatorio',
                 error_diffusion: 'Difusión de error',

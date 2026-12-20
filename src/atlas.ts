@@ -1,6 +1,7 @@
 import path from 'path';
 
-import ATLAS_VANILLA from '../res/atlases/vanilla.atlas';
+import ATLAS_BLOCKS from '../res/minecraft/atlases/blocks.atlas';
+import { DEFAULT_TEXTURE_ATLAS_ID, resolveTextureAtlasId } from './asset_registry';
 import { RGBA, RGBAUtil } from './colour';
 import { AppTypes, AppUtil, TOptional, UV } from './util';
 import { ASSERT } from './util/error_util';
@@ -26,39 +27,79 @@ export type TAtlasBlock = {
     };
 }
 
+interface IRawAtlasTexture {
+    atlasColumn: number;
+    atlasRow: number;
+    colour: RGBA;
+    std: number;
+}
+
+interface IRawAtlasFile {
+    formatVersion: number;
+    minecraftVersion?: string;
+    atlasSize: number;
+    blocks: Array<{
+        name: string;
+        colour: RGBA;
+        faces: {
+            up: string;
+            down: string;
+            north: string;
+            east: string;
+            south: string;
+            west: string;
+        };
+    }>;
+    textures: Record<string, IRawAtlasTexture>;
+}
+
 /**
- * Atlases, unlike palettes, are not currently designed to be user-facing or
- * programmatically created. This class simply facilitates loading .atlas
- * files.
+ * Loads the unified Minecraft 26.4.1 block atlas generated from res/minecraft/assets.
  */
 export class Atlas {
-    public static ATLAS_NAME_REGEX: RegExp = /^[a-zA-Z\-]+$/;
+    public static ATLAS_NAME_REGEX: RegExp = /^[a-zA-Z0-9.\-]+$/;
+    public static readonly DEFAULT_ATLAS_ID = DEFAULT_TEXTURE_ATLAS_ID;
 
     private _blocks: Map<AppTypes.TNamespacedBlockName, TAtlasBlock>;
     private _atlasSize: number;
     private _atlasName: string;
+    private _minecraftVersion: string;
 
     private constructor(atlasName: string) {
         this._blocks = new Map<AppTypes.TNamespacedBlockName, TAtlasBlock>();
         this._atlasSize = 0;
         this._atlasName = atlasName;
+        this._minecraftVersion = '26.4.1';
     }
 
     public getBlocks() {
         return this._blocks;
     }
 
-    public static load(atlasName: string): TOptional<Atlas> {
-        ASSERT(atlasName === 'vanilla');
+    public getMinecraftVersion(): string {
+        return this._minecraftVersion;
+    }
 
-        const atlas = new Atlas(atlasName);
+    private static _cachedDefaultAtlas?: Atlas;
 
-        const atlasJSON = JSON.parse(ATLAS_VANILLA);
+    public static load(atlasName: string = DEFAULT_TEXTURE_ATLAS_ID): TOptional<Atlas> {
+        const resolvedName = resolveTextureAtlasId(atlasName);
+        ASSERT(resolvedName === DEFAULT_TEXTURE_ATLAS_ID, `Unsupported texture atlas '${atlasName}'`);
 
-        ASSERT(atlasJSON.formatVersion === 3, `The '${atlasName}' texture atlas uses an outdated format and needs to be recreated`);
+        if (this._cachedDefaultAtlas) {
+            return this._cachedDefaultAtlas;
+        }
 
-        const atlasData = atlasJSON;
+        const atlas = new Atlas(resolvedName);
+        const atlasData = JSON.parse(ATLAS_BLOCKS) as IRawAtlasFile;
+
+        ASSERT(
+            atlasData.formatVersion === 4,
+            `The '${resolvedName}' texture atlas uses an outdated format (v${atlasData.formatVersion}) and needs to be recreated`,
+        );
+
         atlas._atlasSize = atlasData.atlasSize ?? 0;
+        atlas._minecraftVersion = atlasData.minecraftVersion ?? '26.4.1';
 
         const getTextureUV = (name: string) => {
             const tex = atlasData.textures[name];
@@ -119,6 +160,7 @@ export class Atlas {
             }
         }
 
+        this._cachedDefaultAtlas = atlas;
         return atlas;
     }
 
@@ -127,14 +169,8 @@ export class Atlas {
     }
 
     public getAtlasTexturePath() {
-        return path.join(AppPaths.Get.atlases, `./${this._atlasName}.png`);
+        return path.join(AppPaths.Get.atlases, './blocks.png');
     }
-
-    /*
-    public getBlocks(): TAtlasBlock[] {
-        return Array.from(this._blocks.values());
-    }
-    */
 
     public hasBlock(blockName: AppTypes.TNamespacedBlockName): boolean {
         return this._blocks.has(blockName);
@@ -148,7 +184,7 @@ export class Atlas {
         }
         const map = new Map<string, string>();
         try {
-            const atlas = Atlas.load('vanilla');
+            const atlas = Atlas.load(DEFAULT_TEXTURE_ATLAS_ID);
             atlas?.getBlocks().forEach((block) => {
                 map.set(block.name, RGBAUtil.toHexString(block.colour));
             });
@@ -160,14 +196,6 @@ export class Atlas {
     }
 
     public static getVanillaAtlas(): TOptional<Atlas> {
-        return Atlas.load('vanilla');
-    }
-
-    private static _isValidAtlasName(atlasName: string): boolean {
-        return atlasName.length > 0 && Atlas.ATLAS_NAME_REGEX.test(atlasName);
-    }
-
-    private static _getAtlasPath(atlasName: string): string {
-        return path.join(AppPaths.Get.atlases, `./${atlasName}.atlas`);
+        return Atlas.load(DEFAULT_TEXTURE_ATLAS_ID);
     }
 }

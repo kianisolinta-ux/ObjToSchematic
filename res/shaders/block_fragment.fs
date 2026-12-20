@@ -1,11 +1,16 @@
 precision highp float;
 
 uniform sampler2D u_texture;
+uniform sampler2D u_torchTexture;
 uniform float u_atlasSize;
 uniform bool u_nightVision;
 uniform bool u_focusEnabled;
 uniform highp float u_selectedBlockIds[64];
 uniform int u_selectedCount;
+uniform bool u_stageSelectEnabled;
+uniform float u_stageSelectIteration;
+uniform highp float u_stageSelectBlockIds[64];
+uniform int u_stageSelectCount;
 uniform int u_renderPass;
 uniform bool u_colorChart;
 
@@ -16,6 +21,7 @@ varying vec2 v_blockTexcoord;
 varying float v_blockLighting;
 varying float v_sliced;
 varying float v_stageHighlight;
+varying float v_blockStage;
 varying highp float v_blockTypeId;
 varying float v_colourError;
 varying highp vec3 v_worldPos;
@@ -107,8 +113,9 @@ void main() {
   float d = v_occlusion.w;
   float g = v*(u*b + (1.0-u)*d) + (1.0-v)*(u*a + (1.0-u)*c);
 
+  bool isTorch = v_blockTexcoord.x < -0.5;
   vec2 tex = v_blockTexcoord + (v_texcoord / (u_atlasSize * 3.0));
-  vec4 diffuse = texture2D(u_texture, tex).rgba;
+  vec4 diffuse = isTorch ? texture2D(u_torchTexture, v_texcoord).rgba : texture2D(u_texture, tex).rgba;
 
   float alpha = dither8x8(gl_FragCoord.xy, diffuse.a);
   if (alpha < 0.5)
@@ -121,7 +128,26 @@ void main() {
   }
 
   bool isSelected = false;
-  if (u_focusEnabled) {
+  if (u_stageSelectEnabled) {
+    if (abs(v_blockStage - u_stageSelectIteration) < 0.5) {
+      for (int i = 0; i < 64; ++i) {
+        if (i >= u_stageSelectCount) {
+          break;
+        }
+        if (abs(v_blockTypeId - u_stageSelectBlockIds[i]) < 0.5) {
+          isSelected = true;
+          break;
+        }
+      }
+    }
+
+    if (u_renderPass == 1 && !isSelected) {
+      discard;
+    }
+    if (u_renderPass == 2 && isSelected) {
+      discard;
+    }
+  } else if (u_focusEnabled) {
     for (int i = 0; i < 64; ++i) {
       if (i >= u_selectedCount) {
         break;
@@ -140,7 +166,8 @@ void main() {
     }
   }
 
-  float outputAlpha = (u_focusEnabled && u_renderPass == 2) ? 0.25 : 1.0;
+  bool anyFocus = u_stageSelectEnabled || u_focusEnabled;
+  float outputAlpha = (anyFocus && u_renderPass == 2) ? 0.25 : 1.0;
   // Realistic perceptual error heatmap ramp synced with classifyColorChartQuality:
   // Excellent (<0.25, ΔE00 < 5): vivid green -> lime green
   // Good (0.25..0.50, ΔE00 5..10): lime green -> warm yellow
@@ -157,7 +184,7 @@ void main() {
   } else {
     chartColour = mix(vec3(1.00, 0.44, 0.02), vec3(0.98, 0.08, 0.06), clamp((colourError - 0.75) / 0.25, 0.0, 1.0));
   }
-  vec3 normalColour = diffuse.rgb * v_lighting * g * (u_nightVision ? 1.0 : v_blockLighting);
+  vec3 normalColour = isTorch ? diffuse.rgb : (diffuse.rgb * v_lighting * g * (u_nightVision ? 1.0 : v_blockLighting));
   vec3 litChartColour = chartColour * (0.84 + 0.16 * clamp(v_lighting, 0.0, 1.0));
 
   vec3 finalColour = u_colorChart ? litChartColour : normalColour;

@@ -426,7 +426,7 @@ export const ru_RU: TLocaleDefinition = {
                 dithering_magnitude: 'Сила дизеринга',
                 smart_averaging: 'Умное усреднение',
                 smoothness: 'Сглаженность',
-                vanilla: 'Ванильная',
+                vanilla: 'Minecraft 26.4.1',
                 ordered: 'Упорядоченный',
                 random: 'Случайный',
                 off: 'Выкл',

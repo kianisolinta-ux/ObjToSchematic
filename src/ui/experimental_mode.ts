@@ -496,9 +496,25 @@ export class ExperimentalModeManager {
 
         const activeEntry = activeCamId ? this._cameraEntries.get(activeCamId) : undefined;
         this._scaleHudBindings.forEach((binding) => binding.sync());
+        this._syncActiveCharacterHUD(activeEntry);
+    }
+
+    private _syncActiveCharacterHUD(activeEntry?: IExperimentalCameraEntry): void {
+        const isCharMode = Boolean(activeEntry && activeEntry.camera.isCharacterMode());
+        let coords: { x: number; y: number; z: number } | null = null;
+        if (isCharMode && activeEntry) {
+            const gpuScene = this._getOrBuildGpuScene(activeEntry.boundSceneKey);
+            const gridOffset = (gpuScene?.kind === 'blocks' || gpuScene?.kind === 'voxels') ?
+                { x: gpuScene.gridOffset[0], y: gpuScene.gridOffset[1], z: gpuScene.gridOffset[2] } :
+                null;
+            coords = activeEntry.camera.getCharacterBlockCoords(gridOffset);
+        }
         CharacterPhysicsHUD.Get.sync(
-            Boolean(activeEntry && activeEntry.camera.isCharacterMode()),
+            isCharMode,
             activeEntry?.camera.getCharacterState(),
+            coords,
+            activeEntry?.canvas.parentElement ?? null,
+            true,
         );
     }
 
@@ -567,10 +583,7 @@ export class ExperimentalModeManager {
 
         const activeEntry = activeCamId ? this._cameraEntries.get(activeCamId) : undefined;
         this._scaleHudBindings.forEach((binding) => binding.sync());
-        CharacterPhysicsHUD.Get.sync(
-            Boolean(activeEntry && activeEntry.camera.isCharacterMode()),
-            activeEntry?.camera.getCharacterState(),
-        );
+        this._syncActiveCharacterHUD(activeEntry);
     }
 
     public onWorkspaceResize(): void {
@@ -3123,6 +3136,23 @@ export class ExperimentalModeManager {
         }
     }
 
+    private _handleExpSelectStageBlocks(
+        sourceNodeId: string,
+        iteration: number | null,
+        blockNames: string[],
+    ): void {
+        if (!this._activeExpStagePreview || this._activeExpStagePreview.sourceNodeId !== sourceNodeId) {
+            return;
+        }
+        const activeIter = this._activeExpStagePreview.preview.activeStage ?? 0;
+        if (iteration !== null && iteration === activeIter && blockNames.length > 0) {
+            this._activeExpStagePreview.preview.selectedBlockNames = blockNames.slice();
+        } else {
+            this._activeExpStagePreview.preview.selectedBlockNames = undefined;
+        }
+        this._markVisibleCamerasDirty();
+    }
+
     private _renderExpBuildPlannerPopoverHTML(): string {
         const source = this._resolveExpBlockMeshSource();
         const isOpen = this._isExpPlannerOpen && source !== null;
@@ -3163,6 +3193,9 @@ export class ExperimentalModeManager {
                     enabled: true,
                     onSelectStage: (trip, plan) => {
                         this._handleExpSelectStage(source.key, source.nodeId, source.panelId, trip, plan);
+                    },
+                    onSelectStageBlocks: (iteration, blockNames) => {
+                        this._handleExpSelectStageBlocks(source.nodeId, iteration, blockNames);
                     },
                 });
             }
@@ -3395,6 +3428,9 @@ export class ExperimentalModeManager {
                                 enabled: true,
                                 onSelectStage: (trip, plan) => {
                                     this._handleExpSelectStage(source.key, source.nodeId, panelId, trip, plan);
+                                },
+                                onSelectStageBlocks: (iteration, blockNames) => {
+                                    this._handleExpSelectStageBlocks(source.nodeId, iteration, blockNames);
                                 },
                             });
                             this._expPlannerView.mount(host);

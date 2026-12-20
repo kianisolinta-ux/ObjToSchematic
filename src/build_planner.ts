@@ -35,6 +35,7 @@ export interface IBuildPlacementStep {
     blockName: string;
     kind: 'model' | 'scaffold';
     componentIndex: number;
+    segmentId?: number;
 }
 
 export interface IBuildTripBlockRequirement {
@@ -428,178 +429,24 @@ function buildLayerReebGraph(compBlocks: INormalizedBlock[]): {
     return { nodes, blockToNodeId };
 }
 
-function isBaseDirectlyReachable(
-    baseBlocks: readonly INormalizedBlock[],
-    baseY: number,
-    globalMinY: number,
-    placedKeys: ReadonlySet<string>,
-): boolean {
-    if (baseY <= globalMinY) {
-        return true;
-    }
-    for (let i = 0; i < baseBlocks.length; ++i) {
-        const b = baseBlocks[i];
-        for (let dy = -1; dy <= 1; ++dy) {
-            for (let dx = -1; dx <= 1; ++dx) {
-                for (let dz = -1; dz <= 1; ++dz) {
-                    if (dx === 0 && dy === 0 && dz === 0) continue;
-                    if (placedKeys.has(posKey(b.x + dx, b.y + dy, b.z + dz))) {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    return false;
-}
-
-function chooseReachableScaffoldBlocks(
-    baseBlocks: readonly INormalizedBlock[],
-    subMinY: number,
-    globalMinY: number,
-    placedKeys: ReadonlySet<string>,
-    allModelKeys: ReadonlySet<string>,
-): Array<{ x: number; y: number; z: number }> {
-    if (subMinY <= globalMinY) {
-        return [];
-    }
-
-    const candidates = baseBlocks
-        .slice()
-        .sort((a, b) => (a.x - b.x) || (a.z - b.z));
-
-    const evalVerticalColumn = (cx: number, cz: number): Array<{ x: number; y: number; z: number }> | null => {
-        let startY = globalMinY;
-        for (let y = subMinY - 1; y >= globalMinY; --y) {
-            const k = posKey(cx, y, cz);
-            if (placedKeys.has(k)) {
-                startY = y + 1;
-                break;
-            }
-            if (allModelKeys.has(k)) {
-                return null;
-            }
-        }
-        if (startY >= subMinY) {
-            return [];
-        }
-        const col: Array<{ x: number; y: number; z: number }> = [];
-        for (let y = startY; y < subMinY; ++y) {
-            col.push({ x: cx, y, z: cz });
-        }
-        return col;
-    };
-
-    let bestCol: Array<{ x: number; y: number; z: number }> | null = null;
-    let bestIsDirect = false;
-
-    const offsets: Array<{ dx: number; dz: number; direct: boolean }> = [
-        { dx: 0, dz: 0, direct: true },
-        { dx: -1, dz: 0, direct: false },
-        { dx: 1, dz: 0, direct: false },
-        { dx: 0, dz: -1, direct: false },
-        { dx: 0, dz: 1, direct: false },
-    ];
-
-    for (let i = 0; i < candidates.length; ++i) {
-        const cand = candidates[i];
-        for (let oi = 0; oi < offsets.length; ++oi) {
-            const off = offsets[oi];
-            const col = evalVerticalColumn(cand.x + off.dx, cand.z + off.dz);
-            if (!col) continue;
-            if (col.length === 0) {
-                return [];
-            }
-            if (
-                bestCol === null ||
-                col.length < bestCol.length ||
-                (col.length === bestCol.length && off.direct && !bestIsDirect)
-            ) {
-                bestCol = col;
-                bestIsDirect = off.direct;
-            }
-        }
-    }
-
-    if (bestCol !== null) {
-        return bestCol;
-    }
-
-    // Fallback: locate nearest clear column within horizontal radius and bridge across at subMinY - 1
-    const bridgeY = subMinY - 1;
-    const triedColumns = new Set<string>();
-    for (let i = 0; i < candidates.length; ++i) {
-        const anchor = candidates[i];
-        for (let radius = 1; radius <= 6; ++radius) {
-            for (let dx = -radius; dx <= radius; ++dx) {
-                const rem = radius - Math.abs(dx);
-                const dzList = rem === 0 ? [0] : [-rem, rem];
-                for (const dz of dzList) {
-                    const cx = anchor.x + dx;
-                    const cz = anchor.z + dz;
-                    const ck = `${cx},${cz}`;
-                    if (triedColumns.has(ck)) continue;
-                    triedColumns.add(ck);
-
-                    const col = evalVerticalColumn(cx, cz);
-                    if (!col) continue;
-
-                    const bridgePath: Array<{ x: number; y: number; z: number }> = [];
-                    let validBridge = true;
-                    const stepX = anchor.x >= cx ? 1 : -1;
-                    for (let x = cx + stepX; x !== anchor.x + stepX; x += stepX) {
-                        const k = posKey(x, bridgeY, cz);
-                        if (allModelKeys.has(k) && !placedKeys.has(k)) {
-                            validBridge = false;
-                            break;
-                        }
-                        if (!placedKeys.has(k)) {
-                            bridgePath.push({ x, y: bridgeY, z: cz });
-                        }
-                    }
-                    if (!validBridge) continue;
-                    const stepZ = anchor.z >= cz ? 1 : -1;
-                    for (let z = cz + stepZ; z !== anchor.z + stepZ; z += stepZ) {
-                        const k = posKey(anchor.x, bridgeY, z);
-                        if (allModelKeys.has(k) && !placedKeys.has(k)) {
-                            validBridge = false;
-                            break;
-                        }
-                        if (!placedKeys.has(k)) {
-                            bridgePath.push({ x: anchor.x, y: bridgeY, z });
-                        }
-                    }
-                    if (validBridge) {
-                        return [...col, ...bridgePath];
-                    }
-                }
-            }
-        }
-    }
-
-    return [];
-}
-
 function appendComponentBuildSteps(
     compBlocks: INormalizedBlock[],
     componentIndex: number,
     globalMinY: number,
-    scaffoldBlock: string,
     placedKeys: Set<string>,
-    allModelKeys: ReadonlySet<string>,
     sequence: IBuildPlacementStep[],
-): { airborneStarts: number } {
+    segmentState: { current: number; segmentStartLen: number },
+): void {
     if (compBlocks.length === 0) {
-        return { airborneStarts: 0 };
+        return;
     }
 
     const { nodes } = buildLayerReebGraph(compBlocks);
     if (nodes.length === 0) {
-        return { airborneStarts: 0 };
+        return;
     }
 
     const built = new Uint8Array(nodes.length);
-    let airborneStarts = 0;
 
     const pickLowestUnbuiltNode = (allowedMask: Uint8Array): number => {
         let bestId = -1;
@@ -615,9 +462,11 @@ function appendComponentBuildSteps(
     const collectUnbuiltDownBasin = (
         startDownId: number,
         maxAllowedY: number,
+        excludeNodeId: number,
         parentAllowedMask: Uint8Array,
-    ): Uint8Array => {
+    ): { basinMask: Uint8Array; cutOffUpNeighbors: number[] } => {
         const basinMask = new Uint8Array(nodes.length);
+        const cutOffSet = new Set<number>();
         const queue: number[] = [startDownId];
         basinMask[startDownId] = 1;
         for (let q = 0; q < queue.length; ++q) {
@@ -630,71 +479,95 @@ function appendComponentBuildSteps(
                 }
             }
             for (const uId of curNode.upNeighbors) {
-                if (!built[uId] && parentAllowedMask[uId] && !basinMask[uId] && nodes[uId].y <= maxAllowedY) {
-                    basinMask[uId] = 1;
-                    queue.push(uId);
+                if (!built[uId] && parentAllowedMask[uId] && !basinMask[uId]) {
+                    if (nodes[uId].y <= maxAllowedY) {
+                        basinMask[uId] = 1;
+                        queue.push(uId);
+                    } else if (uId !== excludeNodeId) {
+                        cutOffSet.add(uId);
+                    }
                 }
             }
         }
-        return basinMask;
+        return { basinMask, cutOffUpNeighbors: Array.from(cutOffSet) };
     };
 
-    // Inspect unbuilt subgraph reachable from an upward branch (without passing through built nodes)
-    // to detect whether it descends back down into hanging lower parts (e.g., Shoulders -> Arms).
-    const computeUnbuiltSubgraphMinY = (startId: number, allowedMask: Uint8Array): number => {
+    // Inspect unbuilt subgraph reachable from an upward branch (without passing through built nodes).
+    // Genuine hanging branches (e.g., Shoulders -> Arms) descend back to <= node.y directly via
+    // nodes at y <= node.y + 1 without first climbing far up the torso to a distant shoulder merge.
+    const computeUnbuiltSubgraphInfo = (
+        startId: number,
+        parentY: number,
+        allowedMask: Uint8Array,
+    ): { directMinY: number; maxY: number; blockCount: number; truncated: boolean } => {
         const seen = new Set<number>([startId]);
         const queue: number[] = [startId];
-        let minY = nodes[startId].y;
-        const maxInspect = nodes.length > 2500 ? 2000 : nodes.length;
+        let maxY = nodes[startId].y;
+        let blockCount = 0;
+        const maxInspect = nodes.length > 2500 ? 1500 : nodes.length;
 
-        for (let q = 0; q < queue.length && seen.size < maxInspect; ++q) {
+        for (let q = 0; q < queue.length; ++q) {
             const cur = nodes[queue[q]];
-            if (cur.y < minY) minY = cur.y;
+            if (cur.y > maxY) maxY = cur.y;
+            blockCount += cur.blocks.length;
+            if (seen.size >= maxInspect) {
+                continue;
+            }
             for (const dId of cur.downNeighbors) {
                 if (!built[dId] && allowedMask[dId] && !seen.has(dId)) {
                     seen.add(dId);
                     queue.push(dId);
+                    if (seen.size >= maxInspect) break;
                 }
+            }
+            if (seen.size >= maxInspect) {
+                continue;
             }
             for (const uId of cur.upNeighbors) {
                 if (!built[uId] && allowedMask[uId] && !seen.has(uId)) {
                     seen.add(uId);
                     queue.push(uId);
+                    if (seen.size >= maxInspect) break;
                 }
             }
         }
-        return minY;
+
+        // Local drop check: can we descend to <= parentY staying near parentY (y <= parentY + 2)?
+        let directMinY = nodes[startId].y;
+        const dropCeiling = parentY + 2;
+        if (nodes[startId].y <= dropCeiling) {
+            const dropSeen = new Set<number>([startId]);
+            const dropQueue: number[] = [startId];
+            const maxDropInspect = nodes.length > 2500 ? 600 : nodes.length;
+            for (let q = 0; q < dropQueue.length; ++q) {
+                const cur = nodes[dropQueue[q]];
+                if (cur.y < directMinY) directMinY = cur.y;
+                if (dropSeen.size >= maxDropInspect) continue;
+                for (const dId of cur.downNeighbors) {
+                    if (!built[dId] && allowedMask[dId] && !dropSeen.has(dId) && nodes[dId].y <= dropCeiling) {
+                        dropSeen.add(dId);
+                        dropQueue.push(dId);
+                        if (dropSeen.size >= maxDropInspect) break;
+                    }
+                }
+                if (dropSeen.size >= maxDropInspect) continue;
+                for (const uId of cur.upNeighbors) {
+                    if (!built[uId] && allowedMask[uId] && !dropSeen.has(uId) && nodes[uId].y <= dropCeiling) {
+                        dropSeen.add(uId);
+                        dropQueue.push(uId);
+                        if (dropSeen.size >= maxDropInspect) break;
+                    }
+                }
+            }
+        }
+
+        return { directMinY, maxY, blockCount, truncated: seen.size >= maxInspect && maxInspect < nodes.length };
     };
 
-    const ensureReachableBase = (node: ILayerNode): void => {
-        if (isBaseDirectlyReachable(node.blocks, node.y, globalMinY, placedKeys)) {
-            return;
-        }
-        const scaffoldPositions = chooseReachableScaffoldBlocks(
-            node.blocks,
-            node.y,
-            globalMinY,
-            placedKeys,
-            allModelKeys,
-        );
-        if (scaffoldPositions.length > 0) {
-            airborneStarts++;
-            for (let si = 0; si < scaffoldPositions.length; ++si) {
-                const pos = scaffoldPositions[si];
-                const k = posKey(pos.x, pos.y, pos.z);
-                if (!placedKeys.has(k) && !allModelKeys.has(k)) {
-                    placedKeys.add(k);
-                    sequence.push({
-                        index: sequence.length,
-                        x: pos.x,
-                        y: pos.y,
-                        z: pos.z,
-                        blockName: scaffoldBlock,
-                        kind: 'scaffold',
-                        componentIndex,
-                    });
-                }
-            }
+    const startNewSegmentIfNonEmpty = (): void => {
+        if (sequence.length > segmentState.segmentStartLen) {
+            segmentState.current++;
+            segmentState.segmentStartLen = sequence.length;
         }
     };
 
@@ -769,14 +642,41 @@ function appendComponentBuildSteps(
         return ordered;
     };
 
-    const visit = (nodeId: number, allowedMask: Uint8Array, checkBaseReachability: boolean): void => {
+    const visit = (nodeId: number, allowedMask: Uint8Array): void => {
         if (built[nodeId] || !allowedMask[nodeId]) {
             return;
         }
         const node = nodes[nodeId];
 
-        if (checkBaseReachability) {
-            ensureReachableBase(node);
+        // Case 1 (Merge upward): DO NOT place this connecting layer yet!
+        // Stop strictly below it, start a separate trip segment for each unbuilt joining/hanging part,
+        // build those parts bottom-up up to (node.y - 1),
+        // and only then start a fresh trip segment to place this merge layer cleanly on top of finished supports.
+        const deferredCutOffUps: number[] = [];
+        const hasUnbuiltDown = node.downNeighbors.some((downId) => !built[downId] && allowedMask[downId]);
+        if (hasUnbuiltDown) {
+            for (const downId of node.downNeighbors) {
+                if (built[downId] || !allowedMask[downId]) continue;
+                const { basinMask, cutOffUpNeighbors } = collectUnbuiltDownBasin(
+                    downId,
+                    node.y - 1,
+                    nodeId,
+                    allowedMask,
+                );
+                for (let ci = 0; ci < cutOffUpNeighbors.length; ++ci) {
+                    deferredCutOffUps.push(cutOffUpNeighbors[ci]);
+                }
+                while (true) {
+                    const subSeed = pickLowestUnbuiltNode(basinMask);
+                    if (subSeed === -1) break;
+                    startNewSegmentIfNonEmpty();
+                    visit(subSeed, basinMask);
+                }
+            }
+            if (built[nodeId]) {
+                return;
+            }
+            startNewSegmentIfNonEmpty();
         }
 
         const layerBlocks = orderLayerBlocksFromSupport(node);
@@ -792,45 +692,66 @@ function appendComponentBuildSteps(
                 blockName: b.blockName,
                 kind: 'model',
                 componentIndex,
+                segmentId: segmentState.current,
             });
         }
 
-        // Case 1 (Merge upward): stop climbing upward when another unbuilt part joins at this layer;
-        // descend to the lowest base of that joining part and build it bottom-up (with scaffold if needed) up to (node.y - 1).
-        for (const downId of node.downNeighbors) {
-            if (built[downId] || !allowedMask[downId]) continue;
-            const basinMask = collectUnbuiltDownBasin(downId, node.y - 1, allowedMask);
-            while (true) {
-                const subSeed = pickLowestUnbuiltNode(basinMask);
-                if (subSeed === -1) break;
-                visit(subSeed, basinMask, true);
+        // Case 2 (Split upward): combine direct upward neighbors with any rising side branches cut off
+        // at this merge layer (e.g., an outer horn on a basin), then sort so:
+        //  1) hanging branches descending below node.y (e.g., shoulders -> arms) run FIRST,
+        //  2) dead-end / shorter protrusions (lowest maxY) run immediately before climbing the tall trunk,
+        //  3) smaller branches finish before larger ones when heights tie.
+        const upSet = new Set<number>();
+        for (let i = 0; i < node.upNeighbors.length; ++i) {
+            const upId = node.upNeighbors[i];
+            if (!built[upId] && allowedMask[upId]) {
+                upSet.add(upId);
             }
         }
-
-        // Case 2 (Split upward): prioritize upward branches that lead down into unbuilt hanging lower parts
-        // (e.g., shoulders leading down to arms) before continuing strictly upward (e.g., neck -> head).
-        const unbuiltUps = node.upNeighbors.filter((upId) => !built[upId] && allowedMask[upId]);
+        for (let i = 0; i < deferredCutOffUps.length; ++i) {
+            const upId = deferredCutOffUps[i];
+            if (!built[upId] && allowedMask[upId]) {
+                upSet.add(upId);
+            }
+        }
+        const unbuiltUps = Array.from(upSet);
         if (unbuiltUps.length > 1) {
-            const branchMinY = new Map<number, number>();
+            const branchInfo = new Map<number, { directMinY: number; maxY: number; blockCount: number; truncated: boolean }>();
             for (let i = 0; i < unbuiltUps.length; ++i) {
                 const upId = unbuiltUps[i];
-                branchMinY.set(upId, computeUnbuiltSubgraphMinY(upId, allowedMask));
+                branchInfo.set(upId, computeUnbuiltSubgraphInfo(upId, node.y, allowedMask));
             }
             unbuiltUps.sort((a, b) => {
-                const minA = branchMinY.get(a) ?? nodes[a].y;
-                const minB = branchMinY.get(b) ?? nodes[b].y;
-                const hangsA = minA <= node.y ? 0 : 1;
-                const hangsB = minB <= node.y ? 0 : 1;
+                const infoA = branchInfo.get(a)!;
+                const infoB = branchInfo.get(b)!;
+                const hangsA = infoA.directMinY <= node.y ? 0 : 1;
+                const hangsB = infoB.directMinY <= node.y ? 0 : 1;
                 if (hangsA !== hangsB) return hangsA - hangsB;
-                if (minA !== minB) return minA - minB;
+                if (hangsA === 0 && infoA.directMinY !== infoB.directMinY) {
+                    return infoA.directMinY - infoB.directMinY;
+                }
+                if (infoA.truncated !== infoB.truncated) {
+                    return infoA.truncated ? 1 : -1;
+                }
+                if (infoA.maxY !== infoB.maxY) {
+                    return infoA.maxY - infoB.maxY;
+                }
+                if (infoA.blockCount !== infoB.blockCount) {
+                    return infoA.blockCount - infoB.blockCount;
+                }
                 return compareLayerNodes(nodes[a], nodes[b]);
             });
         }
 
+        let startedUpBranch = false;
         for (let i = 0; i < unbuiltUps.length; ++i) {
             const upId = unbuiltUps[i];
             if (!built[upId] && allowedMask[upId]) {
-                visit(upId, allowedMask, false);
+                if (startedUpBranch) {
+                    startNewSegmentIfNonEmpty();
+                }
+                startedUpBranch = true;
+                visit(upId, allowedMask);
             }
         }
     };
@@ -839,10 +760,9 @@ function appendComponentBuildSteps(
     while (true) {
         const seedId = pickLowestUnbuiltNode(fullMask);
         if (seedId === -1) break;
-        visit(seedId, fullMask, true);
+        startNewSegmentIfNonEmpty();
+        visit(seedId, fullMask);
     }
-
-    return { airborneStarts };
 }
 
 export function generateBuildOrderSequence(
@@ -891,8 +811,6 @@ export function generateBuildOrderSequence(
         if (blocks[i].y > globalMaxY) globalMaxY = blocks[i].y;
     }
 
-    const normScaffold = normalizeScaffoldBlockName(scaffoldBlock);
-    const allModelKeys = new Set<string>(dedupMap.keys());
     const rawComponents = partition3DComponents(blocks);
 
     // Process disconnected 3D components sequentially: grounded parts first (lowest minY),
@@ -918,29 +836,207 @@ export function generateBuildOrderSequence(
 
     const sequence: IBuildPlacementStep[] = [];
     const placedKeys = new Set<string>();
-    let floatingComponents = 0;
+    const segmentState = { current: 0, segmentStartLen: 0 };
 
     for (let ci = 0; ci < componentMetas.length; ++ci) {
         const { comp } = componentMetas[ci];
-        const { airborneStarts } = appendComponentBuildSteps(
+        if (sequence.length > segmentState.segmentStartLen) {
+            segmentState.current++;
+            segmentState.segmentStartLen = sequence.length;
+        }
+        appendComponentBuildSteps(
             comp,
             ci,
             globalMinY,
-            normScaffold,
             placedKeys,
-            allModelKeys,
             sequence,
+            segmentState,
         );
-        floatingComponents += airborneStarts;
     }
 
+    void scaffoldBlock;
     return {
         sequence,
         totalComponents: componentMetas.length,
-        floatingComponents,
+        floatingComponents: 0,
         minY: globalMinY,
         maxY: globalMaxY,
     };
+}
+
+function computeTripGroupIds(sequence: readonly IBuildPlacementStep[]): Int32Array {
+    const groupIds = new Int32Array(sequence.length);
+    if (sequence.length === 0) {
+        return groupIds;
+    }
+
+    interface ISegRun {
+        start: number;
+        end: number; // inclusive
+        componentIndex: number;
+        segmentId: number | undefined;
+        modelBlocks: number;
+        minX: number;
+        maxX: number;
+        minY: number;
+        maxY: number;
+        minZ: number;
+        maxZ: number;
+        isMajor: boolean;
+        groupId: number;
+    }
+
+    const runs: ISegRun[] = [];
+    const compStats = new Map<number, { modelBlocks: number; minY: number; maxY: number }>();
+
+    let i = 0;
+    while (i < sequence.length) {
+        const first = sequence[i];
+        let j = i;
+        let modelBlocks = 0;
+        let minX = Infinity;
+        let maxX = -Infinity;
+        let minY = Infinity;
+        let maxY = -Infinity;
+        let minZ = Infinity;
+        let maxZ = -Infinity;
+
+        while (j < sequence.length) {
+            const s = sequence[j];
+            if (j > i) {
+                if (s.componentIndex !== first.componentIndex) break;
+                if (first.segmentId !== undefined && s.segmentId !== undefined && s.segmentId !== first.segmentId) {
+                    break;
+                }
+                if ((first.segmentId === undefined) !== (s.segmentId === undefined)) {
+                    break;
+                }
+            }
+            if (s.kind === 'model') {
+                modelBlocks++;
+                if (s.x < minX) minX = s.x;
+                if (s.x > maxX) maxX = s.x;
+                if (s.y < minY) minY = s.y;
+                if (s.y > maxY) maxY = s.y;
+                if (s.z < minZ) minZ = s.z;
+                if (s.z > maxZ) maxZ = s.z;
+            }
+            j++;
+        }
+
+        if (modelBlocks === 0) {
+            minX = first.x;
+            maxX = first.x;
+            minY = first.y;
+            maxY = first.y;
+            minZ = first.z;
+            maxZ = first.z;
+        }
+
+        const prevStat = compStats.get(first.componentIndex);
+        if (!prevStat) {
+            compStats.set(first.componentIndex, { modelBlocks, minY, maxY });
+        } else {
+            prevStat.modelBlocks += modelBlocks;
+            if (minY < prevStat.minY) prevStat.minY = minY;
+            if (maxY > prevStat.maxY) prevStat.maxY = maxY;
+        }
+
+        runs.push({
+            start: i,
+            end: j - 1,
+            componentIndex: first.componentIndex,
+            segmentId: first.segmentId,
+            modelBlocks,
+            minX,
+            maxX,
+            minY,
+            maxY,
+            minZ,
+            maxZ,
+            isMajor: false,
+            groupId: runs.length,
+        });
+        i = j;
+    }
+
+    // Mark major structural parts vs small cosmetic/detail fragments (boot toes, fingers, chins, hair tips, belt buckles).
+    // Only major structural parts force a fresh trip boundary; minor fragments attach to their closer adjacent major part
+    // without reordering any steps.
+    for (let ri = 0; ri < runs.length; ++ri) {
+        const r = runs[ri];
+        const stat = compStats.get(r.componentIndex)!;
+        const compHeight = Math.max(1, stat.maxY - stat.minY + 1);
+        const runHeight = Math.max(1, r.maxY - r.minY + 1);
+        r.isMajor =
+            r.modelBlocks > stat.modelBlocks * 0.03 ||
+            (r.modelBlocks >= 3 && runHeight > Math.max(2, compHeight * 0.18));
+    }
+
+    const boxDistSq = (a: { minX: number; maxX: number; minY: number; maxY: number; minZ: number; maxZ: number }, b: ISegRun): number => {
+        const dx = Math.max(0, a.minX - b.maxX, b.minX - a.maxX);
+        const dy = Math.max(0, a.minY - b.maxY, b.minY - a.maxY);
+        const dz = Math.max(0, a.minZ - b.maxZ, b.minZ - a.maxZ);
+        return dx * dx + dy * dy + dz * dz;
+    };
+
+    // Assign each minor run to its closer adjacent major run within the same component,
+    // keeping sequence order strictly monotonic so every trip remains a contiguous slice.
+    let ri = 0;
+    while (ri < runs.length) {
+        if (runs[ri].isMajor) {
+            ri++;
+            continue;
+        }
+        const compIdx = runs[ri].componentIndex;
+        let rj = ri;
+        while (rj < runs.length && !runs[rj].isMajor && runs[rj].componentIndex === compIdx) {
+            rj++;
+        }
+
+        const prevMajor = ri > 0 && runs[ri - 1].componentIndex === compIdx ? runs[ri - 1] : null;
+        const nextMajor = rj < runs.length && runs[rj].componentIndex === compIdx ? runs[rj] : null;
+
+        // Partition [ri..rj-1] into a prefix attached to prevMajor and a suffix attached to nextMajor
+        // based on each run's individual 3D proximity (preventing a far-away coat hem on the left
+        // side from merging into the right leg!).
+        let splitIdx = rj; // all go to prevMajor by default
+        if (prevMajor && nextMajor) {
+            let bestCost = Infinity;
+            for (let s = ri; s <= rj; ++s) {
+                let cost = 0;
+                for (let k = ri; k < s; ++k) {
+                    cost += boxDistSq(runs[k], prevMajor);
+                }
+                for (let k = s; k < rj; ++k) {
+                    cost += boxDistSq(runs[k], nextMajor);
+                }
+                if (cost < bestCost || (cost === bestCost && s < splitIdx)) {
+                    bestCost = cost;
+                    splitIdx = s;
+                }
+            }
+        } else if (nextMajor) {
+            splitIdx = ri;
+        }
+
+        for (let k = ri; k < splitIdx; ++k) {
+            runs[k].groupId = prevMajor!.groupId;
+        }
+        for (let k = splitIdx; k < rj; ++k) {
+            runs[k].groupId = nextMajor!.groupId;
+        }
+        ri = rj;
+    }
+
+    for (let r = 0; r < runs.length; ++r) {
+        const run = runs[r];
+        for (let idx = run.start; idx <= run.end; ++idx) {
+            groupIds[idx] = run.groupId;
+        }
+    }
+
+    return groupIds;
 }
 
 export function packSequenceIntoTrips(
@@ -953,6 +1049,7 @@ export function packSequenceIntoTrips(
 
     const occupiedSlots = normalizeOccupiedSlots(config.occupiedSlots);
     const availableSlots = TOTAL_PLAYER_INVENTORY_SLOTS - occupiedSlots;
+    const tripGroupIds = computeTripGroupIds(sequence);
     const trips: IBuildTripPlan[] = [];
 
     let cursor = 0;
@@ -969,10 +1066,20 @@ export function packSequenceIntoTrips(
         let maxZ = -Infinity;
         let modelBlocks = 0;
         let scaffoldBlocks = 0;
+        const firstStep = sequence[cursor];
+        const firstGroupId = tripGroupIds[cursor];
         const compSet = new Set<number>();
 
         while (end < sequence.length) {
             const step = sequence[end];
+            if (end > cursor) {
+                if (step.componentIndex !== firstStep.componentIndex) {
+                    break;
+                }
+                if (tripGroupIds[end] !== firstGroupId) {
+                    break;
+                }
+            }
             const prev = counts.get(step.blockName) ?? { modelCount: 0, scaffoldCount: 0 };
             const prevTotal = prev.modelCount + prev.scaffoldCount;
             const stackSize = getBlockStackSize(step.blockName, config);
@@ -1186,25 +1293,27 @@ export function formatStackBreakdown(count: number, stackSize: number): string {
     return `${full}×${safeStack} + ${rem}`;
 }
 
-export function formatBuildPlanText(plan: IBuildPlanSummary, structureName?: string): string {
+export function formatBuildPlanText(
+    plan: IBuildPlanSummary,
+    structureName?: string,
+    getDisplayName?: (blockName: string) => string,
+): string {
     const lines: string[] = [];
     if (structureName) {
         lines.push(`# ${structureName}`);
     }
     lines.push(
-        `Trips: ${plan.trips.length} | Blocks: ${plan.totalBlocks} (Model: ${plan.totalModelBlocks}, Scaffold: ${plan.totalScaffoldBlocks}) | Slots: ${plan.availableSlots}/${plan.totalSlots} (${plan.occupiedSlots} occupied)`,
+        `Trips: ${plan.trips.length} | Blocks: ${plan.totalBlocks} | Slots: ${plan.availableSlots}/${plan.totalSlots} (${plan.occupiedSlots} occupied)`,
     );
     lines.push('');
     for (const trip of plan.trips) {
         lines.push(
-            `=== Iteration ${trip.iteration} | Blocks: ${trip.totalBlocks} | Slots: ${trip.slotsUsed}/${trip.slotsAvailable} | Y: ${trip.minY}..${trip.maxY} ===`,
+            `=== Stage ${trip.iteration} | Blocks: ${trip.totalBlocks} | Slots: ${trip.slotsUsed}/${trip.slotsAvailable} | Y: ${trip.minY}..${trip.maxY} ===`,
         );
         for (const req of trip.requirements) {
             const breakdown = formatStackBreakdown(req.count, req.stackSize);
-            const tag = req.scaffoldCount > 0 ?
-                (req.modelCount > 0 ? ' [model+scaffold]' : ' [scaffold]') :
-                '';
-            lines.push(`  - ${req.blockName}: ${req.count} (${breakdown}, ${req.slotsUsed} slot(s))${tag}`);
+            const display = getDisplayName ? `${getDisplayName(req.blockName)} (${req.blockName})` : req.blockName;
+            lines.push(`  - ${display}: ${req.count} (${breakdown}, ${req.slotsUsed} slot(s))`);
         }
         lines.push('');
     }

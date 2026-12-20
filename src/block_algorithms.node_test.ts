@@ -125,7 +125,7 @@ test('CIEDE2000 block scoring and Inspector ranking agree at smoothness=0 withou
     assert.equal(ranking.better.length, 0);
 });
 
-test('Real vanilla.atlas CIEDE2000 assignment leaves ZERO better blocks in Color Chart Inspector across colours, visibilities, and contextual modes', async () => {
+test('Real Minecraft 26.4.1 blocks.atlas CIEDE2000 assignment leaves ZERO better blocks in Color Chart Inspector across colours, visibilities, and contextual modes', async () => {
     const fs = await import('node:fs');
     const path = await import('node:path');
     const { PALETTE_ALL_RELEASE } = await import('../res/palettes/all');
@@ -134,7 +134,7 @@ test('Real vanilla.atlas CIEDE2000 assignment leaves ZERO better blocks in Color
     const { RGBAUtil } = await import('./colour');
     const { AppUtil, UV } = await import('./util');
 
-    const rawAtlas = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'res/atlases/vanilla.atlas'), 'utf8'));
+    const rawAtlas = JSON.parse(fs.readFileSync(path.resolve(process.cwd(), 'res/minecraft/atlases/blocks.atlas'), 'utf8'));
     const atlasSize = rawAtlas.atlasSize ?? 16;
     const getUV = (name: string) => {
         const tex = rawAtlas.textures[name];

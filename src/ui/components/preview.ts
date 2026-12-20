@@ -93,20 +93,9 @@ export class PreviewComponent extends ConfigComponent<PreviewParams.Output, HTML
             colourLookup,
             structureName: this._structureName,
             enabled: this.enabled,
-            onSelectBlock: (blockName) => {
-                if (Renderer.Get.getActiveMeshType() !== MeshType.BlockMesh) {
-                    this.clearSelection();
-                    return;
-                }
-                if (this._selectedBlocks.has(blockName)) {
-                    this._selectedBlocks.delete(blockName);
-                } else {
-                    this._selectedBlocks.add(blockName);
-                }
-                Renderer.Get.setSelectedBlockNames(Array.from(this._selectedBlocks));
-            },
             onSelectStage: (trip, plan) => {
                 if (!trip || !plan) {
+                    Renderer.Get.setBuildStageSelectedBlocks(null, []);
                     Renderer.Get.setBuildStageMap(null);
                     Renderer.Get.setBuildStagePreview(null);
                     return;
@@ -123,6 +112,7 @@ export class PreviewComponent extends ConfigComponent<PreviewParams.Output, HTML
                 const voxelSize = Renderer.Get.getVoxelSize();
                 const focus = computeBuildStageFocus(plan, trip.iteration, gridOffset, voxelSize);
                 if (!focus) {
+                    Renderer.Get.setBuildStageSelectedBlocks(null, []);
                     Renderer.Get.setBuildStagePreview(null);
                     return;
                 }
@@ -133,6 +123,13 @@ export class PreviewComponent extends ConfigComponent<PreviewParams.Output, HTML
                     highlightMaxY: focus.highlightMaxY,
                 });
                 ArcballCamera.Get.focusWorldBounds(focus.center, focus.halfExtents);
+            },
+            onSelectStageBlocks: (iteration, blockNames) => {
+                if (Renderer.Get.getActiveMeshType() !== MeshType.BlockMesh) {
+                    Renderer.Get.setBuildStageSelectedBlocks(null, []);
+                    return;
+                }
+                Renderer.Get.setBuildStageSelectedBlocks(iteration, blockNames);
             },
         });
     }
@@ -157,6 +154,7 @@ export class PreviewComponent extends ConfigComponent<PreviewParams.Output, HTML
     }
 
     public clearSelection() {
+        this._buildPlannerView.clearStageBlockSelection(true);
         if (this._selectedBlocks.size === 0) {
             return;
         }
@@ -174,6 +172,7 @@ export class PreviewComponent extends ConfigComponent<PreviewParams.Output, HTML
         this._selectedBlocks.clear();
         this._checkedBlocks.clear();
         this._canUndoReplace = false;
+        Renderer.Get.setBuildStageSelectedBlocks(null, []);
         Renderer.Get.setSelectedBlockNames([]);
         this._setValue({
             total: 0,

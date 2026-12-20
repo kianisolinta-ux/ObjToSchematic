@@ -95,7 +95,7 @@ test('each inventory slot holds at most one block type', () => {
     assert.equal(plan.trips[1].totalBlocks, 2);
 });
 
-test('Case 1 (merge upward): builds one leg first up to bridge, then descends to base of second leg and builds it bottom-up before upper tower', () => {
+test('Case 1 (merge upward): stops before bridge, builds second leg in a separate trip bottom-up, then places bridge and spire', () => {
     // Leg A at x=0, y=0..2 (oak_log)
     // Leg B at x=4, y=0..2 (birch_log)
     // Bridge at y=3 connecting x=0..4 (stone)
@@ -111,22 +111,36 @@ test('Case 1 (merge upward): builds one leg first up to bridge, then descends to
         ...makePillar(2, 4, 5, 0, 'minecraft:gold_block'),
     ];
 
-    const { sequence, totalComponents, floatingComponents } = generateBuildOrderSequence(blocks);
+    const plan = computeBuildPlan(blocks, {
+        occupiedSlots: 0, // Plenty of slots — trip breaks must still separate parts!
+        scaffoldBlock: 'minecraft:dirt',
+        stackSizeOverrides: {},
+    });
+    const { sequence, totalComponents, floatingComponents } = plan;
     assert.equal(totalComponents, 1);
     assert.equal(floatingComponents, 0);
     assert.equal(sequence.length, blocks.length);
+    assertEveryStepPhysicallyReachable(sequence, plan.minY!);
 
-    // First leg (x=0, y=0..2) must complete before Leg B (x=4) begins, and bridge y=3 must be built before Leg B!
+    // First leg (x=0, y=0..2) must complete strictly BEFORE bridge y=3, then Leg B builds bottom-up,
+    // and ONLY after both legs finish is bridge y=3 placed, followed by spire y=4..5.
     const idxLegAEnd = sequence.findIndex((s) => s.x === 0 && s.y === 2);
-    const idxBridgeFirst = sequence.findIndex((s) => s.y === 3);
     const idxLegBStart = sequence.findIndex((s) => s.x === 4 && s.y === 0);
     const idxLegBEnd = sequence.findIndex((s) => s.x === 4 && s.y === 2);
+    const idxBridgeFirst = sequence.findIndex((s) => s.y === 3);
     const idxSpireStart = sequence.findIndex((s) => s.y === 4);
 
-    assert.ok(idxLegAEnd < idxBridgeFirst, 'Leg A must finish before bridge at merge layer');
-    assert.ok(idxBridgeFirst < idxLegBStart, 'Bridge triggers descent into Leg B base');
+    assert.ok(idxLegAEnd < idxLegBStart, 'Leg A must finish strictly below bridge before starting Leg B');
     assert.ok(idxLegBStart < idxLegBEnd, 'Leg B must be built bottom-up from base y=0 to y=2');
-    assert.ok(idxLegBEnd < idxSpireStart, 'Leg B must finish up to merge level before building spire above');
+    assert.ok(idxLegBEnd < idxBridgeFirst, 'Bridge merge layer must wait until both legs reach it');
+    assert.ok(idxBridgeFirst < idxSpireStart, 'Spire builds above the finished bridge');
+
+    // Separate trips: Leg A | Leg B | Bridge + Spire
+    assert.equal(plan.trips.length, 3);
+    assert.deepEqual(plan.trips[0].requirements.map((r) => r.blockName), ['minecraft:oak_log']);
+    assert.deepEqual(plan.trips[1].requirements.map((r) => r.blockName), ['minecraft:birch_log']);
+    assert.equal(plan.trips[2].minY, 3);
+    assert.equal(plan.trips[2].maxY, 5);
 });
 
 test('Case 2 (split upward): builds first split branch completely before returning to split layer for second branch', () => {
@@ -162,38 +176,33 @@ test('Case 2 (split upward): builds first split branch completely before returni
     assert.deepEqual(spruceIndices.map((i) => sequence[i].y), [2, 3, 4]);
 });
 
-test('Case 3 (disconnected components + floating island): adds bottom-up scaffold blocks and allows custom replacement block', () => {
+test('Case 3 (disconnected components + floating island): omits temporary scaffold blocks and builds grounded parts before floating parts', () => {
     const blocks: IBuildBlockRecord[] = [
         // Grounded component A at x=0, y=0..2
         ...makePillar(0, 0, 2, 0, 'minecraft:stone'),
         // Disconnected grounded component B at x=5, y=0..1
         ...makePillar(5, 0, 1, 0, 'minecraft:oak_log'),
-        // Disconnected floating component C at x=10, y=4..6 (4 scaffold blocks needed from y=0..3)
+        // Disconnected floating component C at x=10, y=4..6 (no scaffold blocks generated)
         ...makePillar(10, 4, 6, 0, 'minecraft:gold_block'),
     ];
 
     const defaultPlan = computeBuildPlan(blocks, createDefaultBuildPlannerConfig());
     assert.equal(defaultPlan.totalComponents, 3);
-    assert.equal(defaultPlan.floatingComponents, 1);
+    assert.equal(defaultPlan.floatingComponents, 0);
     assert.equal(defaultPlan.totalModelBlocks, 8);
-    assert.equal(defaultPlan.totalScaffoldBlocks, 4);
-    assert.equal(defaultPlan.totalBlocks, 12);
+    assert.equal(defaultPlan.totalScaffoldBlocks, 0);
+    assert.equal(defaultPlan.totalBlocks, 8);
+    assert.ok(defaultPlan.sequence.every((s) => s.kind === 'model'));
 
-    // Verify scaffold blocks come right before floating component y=4..6 and go bottom-up 0..3
-    const scaffoldSteps = defaultPlan.sequence.filter((s) => s.kind === 'scaffold');
-    assert.equal(scaffoldSteps.length, 4);
-    assert.deepEqual(scaffoldSteps.map((s) => s.y), [0, 1, 2, 3]);
-    assert.ok(scaffoldSteps.every((s) => s.blockName === 'minecraft:dirt'));
-    assert.ok(scaffoldSteps[3].index < defaultPlan.sequence.findIndex((s) => s.blockName === 'minecraft:gold_block'));
-
-    // Replace default dirt scaffold with cobblestone
-    const cobblePlan = computeBuildPlan(blocks, {
-        occupiedSlots: 5,
-        scaffoldBlock: 'cobblestone',
-        stackSizeOverrides: {},
-    });
-    assert.equal(cobblePlan.scaffoldBlock, 'minecraft:cobblestone');
-    assert.ok(cobblePlan.sequence.filter((s) => s.kind === 'scaffold').every((s) => s.blockName === 'minecraft:cobblestone'));
+    // Grounded components finish strictly before the floating component starts
+    const lastStone = Math.max(...defaultPlan.sequence.map((s, i) => (s.blockName === 'minecraft:stone' ? i : -1)));
+    const lastOak = Math.max(...defaultPlan.sequence.map((s, i) => (s.blockName === 'minecraft:oak_log' ? i : -1)));
+    const firstGold = defaultPlan.sequence.findIndex((s) => s.blockName === 'minecraft:gold_block');
+    assert.ok(lastStone < firstGold && lastOak < firstGold);
+    assert.deepEqual(
+        defaultPlan.sequence.slice(firstGold).map((s) => s.y),
+        [4, 5, 6],
+    );
 });
 
 test('complex O-ring split+merge with extra upper chimney places every block without duplicates or omissions', () => {
@@ -345,7 +354,19 @@ function assertEveryStepPhysicallyReachable(sequence: readonly IBuildPlacementSt
     }
 }
 
-test('A-pose human builds leg -> crotch -> second leg -> torso (skipping palms) -> shoulders -> scaffold+arms -> neck+head', () => {
+function assertNoDuplicateModelSteps(sequence: readonly IBuildPlacementStep[], expectedCount: number): void {
+    const placed = new Set<string>();
+    assert.equal(sequence.length, expectedCount, `Expected ${expectedCount} pure model steps, got ${sequence.length}`);
+    for (let i = 0; i < sequence.length; ++i) {
+        const s = sequence[i];
+        assert.equal(s.kind, 'model', `Unexpected non-model step at index ${i}`);
+        const key = `${s.x},${s.y},${s.z}`;
+        assert.ok(!placed.has(key), `Duplicate step coordinate at (${key}) index ${i}`);
+        placed.add(key);
+    }
+}
+
+test('A-pose human stops before crotch and shoulders, builds legs/arms in separate trips before closing merge layers', () => {
     const blocks = makeAPoseHuman(0);
     const plan = computeBuildPlan(blocks, {
         occupiedSlots: 28, // 4 free slots -> splits into multiple trips
@@ -365,8 +386,9 @@ test('A-pose human builds leg -> crotch -> second leg -> torso (skipping palms) 
 
     assert.equal(plan.totalComponents, 1);
     assert.equal(plan.totalModelBlocks, blocks.length);
-    assert.ok(plan.totalScaffoldBlocks > 0, 'Hanging palms at y=6 must receive bottom-up scaffold blocks');
-    assertEveryStepPhysicallyReachable(plan.sequence, plan.minY!);
+    assert.equal(plan.totalScaffoldBlocks, 0);
+    assert.equal(plan.totalBlocks, plan.totalModelBlocks);
+    assertNoDuplicateModelSteps(plan.sequence, blocks.length);
 
     const indicesFor = (blockName: string) =>
         plan.sequence.map((s, idx) => (s.blockName === blockName ? idx : -1)).filter((i) => i >= 0);
@@ -380,19 +402,30 @@ test('A-pose human builds leg -> crotch -> second leg -> torso (skipping palms) 
     const shouldersIdx = indicesFor('minecraft:purple_concrete');
     const neckHeadIdx = indicesFor('minecraft:white_concrete');
 
-    assert.ok(Math.max(...leg1Idx) < Math.min(...crotchIdx), 'Leg 1 finishes before crotch');
-    assert.ok(Math.max(...crotchIdx) < Math.min(...leg2Idx), 'Descends to Leg 2 after reaching crotch');
-    assert.ok(Math.max(...leg2Idx) < Math.min(...torsoIdx), 'Leg 2 finishes before torso climbs');
+    assert.ok(Math.max(...leg1Idx) < Math.min(...leg2Idx), 'Leg 1 finishes before starting Leg 2');
+    assert.ok(Math.max(...leg2Idx) < Math.min(...crotchIdx), 'Crotch must wait until both legs reach it');
+    assert.ok(Math.max(...crotchIdx) < Math.min(...torsoIdx), 'Crotch connects both legs before torso climbs');
     assert.ok(Math.max(...torsoIdx) < Math.min(...arm1Idx), 'Torso must finish without placing floating palms/arms');
     assert.ok(Math.max(...torsoIdx) < Math.min(...arm2Idx), 'Torso must finish before right arm');
-    assert.ok(Math.max(...shouldersIdx) < Math.min(...arm1Idx), 'Shoulders connect before descending to arm 1');
-    assert.ok(Math.max(...armsMax(arm1Idx, arm2Idx)) < Math.min(...neckHeadIdx), 'Both arms finish before neck and head');
+    assert.ok(Math.max(...arm1Idx) < Math.min(...shouldersIdx), 'Arm 1 must finish below shoulders before shoulders are placed');
+    assert.ok(Math.max(...arm2Idx) < Math.min(...shouldersIdx), 'Arm 2 must finish below shoulders before shoulders are placed');
+    assert.ok(Math.max(...shouldersIdx) < Math.min(...neckHeadIdx), 'Shoulders connect torso and arms before neck and head');
 
     // Verify per-block stage map has no overlaps and covers all model blocks cleanly across disjoint trips
     const stageMap = getModelBlockStageMap(plan);
     assert.equal(stageMap.size, plan.totalModelBlocks);
     const seenCoords = new Set<string>();
     for (const trip of plan.trips) {
+        const names = new Set(trip.requirements.map((r) => r.blockName));
+        // Merge layers and sibling parts must never be mixed into the same trip
+        assert.ok(!(names.has('minecraft:blue_concrete') && names.has('minecraft:cyan_concrete')), 'Legs must be in separate trips');
+        assert.ok(!(names.has('minecraft:blue_concrete') && names.has('minecraft:red_concrete')), 'Leg 1 must stop before crotch');
+        assert.ok(!(names.has('minecraft:cyan_concrete') && names.has('minecraft:red_concrete')), 'Leg 2 must stop before crotch');
+        assert.ok(!(names.has('minecraft:lime_concrete') && names.has('minecraft:purple_concrete')), 'Torso must stop before shoulders');
+        assert.ok(!(names.has('minecraft:orange_concrete') && names.has('minecraft:purple_concrete')), 'Arm 1 must stop before shoulders');
+        assert.ok(!(names.has('minecraft:yellow_concrete') && names.has('minecraft:purple_concrete')), 'Arm 2 must stop before shoulders');
+        assert.ok(!(names.has('minecraft:orange_concrete') && names.has('minecraft:yellow_concrete')), 'Arms must be in separate trips');
+
         for (let i = trip.startStepIndex; i <= trip.endStepIndex; ++i) {
             const s = plan.sequence[i];
             const key = `${s.x},${s.y},${s.z}`;
@@ -404,9 +437,24 @@ test('A-pose human builds leg -> crotch -> second leg -> torso (skipping palms) 
         }
     }
 
-    function armsMax(a: number[], b: number[]): number[] {
-        return [...a, ...b];
-    }
+    // Even with infinite free slots, each part stays cleanly separated into its own trip
+    const fullInvPlan = computeBuildPlan(blocks, {
+        occupiedSlots: 0,
+        scaffoldBlock: 'minecraft:dirt',
+        stackSizeOverrides: {},
+    });
+    assert.equal(fullInvPlan.trips.length, 6);
+    assert.deepEqual(
+        fullInvPlan.trips.map((t) => [t.minY, t.maxY]),
+        [
+            [0, 4], // Leg 1
+            [0, 4], // Leg 2
+            [5, 10], // Crotch + Torso
+            [6, 10], // Arm 1 (pure model blocks, no scaffold)
+            [6, 10], // Arm 2 (pure model blocks, no scaffold)
+            [11, 14], // Shoulders + Neck + Head
+        ],
+    );
 });
 
 test('split shoulders where neck base is wider than collar still builds hanging arms before neck/head', () => {
@@ -434,7 +482,8 @@ test('split shoulders where neck base is wider than collar still builds hanging 
     ];
 
     const plan = computeBuildPlan(blocks, createDefaultBuildPlannerConfig());
-    assertEveryStepPhysicallyReachable(plan.sequence, plan.minY!);
+    assert.equal(plan.totalScaffoldBlocks, 0);
+    assertNoDuplicateModelSteps(plan.sequence, blocks.length);
 
     const lastOrange = Math.max(...plan.sequence.map((s, i) => (s.blockName === 'minecraft:orange_concrete' ? i : -1)));
     const lastYellow = Math.max(...plan.sequence.map((s, i) => (s.blockName === 'minecraft:yellow_concrete' ? i : -1)));
@@ -451,9 +500,90 @@ test('two disconnected A-pose humans build completely sequentially without inter
     const plan = computeBuildPlan(allBlocks, createDefaultBuildPlannerConfig());
     assert.equal(plan.totalComponents, 2);
     assert.equal(plan.totalModelBlocks, allBlocks.length);
-    assertEveryStepPhysicallyReachable(plan.sequence, plan.minY!);
+    assert.equal(plan.totalScaffoldBlocks, 0);
+    assertNoDuplicateModelSteps(plan.sequence, allBlocks.length);
 
     const comp0Steps = plan.sequence.map((s, i) => (s.x < 10 ? i : -1)).filter((i) => i >= 0);
     const comp1Steps = plan.sequence.map((s, i) => (s.x >= 10 ? i : -1)).filter((i) => i >= 0);
     assert.ok(Math.max(...comp0Steps) < Math.min(...comp1Steps), 'Human 1 must finish 100% before Human 2 starts');
+    for (const trip of plan.trips) {
+        assert.equal(trip.componentIndices.length, 1, 'Disconnected humans must never share a trip');
+    }
+});
+
+test('realistic statue avoids tiny fragmented trips, builds dead-end protrusions immediately, and omits scaffold blocks', () => {
+    const set = new Set<string>();
+    const blocks: IBuildBlockRecord[] = [];
+    const put = (x: number, y: number, z: number, blockName: string) => {
+        const key = `${x},${y},${z}`;
+        if (!set.has(key)) {
+            set.add(key);
+            blocks.push({ x, y, z, blockName });
+        }
+    };
+    const addBox = (x0: number, x1: number, y0: number, y1: number, z0: number, z1: number, name: string, hollow = false) => {
+        for (let y = y0; y <= y1; ++y) {
+            for (let x = x0; x <= x1; ++x) {
+                for (let z = z0; z <= z1; ++z) {
+                    if (hollow && x > x0 && x < x1 && y > y0 && y < y1 && z > z0 && z < z1) continue;
+                    put(x, y, z, name);
+                }
+            }
+        }
+    };
+
+    // Feet + legs with boot arches and dead-end knee bumps
+    addBox(-6, -3, 0, 1, -2, 3, 'minecraft:black_concrete');
+    addBox(3, 6, 0, 1, -2, 3, 'minecraft:black_concrete');
+    addBox(-6, -3, 2, 18, -2, 1, 'minecraft:blue_concrete', true);
+    addBox(3, 6, 2, 18, -2, 1, 'minecraft:cyan_concrete', true);
+    put(-7, 2, 0, 'minecraft:iron_block');
+    put(7, 2, 0, 'minecraft:iron_block');
+    // Small hanging coat hem tips right beside legs
+    addBox(-8, -8, 16, 18, -1, 1, 'minecraft:gray_concrete');
+    addBox(8, 8, 16, 18, -1, 1, 'minecraft:gray_concrete');
+    // Pelvis + Torso + dead-end belt buckle extending forward at y=21..22
+    addBox(-7, 7, 19, 21, -2, 1, 'minecraft:red_concrete', true);
+    addBox(-6, 6, 22, 38, -2, 1, 'minecraft:lime_concrete', true);
+    put(0, 21, 2, 'minecraft:gold_block');
+    put(0, 22, 3, 'minecraft:gold_block');
+    // Shoulders
+    addBox(-10, 10, 39, 41, -2, 1, 'minecraft:purple_concrete', true);
+    // Diagonal arms with two nearby splayed fingers each
+    for (let t = 0; t <= 20; ++t) {
+        const y = 38 - t;
+        const ax = 10 + Math.round(t * 0.3);
+        addBox(-ax - 1, -ax + 1, y, y, -1, 1, 'minecraft:orange_concrete');
+        addBox(ax - 1, ax + 1, y, y, -1, 1, 'minecraft:yellow_concrete');
+    }
+    put(-17, 16, -1, 'minecraft:orange_concrete');
+    put(-17, 17, -1, 'minecraft:orange_concrete');
+    put(-15, 16, 1, 'minecraft:orange_concrete');
+    put(-15, 17, 1, 'minecraft:orange_concrete');
+    put(17, 16, -1, 'minecraft:yellow_concrete');
+    put(17, 17, -1, 'minecraft:yellow_concrete');
+    put(15, 16, 1, 'minecraft:yellow_concrete');
+    put(15, 17, 1, 'minecraft:yellow_concrete');
+    // Neck + Head + ears + nose
+    addBox(-2, 2, 42, 43, -1, 1, 'minecraft:white_concrete');
+    addBox(-4, 4, 44, 52, -3, 3, 'minecraft:white_concrete', true);
+    put(-5, 47, 0, 'minecraft:pink_concrete');
+    put(5, 47, 0, 'minecraft:pink_concrete');
+
+    const plan = computeBuildPlan(blocks, createDefaultBuildPlannerConfig());
+    assert.equal(plan.totalScaffoldBlocks, 0);
+    assertNoDuplicateModelSteps(plan.sequence, blocks.length);
+
+    // No tiny fragmented trips (fingers, coat hem tips, buckles must coalesce into their major parts)
+    assert.ok(plan.trips.every((t) => t.totalBlocks > 15), `Unexpected tiny trip: ${JSON.stringify(plan.trips.map((t) => t.totalBlocks))}`);
+    assert.equal(plan.trips.length, 7, 'Expect cleanly grouped trips: Leg1, Leg2, Pelvis+Belt, Torso, Arm1, Arm2, Shoulders+Head');
+
+    // Left and right legs must not pull in opposite-side coat hem
+    assert.ok(plan.trips[0].boundsMax.x <= -3, 'Trip 1 should stay on left leg');
+    assert.ok(plan.trips[1].boundsMin.x >= 3, 'Trip 2 should stay on right leg');
+
+    // Dead-end belt buckle (y=22) must be placed right at torso waist height, never after head
+    const buckleUpperIdx = plan.sequence.findIndex((s) => s.x === 0 && s.y === 22 && s.z === 3);
+    const firstHeadIdx = plan.sequence.findIndex((s) => s.blockName === 'minecraft:white_concrete');
+    assert.ok(buckleUpperIdx >= 0 && buckleUpperIdx < firstHeadIdx, 'Dead-end belt buckle must finish before head starts');
 });

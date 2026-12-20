@@ -461,7 +461,7 @@ export const zh_TW: TLocaleDefinition = {
                 lighting_light_block: '光源方塊',
                 lighting_light_block_auto: '自動（來自色板）',
                 lighting_light_block_torch: '火把 (minecraft:torch)',
-                vanilla: '原版',
+                vanilla: 'Minecraft 26.4.1',
                 ordered: '有序',
                 random: '隨機',
                 error_diffusion: '誤差擴散',

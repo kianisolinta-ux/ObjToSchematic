@@ -36,9 +36,12 @@ export class CharacterPhysicsHUD {
     }
 
     private _rootEl: HTMLDivElement | null = null;
+    private _coordsEl: HTMLDivElement | null = null;
     private _isCollapsed = false;
     private _lastSyncedRevision = -1;
     private _lastStateKey = '';
+    private _lastCoordsKey = '';
+    private _lastStandardToolbarBottom = -1;
     private _isVisible = false;
     private _unsubscribe?: () => void;
 
@@ -200,10 +203,93 @@ export class CharacterPhysicsHUD {
         });
     }
 
+    private _formatCoord(value: number): string {
+        const clean = !Number.isFinite(value) || Math.abs(value) < 0.05 ? 0 : value;
+        return clean.toFixed(1);
+    }
+
+    private _ensureCoordsMounted(mountParent: HTMLElement | null): HTMLDivElement | null {
+        if (typeof document === 'undefined') {
+            return null;
+        }
+        const targetParent = mountParent ?? document.getElementById('col-canvas') ?? document.body;
+        if (!this._coordsEl) {
+            const el = document.createElement('div');
+            el.id = 'character-coords-hud';
+            el.className = 'char-coords-hud hide';
+            el.setAttribute('aria-live', 'off');
+            el.innerHTML =
+                '<span class="char-coord-item"><span class="char-coord-axis is-x">X</span><span class="char-coord-val" id="char-coord-x">0.0</span></span>' +
+                '<span class="char-coord-item"><span class="char-coord-axis is-y">Y</span><span class="char-coord-val" id="char-coord-y">0.0</span></span>' +
+                '<span class="char-coord-item"><span class="char-coord-axis is-z">Z</span><span class="char-coord-val" id="char-coord-z">0.0</span></span>';
+            this._coordsEl = el;
+        }
+        if (this._coordsEl.parentElement !== targetParent) {
+            targetParent.appendChild(this._coordsEl);
+            this._lastStandardToolbarBottom = -1;
+        }
+        return this._coordsEl;
+    }
+
+    private _syncCoords(
+        visible: boolean,
+        coords?: { x: number; y: number; z: number } | null,
+        mountParent?: HTMLElement | null,
+        isExperimental = false,
+    ): void {
+        if (!visible || !coords) {
+            this._coordsEl?.classList.add('hide');
+            return;
+        }
+        const el = this._ensureCoordsMounted(mountParent ?? null);
+        if (!el) return;
+
+        el.classList.remove('hide');
+        el.classList.toggle('is-experimental', isExperimental);
+
+        if (isExperimental) {
+            el.style.top = '';
+            el.style.left = '';
+            this._lastStandardToolbarBottom = -1;
+        } else {
+            const parent = el.parentElement;
+            const leftToolbar = parent?.querySelector<HTMLElement>('.toolbar-column:first-child');
+            if (parent && leftToolbar) {
+                const parentRect = parent.getBoundingClientRect();
+                const toolbarRect = leftToolbar.getBoundingClientRect();
+                const nextTop = Math.max(20, Math.round(toolbarRect.bottom - parentRect.top + 8));
+                if (nextTop !== this._lastStandardToolbarBottom) {
+                    this._lastStandardToolbarBottom = nextTop;
+                    el.style.top = `${nextTop}px`;
+                    el.style.left = '20px';
+                }
+            }
+        }
+
+        const sx = this._formatCoord(coords.x);
+        const sy = this._formatCoord(coords.y);
+        const sz = this._formatCoord(coords.z);
+        const key = `${sx}|${sy}|${sz}`;
+        if (key !== this._lastCoordsKey) {
+            this._lastCoordsKey = key;
+            const xEl = el.querySelector('#char-coord-x');
+            const yEl = el.querySelector('#char-coord-y');
+            const zEl = el.querySelector('#char-coord-z');
+            if (xEl) xEl.textContent = sx;
+            if (yEl) yEl.textContent = sy;
+            if (zEl) zEl.textContent = sz;
+        }
+    }
+
     public sync(
         visible: boolean,
         state?: { isFlying: boolean; isCrouching: boolean; isGrounded: boolean },
+        coords?: { x: number; y: number; z: number } | null,
+        mountParent?: HTMLElement | null,
+        isExperimental = false,
     ): void {
+        this._syncCoords(visible, coords, mountParent, isExperimental);
+
         if (!visible && !this._rootEl) {
             return;
         }

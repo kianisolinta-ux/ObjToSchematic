@@ -1,0 +1,2604 @@
+[
+  {
+    "id": "minecraft:acacia_slab",
+    "en": "Acacia Slab",
+    "ru": "Акациевая плита",
+    "blockstate": "assets/blockstates/acacia_slab.json",
+    "models": {
+      "bottom": "assets/models/block/acacia_slab.json",
+      "top": "assets/models/block/acacia_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/acacia_planks",
+      "down": "minecraft:block/acacia_planks",
+      "north": "minecraft:block/acacia_planks",
+      "south": "minecraft:block/acacia_planks",
+      "east": "minecraft:block/acacia_planks",
+      "west": "minecraft:block/acacia_planks"
+    },
+    "colour": {
+      "r": 0.6593443627450971,
+      "g": 0.35439644607843185,
+      "b": 0.19696691176470582,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:andesite_slab",
+    "en": "Andesite Slab",
+    "ru": "Андезитовая плита",
+    "blockstate": "assets/blockstates/andesite_slab.json",
+    "models": {
+      "bottom": "assets/models/block/andesite_slab.json",
+      "top": "assets/models/block/andesite_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/andesite",
+      "down": "minecraft:block/andesite",
+      "north": "minecraft:block/andesite",
+      "south": "minecraft:block/andesite",
+      "east": "minecraft:block/andesite",
+      "west": "minecraft:block/andesite"
+    },
+    "colour": {
+      "r": 0.5339307598039222,
+      "g": 0.5343596813725499,
+      "b": 0.5363817401960796,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:bamboo_mosaic_slab",
+    "en": "Bamboo Mosaic Slab",
+    "ru": "Плита из бамбуковой мозаики",
+    "blockstate": "assets/blockstates/bamboo_mosaic_slab.json",
+    "models": {
+      "bottom": "assets/models/block/bamboo_mosaic_slab.json",
+      "top": "assets/models/block/bamboo_mosaic_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/bamboo_mosaic",
+      "down": "minecraft:block/bamboo_mosaic",
+      "north": "minecraft:block/bamboo_mosaic",
+      "south": "minecraft:block/bamboo_mosaic",
+      "east": "minecraft:block/bamboo_mosaic",
+      "west": "minecraft:block/bamboo_mosaic"
+    },
+    "colour": {
+      "r": 0.7458946078431347,
+      "g": 0.6673713235294102,
+      "b": 0.3062500000000003,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:bamboo_slab",
+    "en": "Bamboo Slab",
+    "ru": "Бамбуковая плита",
+    "blockstate": "assets/blockstates/bamboo_slab.json",
+    "models": {
+      "bottom": "assets/models/block/bamboo_slab.json",
+      "top": "assets/models/block/bamboo_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/bamboo_planks",
+      "down": "minecraft:block/bamboo_planks",
+      "north": "minecraft:block/bamboo_planks",
+      "south": "minecraft:block/bamboo_planks",
+      "east": "minecraft:block/bamboo_planks",
+      "west": "minecraft:block/bamboo_planks"
+    },
+    "colour": {
+      "r": 0.7583180147058792,
+      "g": 0.6788296568627442,
+      "b": 0.31557904411764715,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:birch_slab",
+    "en": "Birch Slab",
+    "ru": "Берёзовая плита",
+    "blockstate": "assets/blockstates/birch_slab.json",
+    "models": {
+      "bottom": "assets/models/block/birch_slab.json",
+      "top": "assets/models/block/birch_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/birch_planks",
+      "down": "minecraft:block/birch_planks",
+      "north": "minecraft:block/birch_planks",
+      "south": "minecraft:block/birch_planks",
+      "east": "minecraft:block/birch_planks",
+      "west": "minecraft:block/birch_planks"
+    },
+    "colour": {
+      "r": 0.7547794117647059,
+      "g": 0.6874234068627438,
+      "b": 0.47545955882352864,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:black_concrete_slab",
+    "en": "Black Concrete Slab",
+    "ru": "Чёрная бетонная плита",
+    "blockstate": "assets/blockstates/black_concrete_slab.json",
+    "models": {
+      "bottom": "assets/models/block/black_concrete_slab.json",
+      "top": "assets/models/block/black_concrete_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/black_concrete",
+      "down": "minecraft:block/black_concrete",
+      "north": "minecraft:block/black_concrete",
+      "south": "minecraft:block/black_concrete",
+      "east": "minecraft:block/black_concrete",
+      "west": "minecraft:block/black_concrete"
+    },
+    "colour": {
+      "r": 0.03295036764705874,
+      "g": 0.040793504901960674,
+      "b": 0.06040134803921552,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:black_wool_slab",
+    "en": "Black Wool Slab",
+    "ru": "Чёрная шерстяная плита",
+    "blockstate": "assets/blockstates/black_wool_slab.json",
+    "models": {
+      "bottom": "assets/models/block/black_wool_slab.json",
+      "top": "assets/models/block/black_wool_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/black_wool",
+      "down": "minecraft:block/black_wool",
+      "north": "minecraft:block/black_wool",
+      "south": "minecraft:block/black_wool",
+      "east": "minecraft:block/black_wool",
+      "west": "minecraft:block/black_wool"
+    },
+    "colour": {
+      "r": 0.08079044117647038,
+      "g": 0.08351715686274487,
+      "b": 0.10052083333333307,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:blackstone_slab",
+    "en": "Blackstone Slab",
+    "ru": "Чернитная плита",
+    "blockstate": "assets/blockstates/blackstone_slab.json",
+    "models": {
+      "bottom": "assets/models/block/blackstone_slab.json",
+      "top": "assets/models/block/blackstone_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/blackstone_top",
+      "down": "minecraft:block/blackstone_top",
+      "north": "minecraft:block/blackstone",
+      "south": "minecraft:block/blackstone",
+      "east": "minecraft:block/blackstone",
+      "west": "minecraft:block/blackstone"
+    },
+    "colour": {
+      "r": 0.16583946078431375,
+      "g": 0.14047181372549003,
+      "b": 0.1613766339869279,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:blue_concrete_slab",
+    "en": "Blue Concrete Slab",
+    "ru": "Синяя бетонная плита",
+    "blockstate": "assets/blockstates/blue_concrete_slab.json",
+    "models": {
+      "bottom": "assets/models/block/blue_concrete_slab.json",
+      "top": "assets/models/block/blue_concrete_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/blue_concrete",
+      "down": "minecraft:block/blue_concrete",
+      "north": "minecraft:block/blue_concrete",
+      "south": "minecraft:block/blue_concrete",
+      "east": "minecraft:block/blue_concrete",
+      "west": "minecraft:block/blue_concrete"
+    },
+    "colour": {
+      "r": 0.17466299019607837,
+      "g": 0.1825061274509804,
+      "b": 0.5624387254901961,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:blue_wool_slab",
+    "en": "Blue Wool Slab",
+    "ru": "Синяя шерстяная плита",
+    "blockstate": "assets/blockstates/blue_wool_slab.json",
+    "models": {
+      "bottom": "assets/models/block/blue_wool_slab.json",
+      "top": "assets/models/block/blue_wool_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/blue_wool",
+      "down": "minecraft:block/blue_wool",
+      "north": "minecraft:block/blue_wool",
+      "south": "minecraft:block/blue_wool",
+      "east": "minecraft:block/blue_wool",
+      "west": "minecraft:block/blue_wool"
+    },
+    "colour": {
+      "r": 0.20805759803921584,
+      "g": 0.22452512254901977,
+      "b": 0.617616421568627,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:brick_slab",
+    "en": "Brick Slab",
+    "ru": "Кирпичная плита",
+    "blockstate": "assets/blockstates/brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/brick_slab.json",
+      "top": "assets/models/block/brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/bricks",
+      "down": "minecraft:block/bricks",
+      "north": "minecraft:block/bricks",
+      "south": "minecraft:block/bricks",
+      "east": "minecraft:block/bricks",
+      "west": "minecraft:block/bricks"
+    },
+    "colour": {
+      "r": 0.5919730392156856,
+      "g": 0.3826133578431378,
+      "b": 0.3257352941176477,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:brown_concrete_slab",
+    "en": "Brown Concrete Slab",
+    "ru": "Коричневая бетонная плита",
+    "blockstate": "assets/blockstates/brown_concrete_slab.json",
+    "models": {
+      "bottom": "assets/models/block/brown_concrete_slab.json",
+      "top": "assets/models/block/brown_concrete_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/brown_concrete",
+      "down": "minecraft:block/brown_concrete",
+      "north": "minecraft:block/brown_concrete",
+      "south": "minecraft:block/brown_concrete",
+      "east": "minecraft:block/brown_concrete",
+      "west": "minecraft:block/brown_concrete"
+    },
+    "colour": {
+      "r": 0.3782322303921561,
+      "g": 0.2335171568627452,
+      "b": 0.12391237745098004,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:brown_wool_slab",
+    "en": "Brown Wool Slab",
+    "ru": "Коричневая шерстяная плита",
+    "blockstate": "assets/blockstates/brown_wool_slab.json",
+    "models": {
+      "bottom": "assets/models/block/brown_wool_slab.json",
+      "top": "assets/models/block/brown_wool_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/brown_wool",
+      "down": "minecraft:block/brown_wool",
+      "north": "minecraft:block/brown_wool",
+      "south": "minecraft:block/brown_wool",
+      "east": "minecraft:block/brown_wool",
+      "west": "minecraft:block/brown_wool"
+    },
+    "colour": {
+      "r": 0.447977941176471,
+      "g": 0.28082107843137255,
+      "b": 0.15916053921568615,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:calcite_slab",
+    "en": "Calcite Slab",
+    "ru": "Кальцитовая плита",
+    "blockstate": "assets/blockstates/calcite_slab.json",
+    "models": {
+      "bottom": "assets/models/block/calcite_slab.json",
+      "top": "assets/models/block/calcite_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/calcite",
+      "down": "minecraft:block/calcite",
+      "north": "minecraft:block/calcite",
+      "south": "minecraft:block/calcite",
+      "east": "minecraft:block/calcite",
+      "west": "minecraft:block/calcite"
+    },
+    "colour": {
+      "r": 0.8763633578431346,
+      "g": 0.8802542892156845,
+      "b": 0.8653492647058839,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:cherry_slab",
+    "en": "Cherry Slab",
+    "ru": "Вишнёвая плита",
+    "blockstate": "assets/blockstates/cherry_slab.json",
+    "models": {
+      "bottom": "assets/models/block/cherry_slab.json",
+      "top": "assets/models/block/cherry_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/cherry_planks",
+      "down": "minecraft:block/cherry_planks",
+      "north": "minecraft:block/cherry_planks",
+      "south": "minecraft:block/cherry_planks",
+      "east": "minecraft:block/cherry_planks",
+      "west": "minecraft:block/cherry_planks"
+    },
+    "colour": {
+      "r": 0.8882812500000009,
+      "g": 0.7008884803921553,
+      "b": 0.6773131127450974,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:cinnabar_brick_slab",
+    "en": "Cinnabar Brick Slab",
+    "ru": "Плита из киноварного кирпича",
+    "blockstate": "assets/blockstates/cinnabar_brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/cinnabar_brick_slab.json",
+      "top": "assets/models/block/cinnabar_brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/cinnabar_bricks",
+      "down": "minecraft:block/cinnabar_bricks",
+      "north": "minecraft:block/cinnabar_bricks",
+      "south": "minecraft:block/cinnabar_bricks",
+      "east": "minecraft:block/cinnabar_bricks",
+      "west": "minecraft:block/cinnabar_bricks"
+    },
+    "colour": {
+      "r": 0.5810508578431376,
+      "g": 0.21818321078431388,
+      "b": 0.2104932598039216,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:cinnabar_slab",
+    "en": "Cinnabar Slab",
+    "ru": "Киноварная плита",
+    "blockstate": "assets/blockstates/cinnabar_slab.json",
+    "models": {
+      "bottom": "assets/models/block/cinnabar_slab.json",
+      "top": "assets/models/block/cinnabar_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/cinnabar",
+      "down": "minecraft:block/cinnabar",
+      "north": "minecraft:block/cinnabar",
+      "south": "minecraft:block/cinnabar",
+      "east": "minecraft:block/cinnabar",
+      "west": "minecraft:block/cinnabar"
+    },
+    "colour": {
+      "r": 0.5954963235294125,
+      "g": 0.3243566176470592,
+      "b": 0.3071537990196083,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:cobbled_deepslate_slab",
+    "en": "Cobbled Deepslate Slab",
+    "ru": "Плита из колотого глубинного сланца",
+    "blockstate": "assets/blockstates/cobbled_deepslate_slab.json",
+    "models": {
+      "bottom": "assets/models/block/cobbled_deepslate_slab.json",
+      "top": "assets/models/block/cobbled_deepslate_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/cobbled_deepslate",
+      "down": "minecraft:block/cobbled_deepslate",
+      "north": "minecraft:block/cobbled_deepslate",
+      "south": "minecraft:block/cobbled_deepslate",
+      "east": "minecraft:block/cobbled_deepslate",
+      "west": "minecraft:block/cobbled_deepslate"
+    },
+    "colour": {
+      "r": 0.30303308823529473,
+      "g": 0.30303308823529473,
+      "b": 0.3161151960784317,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:cobblestone_slab",
+    "en": "Cobblestone Slab",
+    "ru": "Булыжная плита",
+    "blockstate": "assets/blockstates/cobblestone_slab.json",
+    "models": {
+      "bottom": "assets/models/block/cobblestone_slab.json",
+      "top": "assets/models/block/cobblestone_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/cobblestone",
+      "down": "minecraft:block/cobblestone",
+      "north": "minecraft:block/cobblestone",
+      "south": "minecraft:block/cobblestone",
+      "east": "minecraft:block/cobblestone",
+      "west": "minecraft:block/cobblestone"
+    },
+    "colour": {
+      "r": 0.5011335784313723,
+      "g": 0.49923406862745084,
+      "b": 0.5003829656862736,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:crimson_slab",
+    "en": "Crimson Slab",
+    "ru": "Багровая плита",
+    "blockstate": "assets/blockstates/crimson_slab.json",
+    "models": {
+      "bottom": "assets/models/block/crimson_slab.json",
+      "top": "assets/models/block/crimson_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/crimson_planks",
+      "down": "minecraft:block/crimson_planks",
+      "north": "minecraft:block/crimson_planks",
+      "south": "minecraft:block/crimson_planks",
+      "east": "minecraft:block/crimson_planks",
+      "west": "minecraft:block/crimson_planks"
+    },
+    "colour": {
+      "r": 0.3962162990196086,
+      "g": 0.1912990196078428,
+      "b": 0.2767310049019611,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:cut_copper_slab",
+    "en": "Cut Copper Slab",
+    "ru": "Резная медная плита",
+    "blockstate": "assets/blockstates/cut_copper_slab.json",
+    "models": {
+      "bottom": "assets/models/block/cut_copper_slab.json",
+      "top": "assets/models/block/cut_copper_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/cut_copper",
+      "down": "minecraft:block/cut_copper",
+      "north": "minecraft:block/cut_copper",
+      "south": "minecraft:block/cut_copper",
+      "east": "minecraft:block/cut_copper",
+      "west": "minecraft:block/cut_copper"
+    },
+    "colour": {
+      "r": 0.7496936274509789,
+      "g": 0.4190870098039226,
+      "b": 0.3159466911764705,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:cut_red_sandstone_slab",
+    "en": "Cut Red Sandstone Slab",
+    "ru": "Плита из пиленого красного песчаника",
+    "blockstate": "assets/blockstates/cut_red_sandstone_slab.json",
+    "models": {
+      "bottom": "assets/models/block/cut_red_sandstone_slab.json",
+      "top": "assets/models/block/cut_red_sandstone_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/red_sandstone_top",
+      "down": "minecraft:block/red_sandstone_top",
+      "north": "minecraft:block/cut_red_sandstone",
+      "south": "minecraft:block/cut_red_sandstone",
+      "east": "minecraft:block/cut_red_sandstone",
+      "west": "minecraft:block/cut_red_sandstone"
+    },
+    "colour": {
+      "r": 0.7319291258169917,
+      "g": 0.39388786764705896,
+      "b": 0.12416258169934609,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:cut_sandstone_slab",
+    "en": "Cut Sandstone Slab",
+    "ru": "Плита из пиленого песчаника",
+    "blockstate": "assets/blockstates/cut_sandstone_slab.json",
+    "models": {
+      "bottom": "assets/models/block/cut_sandstone_slab.json",
+      "top": "assets/models/block/cut_sandstone_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/sandstone_top",
+      "down": "minecraft:block/sandstone_top",
+      "north": "minecraft:block/cut_sandstone",
+      "south": "minecraft:block/cut_sandstone",
+      "east": "minecraft:block/cut_sandstone",
+      "west": "minecraft:block/cut_sandstone"
+    },
+    "colour": {
+      "r": 0.8620353349673183,
+      "g": 0.8197252859477121,
+      "b": 0.6404718137254893,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:cyan_concrete_slab",
+    "en": "Cyan Concrete Slab",
+    "ru": "Бирюзовая бетонная плита",
+    "blockstate": "assets/blockstates/cyan_concrete_slab.json",
+    "models": {
+      "bottom": "assets/models/block/cyan_concrete_slab.json",
+      "top": "assets/models/block/cyan_concrete_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/cyan_concrete",
+      "down": "minecraft:block/cyan_concrete",
+      "north": "minecraft:block/cyan_concrete",
+      "south": "minecraft:block/cyan_concrete",
+      "east": "minecraft:block/cyan_concrete",
+      "west": "minecraft:block/cyan_concrete"
+    },
+    "colour": {
+      "r": 0.08409926470588212,
+      "g": 0.46752450980392196,
+      "b": 0.5340686274509792,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:cyan_wool_slab",
+    "en": "Cyan Wool Slab",
+    "ru": "Бирюзовая шерстяная плита",
+    "blockstate": "assets/blockstates/cyan_wool_slab.json",
+    "models": {
+      "bottom": "assets/models/block/cyan_wool_slab.json",
+      "top": "assets/models/block/cyan_wool_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/cyan_wool",
+      "down": "minecraft:block/cyan_wool",
+      "north": "minecraft:block/cyan_wool",
+      "south": "minecraft:block/cyan_wool",
+      "east": "minecraft:block/cyan_wool",
+      "west": "minecraft:block/cyan_wool"
+    },
+    "colour": {
+      "r": 0.08331801470588213,
+      "g": 0.5401041666666667,
+      "b": 0.5700061274509798,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:dark_oak_slab",
+    "en": "Dark Oak Slab",
+    "ru": "Плита из тёмного дуба",
+    "blockstate": "assets/blockstates/dark_oak_slab.json",
+    "models": {
+      "bottom": "assets/models/block/dark_oak_slab.json",
+      "top": "assets/models/block/dark_oak_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/dark_oak_planks",
+      "down": "minecraft:block/dark_oak_planks",
+      "north": "minecraft:block/dark_oak_planks",
+      "south": "minecraft:block/dark_oak_planks",
+      "east": "minecraft:block/dark_oak_planks",
+      "west": "minecraft:block/dark_oak_planks"
+    },
+    "colour": {
+      "r": 0.2614123774509809,
+      "g": 0.16901041666666658,
+      "b": 0.0792892156862743,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:dark_prismarine_slab",
+    "en": "Dark Prismarine Slab",
+    "ru": "Плита из тёмного призмарина",
+    "blockstate": "assets/blockstates/dark_prismarine_slab.json",
+    "models": {
+      "bottom": "assets/models/block/dark_prismarine_slab.json",
+      "top": "assets/models/block/dark_prismarine_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/dark_prismarine",
+      "down": "minecraft:block/dark_prismarine",
+      "north": "minecraft:block/dark_prismarine",
+      "south": "minecraft:block/dark_prismarine",
+      "east": "minecraft:block/dark_prismarine",
+      "west": "minecraft:block/dark_prismarine"
+    },
+    "colour": {
+      "r": 0.20338541666666723,
+      "g": 0.3593596813725493,
+      "b": 0.2978400735294117,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:deepslate_brick_slab",
+    "en": "Deepslate Brick Slab",
+    "ru": "Плита из глубинносланцевого кирпича",
+    "blockstate": "assets/blockstates/deepslate_brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/deepslate_brick_slab.json",
+      "top": "assets/models/block/deepslate_brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/deepslate_bricks",
+      "down": "minecraft:block/deepslate_bricks",
+      "north": "minecraft:block/deepslate_bricks",
+      "south": "minecraft:block/deepslate_bricks",
+      "east": "minecraft:block/deepslate_bricks",
+      "west": "minecraft:block/deepslate_bricks"
+    },
+    "colour": {
+      "r": 0.27830882352941155,
+      "g": 0.2780790441176469,
+      "b": 0.2795036764705882,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:deepslate_tile_slab",
+    "en": "Deepslate Tile Slab",
+    "ru": "Плита из глубинносланцевого плитняка",
+    "blockstate": "assets/blockstates/deepslate_tile_slab.json",
+    "models": {
+      "bottom": "assets/models/block/deepslate_tile_slab.json",
+      "top": "assets/models/block/deepslate_tile_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/deepslate_tiles",
+      "down": "minecraft:block/deepslate_tiles",
+      "north": "minecraft:block/deepslate_tiles",
+      "south": "minecraft:block/deepslate_tiles",
+      "east": "minecraft:block/deepslate_tiles",
+      "west": "minecraft:block/deepslate_tiles"
+    },
+    "colour": {
+      "r": 0.21534926470588253,
+      "g": 0.2149050245098045,
+      "b": 0.21596200980392224,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:diorite_slab",
+    "en": "Diorite Slab",
+    "ru": "Диоритовая плита",
+    "blockstate": "assets/blockstates/diorite_slab.json",
+    "models": {
+      "bottom": "assets/models/block/diorite_slab.json",
+      "top": "assets/models/block/diorite_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/diorite",
+      "down": "minecraft:block/diorite",
+      "north": "minecraft:block/diorite",
+      "south": "minecraft:block/diorite",
+      "east": "minecraft:block/diorite",
+      "west": "minecraft:block/diorite"
+    },
+    "colour": {
+      "r": 0.740073529411765,
+      "g": 0.7390318627450966,
+      "b": 0.7410998774509777,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:end_stone_brick_slab",
+    "en": "End Stone Brick Slab",
+    "ru": "Плита из эндернякового кирпича",
+    "blockstate": "assets/blockstates/end_stone_brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/end_stone_brick_slab.json",
+      "top": "assets/models/block/end_stone_brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/end_stone_bricks",
+      "down": "minecraft:block/end_stone_bricks",
+      "north": "minecraft:block/end_stone_bricks",
+      "south": "minecraft:block/end_stone_bricks",
+      "east": "minecraft:block/end_stone_bricks",
+      "west": "minecraft:block/end_stone_bricks"
+    },
+    "colour": {
+      "r": 0.8566636029411764,
+      "g": 0.8785692401960791,
+      "b": 0.6361213235294119,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:exposed_cut_copper_slab",
+    "en": "Exposed Cut Copper Slab",
+    "ru": "Потемневшая резная медная плита",
+    "blockstate": "assets/blockstates/exposed_cut_copper_slab.json",
+    "models": {
+      "bottom": "assets/models/block/exposed_cut_copper_slab.json",
+      "top": "assets/models/block/exposed_cut_copper_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/exposed_cut_copper",
+      "down": "minecraft:block/exposed_cut_copper",
+      "north": "minecraft:block/exposed_cut_copper",
+      "south": "minecraft:block/exposed_cut_copper",
+      "east": "minecraft:block/exposed_cut_copper",
+      "west": "minecraft:block/exposed_cut_copper"
+    },
+    "colour": {
+      "r": 0.6065104166666666,
+      "g": 0.47746629901960863,
+      "b": 0.397120098039216,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:granite_slab",
+    "en": "Granite Slab",
+    "ru": "Гранитная плита",
+    "blockstate": "assets/blockstates/granite_slab.json",
+    "models": {
+      "bottom": "assets/models/block/granite_slab.json",
+      "top": "assets/models/block/granite_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/granite",
+      "down": "minecraft:block/granite",
+      "north": "minecraft:block/granite",
+      "south": "minecraft:block/granite",
+      "east": "minecraft:block/granite",
+      "west": "minecraft:block/granite"
+    },
+    "colour": {
+      "r": 0.5859987745098043,
+      "g": 0.40487132352941285,
+      "b": 0.3371476715686272,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:gray_concrete_slab",
+    "en": "Gray Concrete Slab",
+    "ru": "Серая бетонная плита",
+    "blockstate": "assets/blockstates/gray_concrete_slab.json",
+    "models": {
+      "bottom": "assets/models/block/gray_concrete_slab.json",
+      "top": "assets/models/block/gray_concrete_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/gray_concrete",
+      "down": "minecraft:block/gray_concrete",
+      "north": "minecraft:block/gray_concrete",
+      "south": "minecraft:block/gray_concrete",
+      "east": "minecraft:block/gray_concrete",
+      "west": "minecraft:block/gray_concrete"
+    },
+    "colour": {
+      "r": 0.214185049019608,
+      "g": 0.22594975490196087,
+      "b": 0.24163602941176476,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:gray_wool_slab",
+    "en": "Gray Wool Slab",
+    "ru": "Серая шерстяная плита",
+    "blockstate": "assets/blockstates/gray_wool_slab.json",
+    "models": {
+      "bottom": "assets/models/block/gray_wool_slab.json",
+      "top": "assets/models/block/gray_wool_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/gray_wool",
+      "down": "minecraft:block/gray_wool",
+      "north": "minecraft:block/gray_wool",
+      "south": "minecraft:block/gray_wool",
+      "east": "minecraft:block/gray_wool",
+      "west": "minecraft:block/gray_wool"
+    },
+    "colour": {
+      "r": 0.24606311274509843,
+      "g": 0.26758578431372587,
+      "b": 0.280606617647059,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:green_concrete_slab",
+    "en": "Green Concrete Slab",
+    "ru": "Зелёная бетонная плита",
+    "blockstate": "assets/blockstates/green_concrete_slab.json",
+    "models": {
+      "bottom": "assets/models/block/green_concrete_slab.json",
+      "top": "assets/models/block/green_concrete_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/green_concrete",
+      "down": "minecraft:block/green_concrete",
+      "north": "minecraft:block/green_concrete",
+      "south": "minecraft:block/green_concrete",
+      "east": "minecraft:block/green_concrete",
+      "west": "minecraft:block/green_concrete"
+    },
+    "colour": {
+      "r": 0.28786764705882373,
+      "g": 0.35819546568627464,
+      "b": 0.14310661764705865,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:green_wool_slab",
+    "en": "Green Wool Slab",
+    "ru": "Зелёная шерстяная плита",
+    "blockstate": "assets/blockstates/green_wool_slab.json",
+    "models": {
+      "bottom": "assets/models/block/green_wool_slab.json",
+      "top": "assets/models/block/green_wool_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/green_wool",
+      "down": "minecraft:block/green_wool",
+      "north": "minecraft:block/green_wool",
+      "south": "minecraft:block/green_wool",
+      "east": "minecraft:block/green_wool",
+      "west": "minecraft:block/green_wool"
+    },
+    "colour": {
+      "r": 0.33267463235294126,
+      "g": 0.42954963235294125,
+      "b": 0.10785845588235264,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:jungle_slab",
+    "en": "Jungle Slab",
+    "ru": "Плита из джунглевого дерева",
+    "blockstate": "assets/blockstates/jungle_slab.json",
+    "models": {
+      "bottom": "assets/models/block/jungle_slab.json",
+      "top": "assets/models/block/jungle_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/jungle_planks",
+      "down": "minecraft:block/jungle_planks",
+      "north": "minecraft:block/jungle_planks",
+      "south": "minecraft:block/jungle_planks",
+      "east": "minecraft:block/jungle_planks",
+      "west": "minecraft:block/jungle_planks"
+    },
+    "colour": {
+      "r": 0.6291819852941175,
+      "g": 0.4517310049019609,
+      "b": 0.3168351715686279,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:light_blue_concrete_slab",
+    "en": "Light Blue Concrete Slab",
+    "ru": "Голубая бетонная плита",
+    "blockstate": "assets/blockstates/light_blue_concrete_slab.json",
+    "models": {
+      "bottom": "assets/models/block/light_blue_concrete_slab.json",
+      "top": "assets/models/block/light_blue_concrete_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/light_blue_concrete",
+      "down": "minecraft:block/light_blue_concrete",
+      "north": "minecraft:block/light_blue_concrete",
+      "south": "minecraft:block/light_blue_concrete",
+      "east": "minecraft:block/light_blue_concrete",
+      "west": "minecraft:block/light_blue_concrete"
+    },
+    "colour": {
+      "r": 0.13959865196078425,
+      "g": 0.5374080882352938,
+      "b": 0.7800551470588233,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:light_blue_wool_slab",
+    "en": "Light Blue Wool Slab",
+    "ru": "Голубая шерстяная плита",
+    "blockstate": "assets/blockstates/light_blue_wool_slab.json",
+    "models": {
+      "bottom": "assets/models/block/light_blue_wool_slab.json",
+      "top": "assets/models/block/light_blue_wool_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/light_blue_wool",
+      "down": "minecraft:block/light_blue_wool",
+      "north": "minecraft:block/light_blue_wool",
+      "south": "minecraft:block/light_blue_wool",
+      "east": "minecraft:block/light_blue_wool",
+      "west": "minecraft:block/light_blue_wool"
+    },
+    "colour": {
+      "r": 0.22772671568627476,
+      "g": 0.6864583333333326,
+      "b": 0.8522212009803914,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:light_gray_concrete_slab",
+    "en": "Light Gray Concrete Slab",
+    "ru": "Светло-серая бетонная плита",
+    "blockstate": "assets/blockstates/light_gray_concrete_slab.json",
+    "models": {
+      "bottom": "assets/models/block/light_gray_concrete_slab.json",
+      "top": "assets/models/block/light_gray_concrete_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/light_gray_concrete",
+      "down": "minecraft:block/light_gray_concrete",
+      "north": "minecraft:block/light_gray_concrete",
+      "south": "minecraft:block/light_gray_concrete",
+      "east": "minecraft:block/light_gray_concrete",
+      "west": "minecraft:block/light_gray_concrete"
+    },
+    "colour": {
+      "r": 0.4903186274509796,
+      "g": 0.4903186274509796,
+      "b": 0.45110294117647115,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:light_gray_wool_slab",
+    "en": "Light Gray Wool Slab",
+    "ru": "Светло-серая шерстяная плита",
+    "blockstate": "assets/blockstates/light_gray_wool_slab.json",
+    "models": {
+      "bottom": "assets/models/block/light_gray_wool_slab.json",
+      "top": "assets/models/block/light_gray_wool_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/light_gray_wool",
+      "down": "minecraft:block/light_gray_wool",
+      "north": "minecraft:block/light_gray_wool",
+      "south": "minecraft:block/light_gray_wool",
+      "east": "minecraft:block/light_gray_wool",
+      "west": "minecraft:block/light_gray_wool"
+    },
+    "colour": {
+      "r": 0.5569852941176467,
+      "g": 0.55750612745098,
+      "b": 0.5278492647058822,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:lime_concrete_slab",
+    "en": "Lime Concrete Slab",
+    "ru": "Лаймовая бетонная плита",
+    "blockstate": "assets/blockstates/lime_concrete_slab.json",
+    "models": {
+      "bottom": "assets/models/block/lime_concrete_slab.json",
+      "top": "assets/models/block/lime_concrete_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/lime_concrete",
+      "down": "minecraft:block/lime_concrete",
+      "north": "minecraft:block/lime_concrete",
+      "south": "minecraft:block/lime_concrete",
+      "east": "minecraft:block/lime_concrete",
+      "west": "minecraft:block/lime_concrete"
+    },
+    "colour": {
+      "r": 0.36897977941176513,
+      "g": 0.6619791666666651,
+      "b": 0.09607843137254875,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:lime_wool_slab",
+    "en": "Lime Wool Slab",
+    "ru": "Лаймовая шерстяная плита",
+    "blockstate": "assets/blockstates/lime_wool_slab.json",
+    "models": {
+      "bottom": "assets/models/block/lime_wool_slab.json",
+      "top": "assets/models/block/lime_wool_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/lime_wool",
+      "down": "minecraft:block/lime_wool",
+      "north": "minecraft:block/lime_wool",
+      "south": "minecraft:block/lime_wool",
+      "east": "minecraft:block/lime_wool",
+      "west": "minecraft:block/lime_wool"
+    },
+    "colour": {
+      "r": 0.44004289215686293,
+      "g": 0.7262561274509806,
+      "b": 0.10116421568627422,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:magenta_concrete_slab",
+    "en": "Magenta Concrete Slab",
+    "ru": "Пурпурная бетонная плита",
+    "blockstate": "assets/blockstates/magenta_concrete_slab.json",
+    "models": {
+      "bottom": "assets/models/block/magenta_concrete_slab.json",
+      "top": "assets/models/block/magenta_concrete_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/magenta_concrete",
+      "down": "minecraft:block/magenta_concrete",
+      "north": "minecraft:block/magenta_concrete",
+      "south": "minecraft:block/magenta_concrete",
+      "east": "minecraft:block/magenta_concrete",
+      "west": "minecraft:block/magenta_concrete"
+    },
+    "colour": {
+      "r": 0.6635569852941154,
+      "g": 0.19010416666666674,
+      "b": 0.624356617647059,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:magenta_wool_slab",
+    "en": "Magenta Wool Slab",
+    "ru": "Пурпурная шерстяная плита",
+    "blockstate": "assets/blockstates/magenta_wool_slab.json",
+    "models": {
+      "bottom": "assets/models/block/magenta_wool_slab.json",
+      "top": "assets/models/block/magenta_wool_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/magenta_wool",
+      "down": "minecraft:block/magenta_wool",
+      "north": "minecraft:block/magenta_wool",
+      "south": "minecraft:block/magenta_wool",
+      "east": "minecraft:block/magenta_wool",
+      "west": "minecraft:block/magenta_wool"
+    },
+    "colour": {
+      "r": 0.7433057598039209,
+      "g": 0.2696691176470589,
+      "b": 0.7055606617647047,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:mangrove_slab",
+    "en": "Mangrove Slab",
+    "ru": "Мангровая плита",
+    "blockstate": "assets/blockstates/mangrove_slab.json",
+    "models": {
+      "bottom": "assets/models/block/mangrove_slab.json",
+      "top": "assets/models/block/mangrove_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/mangrove_planks",
+      "down": "minecraft:block/mangrove_planks",
+      "north": "minecraft:block/mangrove_planks",
+      "south": "minecraft:block/mangrove_planks",
+      "east": "minecraft:block/mangrove_planks",
+      "west": "minecraft:block/mangrove_planks"
+    },
+    "colour": {
+      "r": 0.46256127450980405,
+      "g": 0.2120863970588238,
+      "b": 0.19083946078431338,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:mossy_cobblestone_slab",
+    "en": "Mossy Cobblestone Slab",
+    "ru": "Замшелая булыжная плита",
+    "blockstate": "assets/blockstates/mossy_cobblestone_slab.json",
+    "models": {
+      "bottom": "assets/models/block/mossy_cobblestone_slab.json",
+      "top": "assets/models/block/mossy_cobblestone_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/mossy_cobblestone",
+      "down": "minecraft:block/mossy_cobblestone",
+      "north": "minecraft:block/mossy_cobblestone",
+      "south": "minecraft:block/mossy_cobblestone",
+      "east": "minecraft:block/mossy_cobblestone",
+      "west": "minecraft:block/mossy_cobblestone"
+    },
+    "colour": {
+      "r": 0.431801470588236,
+      "g": 0.46470588235294036,
+      "b": 0.37230392156862707,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:mossy_stone_brick_slab",
+    "en": "Mossy Stone Brick Slab",
+    "ru": "Плита из замшелого каменного кирпича",
+    "blockstate": "assets/blockstates/mossy_stone_brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/mossy_stone_brick_slab.json",
+      "top": "assets/models/block/mossy_stone_brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/mossy_stone_bricks",
+      "down": "minecraft:block/mossy_stone_bricks",
+      "north": "minecraft:block/mossy_stone_bricks",
+      "south": "minecraft:block/mossy_stone_bricks",
+      "east": "minecraft:block/mossy_stone_bricks",
+      "west": "minecraft:block/mossy_stone_bricks"
+    },
+    "colour": {
+      "r": 0.4526807598039225,
+      "g": 0.47499999999999964,
+      "b": 0.4123161764705881,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:mud_brick_slab",
+    "en": "Mud Brick Slab",
+    "ru": "Саманная плита",
+    "blockstate": "assets/blockstates/mud_brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/mud_brick_slab.json",
+      "top": "assets/models/block/mud_brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/mud_bricks",
+      "down": "minecraft:block/mud_bricks",
+      "north": "minecraft:block/mud_bricks",
+      "south": "minecraft:block/mud_bricks",
+      "east": "minecraft:block/mud_bricks",
+      "west": "minecraft:block/mud_bricks"
+    },
+    "colour": {
+      "r": 0.5378216911764703,
+      "g": 0.4069546568627443,
+      "b": 0.31009497549019566,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:nether_brick_slab",
+    "en": "Nether Brick Slab",
+    "ru": "Плита из незерского кирпича",
+    "blockstate": "assets/blockstates/nether_brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/nether_brick_slab.json",
+      "top": "assets/models/block/nether_brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/nether_bricks",
+      "down": "minecraft:block/nether_bricks",
+      "north": "minecraft:block/nether_bricks",
+      "south": "minecraft:block/nether_bricks",
+      "east": "minecraft:block/nether_bricks",
+      "west": "minecraft:block/nether_bricks"
+    },
+    "colour": {
+      "r": 0.1736979166666666,
+      "g": 0.085768995098039,
+      "b": 0.10234374999999972,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:oak_slab",
+    "en": "Oak Slab",
+    "ru": "Дубовая плита",
+    "blockstate": "assets/blockstates/oak_slab.json",
+    "models": {
+      "bottom": "assets/models/block/oak_slab.json",
+      "top": "assets/models/block/oak_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/oak_planks",
+      "down": "minecraft:block/oak_planks",
+      "north": "minecraft:block/oak_planks",
+      "south": "minecraft:block/oak_planks",
+      "east": "minecraft:block/oak_planks",
+      "west": "minecraft:block/oak_planks"
+    },
+    "colour": {
+      "r": 0.6360906862745104,
+      "g": 0.513020833333333,
+      "b": 0.3083486519607845,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:orange_concrete_slab",
+    "en": "Orange Concrete Slab",
+    "ru": "Оранжевая бетонная плита",
+    "blockstate": "assets/blockstates/orange_concrete_slab.json",
+    "models": {
+      "bottom": "assets/models/block/orange_concrete_slab.json",
+      "top": "assets/models/block/orange_concrete_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/orange_concrete",
+      "down": "minecraft:block/orange_concrete",
+      "north": "minecraft:block/orange_concrete",
+      "south": "minecraft:block/orange_concrete",
+      "east": "minecraft:block/orange_concrete",
+      "west": "minecraft:block/orange_concrete"
+    },
+    "colour": {
+      "r": 0.879779411764703,
+      "g": 0.38092830882352907,
+      "b": 0.0024816176470588195,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:orange_wool_slab",
+    "en": "Orange Wool Slab",
+    "ru": "Оранжевая шерстяная плита",
+    "blockstate": "assets/blockstates/orange_wool_slab.json",
+    "models": {
+      "bottom": "assets/models/block/orange_wool_slab.json",
+      "top": "assets/models/block/orange_wool_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/orange_wool",
+      "down": "minecraft:block/orange_wool",
+      "north": "minecraft:block/orange_wool",
+      "south": "minecraft:block/orange_wool",
+      "east": "minecraft:block/orange_wool",
+      "west": "minecraft:block/orange_wool"
+    },
+    "colour": {
+      "r": 0.943734681372547,
+      "g": 0.4630514705882352,
+      "b": 0.07651654411764687,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:oxidized_cut_copper_slab",
+    "en": "Oxidized Cut Copper Slab",
+    "ru": "Окисленная резная медная плита",
+    "blockstate": "assets/blockstates/oxidized_cut_copper_slab.json",
+    "models": {
+      "bottom": "assets/models/block/oxidized_cut_copper_slab.json",
+      "top": "assets/models/block/oxidized_cut_copper_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/oxidized_cut_copper",
+      "down": "minecraft:block/oxidized_cut_copper",
+      "north": "minecraft:block/oxidized_cut_copper",
+      "south": "minecraft:block/oxidized_cut_copper",
+      "east": "minecraft:block/oxidized_cut_copper",
+      "west": "minecraft:block/oxidized_cut_copper"
+    },
+    "colour": {
+      "r": 0.3126225490196081,
+      "g": 0.6024203431372546,
+      "b": 0.49580269607843114,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:packed_ice_brick_slab",
+    "en": "Packed Ice Brick Slab",
+    "ru": "Плита из плотного ледяного кирпича",
+    "blockstate": "assets/blockstates/packed_ice_brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/packed_ice_brick_slab.json",
+      "top": "assets/models/block/packed_ice_brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/packed_ice_bricks",
+      "down": "minecraft:block/packed_ice_bricks",
+      "north": "minecraft:block/packed_ice_bricks",
+      "south": "minecraft:block/packed_ice_bricks",
+      "east": "minecraft:block/packed_ice_bricks",
+      "west": "minecraft:block/packed_ice_bricks"
+    },
+    "colour": {
+      "r": 0.5223192401960778,
+      "g": 0.6493566176470575,
+      "b": 0.9311427696078417,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:pale_oak_slab",
+    "en": "Pale Oak Slab",
+    "ru": "Плита из бледного дуба",
+    "blockstate": "assets/blockstates/pale_oak_slab.json",
+    "models": {
+      "bottom": "assets/models/block/pale_oak_slab.json",
+      "top": "assets/models/block/pale_oak_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/pale_oak_planks",
+      "down": "minecraft:block/pale_oak_planks",
+      "north": "minecraft:block/pale_oak_planks",
+      "south": "minecraft:block/pale_oak_planks",
+      "east": "minecraft:block/pale_oak_planks",
+      "west": "minecraft:block/pale_oak_planks"
+    },
+    "colour": {
+      "r": 0.892907475490195,
+      "g": 0.8530330882352924,
+      "b": 0.8485753676470577,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:petrified_oak_slab",
+    "en": "Petrified Oak Slab",
+    "ru": "Окаменевшая дубовая плита",
+    "blockstate": "assets/blockstates/petrified_oak_slab.json",
+    "models": {
+      "bottom": "assets/models/block/petrified_oak_slab.json",
+      "top": "assets/models/block/petrified_oak_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/oak_planks",
+      "down": "minecraft:block/oak_planks",
+      "north": "minecraft:block/oak_planks",
+      "south": "minecraft:block/oak_planks",
+      "east": "minecraft:block/oak_planks",
+      "west": "minecraft:block/oak_planks"
+    },
+    "colour": {
+      "r": 0.6360906862745104,
+      "g": 0.513020833333333,
+      "b": 0.3083486519607845,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:pink_concrete_slab",
+    "en": "Pink Concrete Slab",
+    "ru": "Розовая бетонная плита",
+    "blockstate": "assets/blockstates/pink_concrete_slab.json",
+    "models": {
+      "bottom": "assets/models/block/pink_concrete_slab.json",
+      "top": "assets/models/block/pink_concrete_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/pink_concrete",
+      "down": "minecraft:block/pink_concrete",
+      "north": "minecraft:block/pink_concrete",
+      "south": "minecraft:block/pink_concrete",
+      "east": "minecraft:block/pink_concrete",
+      "west": "minecraft:block/pink_concrete"
+    },
+    "colour": {
+      "r": 0.8372549019607863,
+      "g": 0.39612438725490134,
+      "b": 0.5602634803921577,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:pink_wool_slab",
+    "en": "Pink Wool Slab",
+    "ru": "Розовая шерстяная плита",
+    "blockstate": "assets/blockstates/pink_wool_slab.json",
+    "models": {
+      "bottom": "assets/models/block/pink_wool_slab.json",
+      "top": "assets/models/block/pink_wool_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/pink_wool",
+      "down": "minecraft:block/pink_wool",
+      "north": "minecraft:block/pink_wool",
+      "south": "minecraft:block/pink_wool",
+      "east": "minecraft:block/pink_wool",
+      "west": "minecraft:block/pink_wool"
+    },
+    "colour": {
+      "r": 0.9329963235294129,
+      "g": 0.5544270833333337,
+      "b": 0.675888480392156,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:polished_andesite_slab",
+    "en": "Polished Andesite Slab",
+    "ru": "Плита из полированного андезита",
+    "blockstate": "assets/blockstates/polished_andesite_slab.json",
+    "models": {
+      "bottom": "assets/models/block/polished_andesite_slab.json",
+      "top": "assets/models/block/polished_andesite_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/polished_andesite",
+      "down": "minecraft:block/polished_andesite",
+      "north": "minecraft:block/polished_andesite",
+      "south": "minecraft:block/polished_andesite",
+      "east": "minecraft:block/polished_andesite",
+      "west": "minecraft:block/polished_andesite"
+    },
+    "colour": {
+      "r": 0.5186580882352946,
+      "g": 0.5284466911764706,
+      "b": 0.5254748774509799,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:polished_blackstone_brick_slab",
+    "en": "Polished Blackstone Brick Slab",
+    "ru": "Плита из полированно-чернитного кирпича",
+    "blockstate": "assets/blockstates/polished_blackstone_brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/polished_blackstone_brick_slab.json",
+      "top": "assets/models/block/polished_blackstone_brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/polished_blackstone_bricks",
+      "down": "minecraft:block/polished_blackstone_bricks",
+      "north": "minecraft:block/polished_blackstone_bricks",
+      "south": "minecraft:block/polished_blackstone_bricks",
+      "east": "minecraft:block/polished_blackstone_bricks",
+      "west": "minecraft:block/polished_blackstone_bricks"
+    },
+    "colour": {
+      "r": 0.18929227941176485,
+      "g": 0.1667738970588235,
+      "b": 0.19518995098039224,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:polished_blackstone_slab",
+    "en": "Polished Blackstone Slab",
+    "ru": "Плита из полированного чернита",
+    "blockstate": "assets/blockstates/polished_blackstone_slab.json",
+    "models": {
+      "bottom": "assets/models/block/polished_blackstone_slab.json",
+      "top": "assets/models/block/polished_blackstone_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/polished_blackstone",
+      "down": "minecraft:block/polished_blackstone",
+      "north": "minecraft:block/polished_blackstone",
+      "south": "minecraft:block/polished_blackstone",
+      "east": "minecraft:block/polished_blackstone",
+      "west": "minecraft:block/polished_blackstone"
+    },
+    "colour": {
+      "r": 0.2087316176470593,
+      "g": 0.19071691176470587,
+      "b": 0.2225337009803923,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:polished_calcite_brick_slab",
+    "en": "Polished Calcite Brick Slab",
+    "ru": "Плита из полированно-кальцитового кирпича",
+    "blockstate": "assets/blockstates/polished_calcite_brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/polished_calcite_brick_slab.json",
+      "top": "assets/models/block/polished_calcite_brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/polished_calcite_bricks",
+      "down": "minecraft:block/polished_calcite_bricks",
+      "north": "minecraft:block/polished_calcite_bricks",
+      "south": "minecraft:block/polished_calcite_bricks",
+      "east": "minecraft:block/polished_calcite_bricks",
+      "west": "minecraft:block/polished_calcite_bricks"
+    },
+    "colour": {
+      "r": 0.8326286764705856,
+      "g": 0.8362898284313708,
+      "b": 0.8347579656862748,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:polished_calcite_slab",
+    "en": "Polished Calcite Slab",
+    "ru": "Плита из полированного кальцита",
+    "blockstate": "assets/blockstates/polished_calcite_slab.json",
+    "models": {
+      "bottom": "assets/models/block/polished_calcite_slab.json",
+      "top": "assets/models/block/polished_calcite_slab_top.json",
+      "double": "assets/models/block/polished_calcite_slab_double.json"
+    },
+    "faces": {
+      "up": "minecraft:block/polished_calcite",
+      "down": "minecraft:block/polished_calcite",
+      "north": "minecraft:block/polished_calcite_slab_side",
+      "south": "minecraft:block/polished_calcite_slab_side",
+      "east": "minecraft:block/polished_calcite_slab_side",
+      "west": "minecraft:block/polished_calcite_slab_side"
+    },
+    "colour": {
+      "r": 0.8382046568627423,
+      "g": 0.8416666666666646,
+      "b": 0.838623366013072,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:polished_cinnabar_slab",
+    "en": "Polished Cinnabar Slab",
+    "ru": "Плита из полированной киновари",
+    "blockstate": "assets/blockstates/polished_cinnabar_slab.json",
+    "models": {
+      "bottom": "assets/models/block/polished_cinnabar_slab.json",
+      "top": "assets/models/block/polished_cinnabar_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/polished_cinnabar",
+      "down": "minecraft:block/polished_cinnabar",
+      "north": "minecraft:block/polished_cinnabar",
+      "south": "minecraft:block/polished_cinnabar",
+      "east": "minecraft:block/polished_cinnabar",
+      "west": "minecraft:block/polished_cinnabar"
+    },
+    "colour": {
+      "r": 0.5980545343137268,
+      "g": 0.22601102941176474,
+      "b": 0.21583946078431374,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:polished_deepslate_slab",
+    "en": "Polished Deepslate Slab",
+    "ru": "Плита из полированного глубинного сланца",
+    "blockstate": "assets/blockstates/polished_deepslate_slab.json",
+    "models": {
+      "bottom": "assets/models/block/polished_deepslate_slab.json",
+      "top": "assets/models/block/polished_deepslate_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/polished_deepslate",
+      "down": "minecraft:block/polished_deepslate",
+      "north": "minecraft:block/polished_deepslate",
+      "south": "minecraft:block/polished_deepslate",
+      "east": "minecraft:block/polished_deepslate",
+      "west": "minecraft:block/polished_deepslate"
+    },
+    "colour": {
+      "r": 0.284160539215686,
+      "g": 0.28462009803921523,
+      "b": 0.28682598039215673,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:polished_diorite_slab",
+    "en": "Polished Diorite Slab",
+    "ru": "Плита из полированного диорита",
+    "blockstate": "assets/blockstates/polished_diorite_slab.json",
+    "models": {
+      "bottom": "assets/models/block/polished_diorite_slab.json",
+      "top": "assets/models/block/polished_diorite_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/polished_diorite",
+      "down": "minecraft:block/polished_diorite",
+      "north": "minecraft:block/polished_diorite",
+      "south": "minecraft:block/polished_diorite",
+      "east": "minecraft:block/polished_diorite",
+      "west": "minecraft:block/polished_diorite"
+    },
+    "colour": {
+      "r": 0.7567861519607816,
+      "g": 0.7571691176470569,
+      "b": 0.7629442401960759,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:polished_granite_slab",
+    "en": "Polished Granite Slab",
+    "ru": "Плита из полированного гранита",
+    "blockstate": "assets/blockstates/polished_granite_slab.json",
+    "models": {
+      "bottom": "assets/models/block/polished_granite_slab.json",
+      "top": "assets/models/block/polished_granite_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/polished_granite",
+      "down": "minecraft:block/polished_granite",
+      "north": "minecraft:block/polished_granite",
+      "south": "minecraft:block/polished_granite",
+      "east": "minecraft:block/polished_granite",
+      "west": "minecraft:block/polished_granite"
+    },
+    "colour": {
+      "r": 0.6043198529411771,
+      "g": 0.4190104166666678,
+      "b": 0.3499080882352936,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:polished_sulfur_slab",
+    "en": "Polished Sulfur Slab",
+    "ru": "Плита из полированной серы",
+    "blockstate": "assets/blockstates/polished_sulfur_slab.json",
+    "models": {
+      "bottom": "assets/models/block/polished_sulfur_slab.json",
+      "top": "assets/models/block/polished_sulfur_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/polished_sulfur",
+      "down": "minecraft:block/polished_sulfur",
+      "north": "minecraft:block/polished_sulfur",
+      "south": "minecraft:block/polished_sulfur",
+      "east": "minecraft:block/polished_sulfur",
+      "west": "minecraft:block/polished_sulfur"
+    },
+    "colour": {
+      "r": 0.7373468137254892,
+      "g": 0.6676623774509802,
+      "b": 0.3581341911764704,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:polished_tuff_slab",
+    "en": "Polished Tuff Slab",
+    "ru": "Плита из полированного туфа",
+    "blockstate": "assets/blockstates/polished_tuff_slab.json",
+    "models": {
+      "bottom": "assets/models/block/polished_tuff_slab.json",
+      "top": "assets/models/block/polished_tuff_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/polished_tuff",
+      "down": "minecraft:block/polished_tuff",
+      "north": "minecraft:block/polished_tuff",
+      "south": "minecraft:block/polished_tuff",
+      "east": "minecraft:block/polished_tuff",
+      "west": "minecraft:block/polished_tuff"
+    },
+    "colour": {
+      "r": 0.38290441176470685,
+      "g": 0.4083946078431377,
+      "b": 0.39166666666666666,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:poplar_slab",
+    "en": "Poplar Slab",
+    "ru": "Тополевая плита",
+    "blockstate": "assets/blockstates/poplar_slab.json",
+    "models": {
+      "bottom": "assets/models/block/poplar_slab.json",
+      "top": "assets/models/block/poplar_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/poplar_planks",
+      "down": "minecraft:block/poplar_planks",
+      "north": "minecraft:block/poplar_planks",
+      "south": "minecraft:block/poplar_planks",
+      "east": "minecraft:block/poplar_planks",
+      "west": "minecraft:block/poplar_planks"
+    },
+    "colour": {
+      "r": 0.587055759803922,
+      "g": 0.5383118872549016,
+      "b": 0.4995710784313722,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:prismarine_brick_slab",
+    "en": "Prismarine Brick Slab",
+    "ru": "Плита из призмаринового кирпича",
+    "blockstate": "assets/blockstates/prismarine_brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/prismarine_brick_slab.json",
+      "top": "assets/models/block/prismarine_brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/prismarine_bricks",
+      "down": "minecraft:block/prismarine_bricks",
+      "north": "minecraft:block/prismarine_bricks",
+      "south": "minecraft:block/prismarine_bricks",
+      "east": "minecraft:block/prismarine_bricks",
+      "west": "minecraft:block/prismarine_bricks"
+    },
+    "colour": {
+      "r": 0.3892156862745104,
+      "g": 0.6730392156862733,
+      "b": 0.621292892156864,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:prismarine_slab",
+    "en": "Prismarine Slab",
+    "ru": "Призмариновая плита",
+    "blockstate": "assets/blockstates/prismarine_slab.json",
+    "models": {
+      "bottom": "assets/models/block/prismarine_slab.json",
+      "top": "assets/models/block/prismarine_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/prismarine",
+      "down": "minecraft:block/prismarine",
+      "north": "minecraft:block/prismarine",
+      "south": "minecraft:block/prismarine",
+      "east": "minecraft:block/prismarine",
+      "west": "minecraft:block/prismarine"
+    },
+    "colour": {
+      "r": 0.386274509803922,
+      "g": 0.6356464460784305,
+      "b": 0.5719209558823537,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:purple_concrete_slab",
+    "en": "Purple Concrete Slab",
+    "ru": "Фиолетовая бетонная плита",
+    "blockstate": "assets/blockstates/purple_concrete_slab.json",
+    "models": {
+      "bottom": "assets/models/block/purple_concrete_slab.json",
+      "top": "assets/models/block/purple_concrete_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/purple_concrete",
+      "down": "minecraft:block/purple_concrete",
+      "north": "minecraft:block/purple_concrete",
+      "south": "minecraft:block/purple_concrete",
+      "east": "minecraft:block/purple_concrete",
+      "west": "minecraft:block/purple_concrete"
+    },
+    "colour": {
+      "r": 0.3937806372549009,
+      "g": 0.12400428921568589,
+      "b": 0.6132659313725491,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:purple_wool_slab",
+    "en": "Purple Wool Slab",
+    "ru": "Фиолетовая шерстяная плита",
+    "blockstate": "assets/blockstates/purple_wool_slab.json",
+    "models": {
+      "bottom": "assets/models/block/purple_wool_slab.json",
+      "top": "assets/models/block/purple_wool_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/purple_wool",
+      "down": "minecraft:block/purple_wool",
+      "north": "minecraft:block/purple_wool",
+      "south": "minecraft:block/purple_wool",
+      "east": "minecraft:block/purple_wool",
+      "west": "minecraft:block/purple_wool"
+    },
+    "colour": {
+      "r": 0.4779411764705886,
+      "g": 0.16553308823529414,
+      "b": 0.6765012254901963,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:purpur_slab",
+    "en": "Purpur Slab",
+    "ru": "Пурпуровая плита",
+    "blockstate": "assets/blockstates/purpur_slab.json",
+    "models": {
+      "bottom": "assets/models/block/purpur_slab.json",
+      "top": "assets/models/block/purpur_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/purpur_block",
+      "down": "minecraft:block/purpur_block",
+      "north": "minecraft:block/purpur_block",
+      "south": "minecraft:block/purpur_block",
+      "east": "minecraft:block/purpur_block",
+      "west": "minecraft:block/purpur_block"
+    },
+    "colour": {
+      "r": 0.6663449754901963,
+      "g": 0.49379595588235325,
+      "b": 0.6654105392156855,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:quartz_slab",
+    "en": "Quartz Slab",
+    "ru": "Кварцевая плита",
+    "blockstate": "assets/blockstates/quartz_slab.json",
+    "models": {
+      "bottom": "assets/models/block/quartz_slab.json",
+      "top": "assets/models/block/quartz_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/quartz_block_top",
+      "down": "minecraft:block/quartz_block_top",
+      "north": "minecraft:block/quartz_block_side",
+      "south": "minecraft:block/quartz_block_side",
+      "east": "minecraft:block/quartz_block_side",
+      "west": "minecraft:block/quartz_block_side"
+    },
+    "colour": {
+      "r": 0.9246323529411767,
+      "g": 0.9015778186274496,
+      "b": 0.8743412990196077,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:red_concrete_slab",
+    "en": "Red Concrete Slab",
+    "ru": "Красная бетонная плита",
+    "blockstate": "assets/blockstates/red_concrete_slab.json",
+    "models": {
+      "bottom": "assets/models/block/red_concrete_slab.json",
+      "top": "assets/models/block/red_concrete_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/red_concrete",
+      "down": "minecraft:block/red_concrete",
+      "north": "minecraft:block/red_concrete",
+      "south": "minecraft:block/red_concrete",
+      "east": "minecraft:block/red_concrete",
+      "west": "minecraft:block/red_concrete"
+    },
+    "colour": {
+      "r": 0.5583639705882368,
+      "g": 0.12867647058823503,
+      "b": 0.12867647058823503,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:red_nether_brick_slab",
+    "en": "Red Nether Brick Slab",
+    "ru": "Плита из красного незерского кирпича",
+    "blockstate": "assets/blockstates/red_nether_brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/red_nether_brick_slab.json",
+      "top": "assets/models/block/red_nether_brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/red_nether_bricks",
+      "down": "minecraft:block/red_nether_bricks",
+      "north": "minecraft:block/red_nether_bricks",
+      "south": "minecraft:block/red_nether_bricks",
+      "east": "minecraft:block/red_nether_bricks",
+      "west": "minecraft:block/red_nether_bricks"
+    },
+    "colour": {
+      "r": 0.2727328431372547,
+      "g": 0.027604166666666614,
+      "b": 0.035324754901960694,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:red_sandstone_slab",
+    "en": "Red Sandstone Slab",
+    "ru": "Плита из красного песчаника",
+    "blockstate": "assets/blockstates/red_sandstone_slab.json",
+    "models": {
+      "bottom": "assets/models/block/red_sandstone_slab.json",
+      "top": "assets/models/block/red_sandstone_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/red_sandstone_top",
+      "down": "minecraft:block/red_sandstone_bottom",
+      "north": "minecraft:block/red_sandstone",
+      "south": "minecraft:block/red_sandstone",
+      "east": "minecraft:block/red_sandstone",
+      "west": "minecraft:block/red_sandstone"
+    },
+    "colour": {
+      "r": 0.7280254289215676,
+      "g": 0.3879723243464055,
+      "b": 0.11540287990196048,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:red_wool_slab",
+    "en": "Red Wool Slab",
+    "ru": "Красная шерстяная плита",
+    "blockstate": "assets/blockstates/red_wool_slab.json",
+    "models": {
+      "bottom": "assets/models/block/red_wool_slab.json",
+      "top": "assets/models/block/red_wool_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/red_wool",
+      "down": "minecraft:block/red_wool",
+      "north": "minecraft:block/red_wool",
+      "south": "minecraft:block/red_wool",
+      "east": "minecraft:block/red_wool",
+      "west": "minecraft:block/red_wool"
+    },
+    "colour": {
+      "r": 0.6312499999999998,
+      "g": 0.15419730392156847,
+      "b": 0.13584558823529383,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:resin_brick_slab",
+    "en": "Resin Brick Slab",
+    "ru": "Плита из смоляного кирпича",
+    "blockstate": "assets/blockstates/resin_brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/resin_brick_slab.json",
+      "top": "assets/models/block/resin_brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/resin_bricks",
+      "down": "minecraft:block/resin_bricks",
+      "north": "minecraft:block/resin_bricks",
+      "south": "minecraft:block/resin_bricks",
+      "east": "minecraft:block/resin_bricks",
+      "west": "minecraft:block/resin_bricks"
+    },
+    "colour": {
+      "r": 0.8071691176470576,
+      "g": 0.3470588235294127,
+      "b": 0.09485294117647035,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:sandstone_slab",
+    "en": "Sandstone Slab",
+    "ru": "Песчаниковая плита",
+    "blockstate": "assets/blockstates/sandstone_slab.json",
+    "models": {
+      "bottom": "assets/models/block/sandstone_slab.json",
+      "top": "assets/models/block/sandstone_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/sandstone_top",
+      "down": "minecraft:block/sandstone_bottom",
+      "north": "minecraft:block/sandstone",
+      "south": "minecraft:block/sandstone",
+      "east": "minecraft:block/sandstone",
+      "west": "minecraft:block/sandstone"
+    },
+    "colour": {
+      "r": 0.8531096813725471,
+      "g": 0.8034517973856202,
+      "b": 0.6195235906862734,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:smooth_quartz_slab",
+    "en": "Smooth Quartz Slab",
+    "ru": "Плита из гладкого кварца",
+    "blockstate": "assets/blockstates/smooth_quartz_slab.json",
+    "models": {
+      "bottom": "assets/models/block/smooth_quartz_slab.json",
+      "top": "assets/models/block/smooth_quartz_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/quartz_block_bottom",
+      "down": "minecraft:block/quartz_block_bottom",
+      "north": "minecraft:block/quartz_block_bottom",
+      "south": "minecraft:block/quartz_block_bottom",
+      "east": "minecraft:block/quartz_block_bottom",
+      "west": "minecraft:block/quartz_block_bottom"
+    },
+    "colour": {
+      "r": 0.9287990196078436,
+      "g": 0.9034313725490176,
+      "b": 0.8780637254901967,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:smooth_red_sandstone_slab",
+    "en": "Smooth Red Sandstone Slab",
+    "ru": "Плита из гладкого красного песчаника",
+    "blockstate": "assets/blockstates/smooth_red_sandstone_slab.json",
+    "models": {
+      "bottom": "assets/models/block/smooth_red_sandstone_slab.json",
+      "top": "assets/models/block/smooth_red_sandstone_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/red_sandstone_top",
+      "down": "minecraft:block/red_sandstone_top",
+      "north": "minecraft:block/red_sandstone_top",
+      "south": "minecraft:block/red_sandstone_top",
+      "east": "minecraft:block/red_sandstone_top",
+      "west": "minecraft:block/red_sandstone_top"
+    },
+    "colour": {
+      "r": 0.7110140931372532,
+      "g": 0.38356311274509863,
+      "b": 0.12337622549019577,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:smooth_sandstone_slab",
+    "en": "Smooth Sandstone Slab",
+    "ru": "Плита из гладкого песчаника",
+    "blockstate": "assets/blockstates/smooth_sandstone_slab.json",
+    "models": {
+      "bottom": "assets/models/block/smooth_sandstone_slab.json",
+      "top": "assets/models/block/smooth_sandstone_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/sandstone_top",
+      "down": "minecraft:block/sandstone_top",
+      "north": "minecraft:block/sandstone_top",
+      "south": "minecraft:block/sandstone_top",
+      "east": "minecraft:block/sandstone_top",
+      "west": "minecraft:block/sandstone_top"
+    },
+    "colour": {
+      "r": 0.8778033088235263,
+      "g": 0.8399969362745088,
+      "b": 0.66798406862745,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:smooth_stone_slab",
+    "en": "Smooth Stone Slab",
+    "ru": "Плита из гладкого камня",
+    "blockstate": "assets/blockstates/smooth_stone_slab.json",
+    "models": {
+      "bottom": "assets/models/block/smooth_stone_slab.json",
+      "top": "assets/models/block/smooth_stone_slab_top.json",
+      "double": "assets/models/block/smooth_stone_slab_double.json"
+    },
+    "faces": {
+      "up": "minecraft:block/smooth_stone",
+      "down": "minecraft:block/smooth_stone",
+      "north": "minecraft:block/smooth_stone_slab_side",
+      "south": "minecraft:block/smooth_stone_slab_side",
+      "east": "minecraft:block/smooth_stone_slab_side",
+      "west": "minecraft:block/smooth_stone_slab_side"
+    },
+    "colour": {
+      "r": 0.645455473856208,
+      "g": 0.645455473856208,
+      "b": 0.645455473856208,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:snow_brick_slab",
+    "en": "Snow Brick Slab",
+    "ru": "Плита из снежного кирпича",
+    "blockstate": "assets/blockstates/snow_brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/snow_brick_slab.json",
+      "top": "assets/models/block/snow_brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/snow_bricks",
+      "down": "minecraft:block/snow_bricks",
+      "north": "minecraft:block/snow_bricks",
+      "south": "minecraft:block/snow_bricks",
+      "east": "minecraft:block/snow_bricks",
+      "west": "minecraft:block/snow_bricks"
+    },
+    "colour": {
+      "r": 0.9347579656862749,
+      "g": 0.9756740196078441,
+      "b": 0.9753829656862755,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:spruce_slab",
+    "en": "Spruce Slab",
+    "ru": "Еловая плита",
+    "blockstate": "assets/blockstates/spruce_slab.json",
+    "models": {
+      "bottom": "assets/models/block/spruce_slab.json",
+      "top": "assets/models/block/spruce_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/spruce_planks",
+      "down": "minecraft:block/spruce_planks",
+      "north": "minecraft:block/spruce_planks",
+      "south": "minecraft:block/spruce_planks",
+      "east": "minecraft:block/spruce_planks",
+      "west": "minecraft:block/spruce_planks"
+    },
+    "colour": {
+      "r": 0.45065870098039246,
+      "g": 0.33272058823529455,
+      "b": 0.19042585784313704,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:stone_brick_slab",
+    "en": "Stone Brick Slab",
+    "ru": "Плита из каменного кирпича",
+    "blockstate": "assets/blockstates/stone_brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/stone_brick_slab.json",
+      "top": "assets/models/block/stone_brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/stone_bricks",
+      "down": "minecraft:block/stone_bricks",
+      "north": "minecraft:block/stone_bricks",
+      "south": "minecraft:block/stone_bricks",
+      "east": "minecraft:block/stone_bricks",
+      "west": "minecraft:block/stone_bricks"
+    },
+    "colour": {
+      "r": 0.48022365196078504,
+      "g": 0.47771139705882343,
+      "b": 0.48022365196078504,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:stone_slab",
+    "en": "Stone Slab",
+    "ru": "Каменная плита",
+    "blockstate": "assets/blockstates/stone_slab.json",
+    "models": {
+      "bottom": "assets/models/block/stone_slab.json",
+      "top": "assets/models/block/stone_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/stone",
+      "down": "minecraft:block/stone",
+      "north": "minecraft:block/stone",
+      "south": "minecraft:block/stone",
+      "east": "minecraft:block/stone",
+      "west": "minecraft:block/stone"
+    },
+    "colour": {
+      "r": 0.4923406862745103,
+      "g": 0.4923406862745103,
+      "b": 0.4923406862745103,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:sulfur_brick_slab",
+    "en": "Sulfur Brick Slab",
+    "ru": "Плита из серного кирпича",
+    "blockstate": "assets/blockstates/sulfur_brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/sulfur_brick_slab.json",
+      "top": "assets/models/block/sulfur_brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/sulfur_bricks",
+      "down": "minecraft:block/sulfur_bricks",
+      "north": "minecraft:block/sulfur_bricks",
+      "south": "minecraft:block/sulfur_bricks",
+      "east": "minecraft:block/sulfur_bricks",
+      "west": "minecraft:block/sulfur_bricks"
+    },
+    "colour": {
+      "r": 0.7316789215686265,
+      "g": 0.6573529411764706,
+      "b": 0.35765931372549015,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:sulfur_slab",
+    "en": "Sulfur Slab",
+    "ru": "Серная плита",
+    "blockstate": "assets/blockstates/sulfur_slab.json",
+    "models": {
+      "bottom": "assets/models/block/sulfur_slab.json",
+      "top": "assets/models/block/sulfur_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/sulfur",
+      "down": "minecraft:block/sulfur",
+      "north": "minecraft:block/sulfur",
+      "south": "minecraft:block/sulfur",
+      "east": "minecraft:block/sulfur",
+      "west": "minecraft:block/sulfur"
+    },
+    "colour": {
+      "r": 0.7435968137254888,
+      "g": 0.6880055147058811,
+      "b": 0.39969362745098064,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:tuff_brick_slab",
+    "en": "Tuff Brick Slab",
+    "ru": "Плита из туфового кирпича",
+    "blockstate": "assets/blockstates/tuff_brick_slab.json",
+    "models": {
+      "bottom": "assets/models/block/tuff_brick_slab.json",
+      "top": "assets/models/block/tuff_brick_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/tuff_bricks",
+      "down": "minecraft:block/tuff_bricks",
+      "north": "minecraft:block/tuff_bricks",
+      "south": "minecraft:block/tuff_bricks",
+      "east": "minecraft:block/tuff_bricks",
+      "west": "minecraft:block/tuff_bricks"
+    },
+    "colour": {
+      "r": 0.3847426470588238,
+      "g": 0.4024509803921574,
+      "b": 0.3738970588235299,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:tuff_slab",
+    "en": "Tuff Slab",
+    "ru": "Туфовая плита",
+    "blockstate": "assets/blockstates/tuff_slab.json",
+    "models": {
+      "bottom": "assets/models/block/tuff_slab.json",
+      "top": "assets/models/block/tuff_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/tuff",
+      "down": "minecraft:block/tuff",
+      "north": "minecraft:block/tuff",
+      "south": "minecraft:block/tuff",
+      "east": "minecraft:block/tuff",
+      "west": "minecraft:block/tuff"
+    },
+    "colour": {
+      "r": 0.42375919117647004,
+      "g": 0.4280024509803924,
+      "b": 0.4024816176470604,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:warped_slab",
+    "en": "Warped Slab",
+    "ru": "Искажённая плита",
+    "blockstate": "assets/blockstates/warped_slab.json",
+    "models": {
+      "bottom": "assets/models/block/warped_slab.json",
+      "top": "assets/models/block/warped_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/warped_planks",
+      "down": "minecraft:block/warped_planks",
+      "north": "minecraft:block/warped_planks",
+      "south": "minecraft:block/warped_planks",
+      "east": "minecraft:block/warped_planks",
+      "west": "minecraft:block/warped_planks"
+    },
+    "colour": {
+      "r": 0.16882659313725482,
+      "g": 0.4112591911764713,
+      "b": 0.3887867647058823,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:waxed_cut_copper_slab",
+    "en": "Waxed Cut Copper Slab",
+    "ru": "Вощёная резная медная плита",
+    "blockstate": "assets/blockstates/waxed_cut_copper_slab.json",
+    "models": {
+      "bottom": null,
+      "top": null,
+      "double": null
+    },
+    "faces": null,
+    "colour": null
+  },
+  {
+    "id": "minecraft:waxed_exposed_cut_copper_slab",
+    "en": "Waxed Exposed Cut Copper Slab",
+    "ru": "Вощёная потемневшая резная медная плита",
+    "blockstate": "assets/blockstates/waxed_exposed_cut_copper_slab.json",
+    "models": {
+      "bottom": null,
+      "top": null,
+      "double": null
+    },
+    "faces": null,
+    "colour": null
+  },
+  {
+    "id": "minecraft:waxed_oxidized_cut_copper_slab",
+    "en": "Waxed Oxidized Cut Copper Slab",
+    "ru": "Вощёная окисленная резная медная плита",
+    "blockstate": "assets/blockstates/waxed_oxidized_cut_copper_slab.json",
+    "models": {
+      "bottom": null,
+      "top": null,
+      "double": null
+    },
+    "faces": null,
+    "colour": null
+  },
+  {
+    "id": "minecraft:waxed_weathered_cut_copper_slab",
+    "en": "Waxed Weathered Cut Copper Slab",
+    "ru": "Вощёная состаренная резная медная плита",
+    "blockstate": "assets/blockstates/waxed_weathered_cut_copper_slab.json",
+    "models": {
+      "bottom": null,
+      "top": null,
+      "double": null
+    },
+    "faces": null,
+    "colour": null
+  },
+  {
+    "id": "minecraft:weathered_cut_copper_slab",
+    "en": "Weathered Cut Copper Slab",
+    "ru": "Состаренная резная медная плита",
+    "blockstate": "assets/blockstates/weathered_cut_copper_slab.json",
+    "models": {
+      "bottom": "assets/models/block/weathered_cut_copper_slab.json",
+      "top": "assets/models/block/weathered_cut_copper_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/weathered_cut_copper",
+      "down": "minecraft:block/weathered_cut_copper",
+      "north": "minecraft:block/weathered_cut_copper",
+      "south": "minecraft:block/weathered_cut_copper",
+      "east": "minecraft:block/weathered_cut_copper",
+      "west": "minecraft:block/weathered_cut_copper"
+    },
+    "colour": {
+      "r": 0.4289062499999994,
+      "g": 0.5700674019607831,
+      "b": 0.42169117647058835,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:white_concrete_slab",
+    "en": "White Concrete Slab",
+    "ru": "Белая бетонная плита",
+    "blockstate": "assets/blockstates/white_concrete_slab.json",
+    "models": {
+      "bottom": "assets/models/block/white_concrete_slab.json",
+      "top": "assets/models/block/white_concrete_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/white_concrete",
+      "down": "minecraft:block/white_concrete",
+      "north": "minecraft:block/white_concrete",
+      "south": "minecraft:block/white_concrete",
+      "east": "minecraft:block/white_concrete",
+      "west": "minecraft:block/white_concrete"
+    },
+    "colour": {
+      "r": 0.8121936274509803,
+      "g": 0.8356004901960806,
+      "b": 0.83950674019608,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:white_wool_slab",
+    "en": "White Wool Slab",
+    "ru": "Белая шерстяная плита",
+    "blockstate": "assets/blockstates/white_wool_slab.json",
+    "models": {
+      "bottom": "assets/models/block/white_wool_slab.json",
+      "top": "assets/models/block/white_wool_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/white_wool",
+      "down": "minecraft:block/white_wool",
+      "north": "minecraft:block/white_wool",
+      "south": "minecraft:block/white_wool",
+      "east": "minecraft:block/white_wool",
+      "west": "minecraft:block/white_wool"
+    },
+    "colour": {
+      "r": 0.9160386029411748,
+      "g": 0.9266544117647051,
+      "b": 0.928523284313724,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:yellow_concrete_slab",
+    "en": "Yellow Concrete Slab",
+    "ru": "Жёлтая бетонная плита",
+    "blockstate": "assets/blockstates/yellow_concrete_slab.json",
+    "models": {
+      "bottom": "assets/models/block/yellow_concrete_slab.json",
+      "top": "assets/models/block/yellow_concrete_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/yellow_concrete",
+      "down": "minecraft:block/yellow_concrete",
+      "north": "minecraft:block/yellow_concrete",
+      "south": "minecraft:block/yellow_concrete",
+      "east": "minecraft:block/yellow_concrete",
+      "west": "minecraft:block/yellow_concrete"
+    },
+    "colour": {
+      "r": 0.9450520833333297,
+      "g": 0.6878829656862745,
+      "b": 0.0841145833333331,
+      "a": 1
+    }
+  },
+  {
+    "id": "minecraft:yellow_wool_slab",
+    "en": "Yellow Wool Slab",
+    "ru": "Жёлтая шерстяная плита",
+    "blockstate": "assets/blockstates/yellow_wool_slab.json",
+    "models": {
+      "bottom": "assets/models/block/yellow_wool_slab.json",
+      "top": "assets/models/block/yellow_wool_slab_top.json",
+      "double": null
+    },
+    "faces": {
+      "up": "minecraft:block/yellow_wool",
+      "down": "minecraft:block/yellow_wool",
+      "north": "minecraft:block/yellow_wool",
+      "south": "minecraft:block/yellow_wool",
+      "east": "minecraft:block/yellow_wool",
+      "west": "minecraft:block/yellow_wool"
+    },
+    "colour": {
+      "r": 0.9756127450980384,
+      "g": 0.7763174019607836,
+      "b": 0.155422794117647,
+      "a": 1
+    }
+  }
+]

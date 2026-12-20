@@ -150,6 +150,12 @@ export class ViewportCamera implements ICameraUniformProvider {
         };
     }
 
+    public getCharacterBlockCoords(
+        gridOffset?: { x: number; y: number; z: number } | null,
+    ): { x: number; y: number; z: number } {
+        return this._characterCam.getFeetBlockCoords(gridOffset);
+    }
+
     public setControlMode(
         mode: TCameraControlMode,
         blockUnit?: number,
@@ -167,7 +173,7 @@ export class ViewportCamera implements ICameraUniformProvider {
         this.isPointerLookActive = false;
         if (mode === 'character') {
             this._isPerspective = true;
-            this._characterCam.placeFromOrbit(
+            this._characterCam.placeAtOrigin(
                 [this._eye[0], this._eye[1], this._eye[2]],
                 this._target.getActual(),
                 blockUnit,

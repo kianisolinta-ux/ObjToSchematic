@@ -82,7 +82,7 @@ void main() {
         return;
     }
 
-    // Character mode: translucent smoked dark-green glass at y=0 with straight receding neon-green depth layers
+    // Character mode: translucent smoked slate glass at y=0 with straight receding depth layers matching Orbit mode
     highp vec2 relFromCamBlocks = v_normXZ * u_charHalfExtentBlocks;
     highp vec2 coord = relFromCamBlocks + u_charOffsetInBlocks;
     float topMinor = evalCrispGrid(coord, 1.05);
@@ -107,9 +107,9 @@ void main() {
         }
     }
 
-    vec3 glassTint = mix(vec3(0.012, 0.048, 0.032), vec3(0.040, 0.165, 0.100), fresnel);
-    vec3 dimNeon = vec3(0.11, 0.78, 0.38);
-    vec3 accentNeon = vec3(0.20, 0.92, 0.48);
+    vec3 glassTint = mix(vec3(0.020, 0.032, 0.048), vec3(0.068, 0.105, 0.155), fresnel);
+    vec3 dimNeon = vec3(0.54, 0.62, 0.70);
+    vec3 accentNeon = vec3(0.80, 0.90, 1.00);
 
     float lineEnergy = clamp(topMinor * 0.32 + topMajor * 0.56 + recedingGlow * 0.58, 0.0, 1.15);
     vec3 lineCol = mix(dimNeon, accentNeon, clamp(topMajor * 0.75 + topMinor * 0.25, 0.0, 1.0));

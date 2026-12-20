@@ -298,3 +298,24 @@ test('CharacterCameraController double-Space toggles flight with Space ascend, C
     assert.ok(ctrl.getFeetYWorld() < feetOnExit);
     resetCharacterPhysicsSettings();
 });
+
+test('CharacterCameraController placeAtOrigin and reset start at zero block coordinates', () => {
+    resetCharacterPhysicsSettings();
+    const ctrl = new CharacterCameraController();
+    const blockUnit = 0.1;
+
+    // Default origin with no offset -> (0, 0, 0)
+    ctrl.placeAtOrigin([-5, 2, 4], new Vector3(0, 0, 0), blockUnit, null, { x: 0, y: 0.5, z: 0 });
+    let coords = ctrl.getFeetBlockCoords({ x: 0, y: 0.5, z: 0 });
+    assert.ok(Math.abs(coords.x) < 1e-6 && Math.abs(coords.y) < 1e-6 && Math.abs(coords.z) < 1e-6);
+
+    // Odd-dimension offset (-0.5, 0.5, -0.5) still reports exact (0, 0, 0)
+    ctrl.placeAtOrigin([-5, 2, 4], new Vector3(0, 0, 0), blockUnit, null, { x: -0.5, y: 0.5, z: -0.5 });
+    coords = ctrl.getFeetBlockCoords({ x: -0.5, y: 0.5, z: -0.5 });
+    assert.ok(Math.abs(coords.x) < 1e-6 && Math.abs(coords.y) < 1e-6 && Math.abs(coords.z) < 1e-6);
+
+    // Reset returns to exact (0, 0, 0)
+    ctrl.reset(blockUnit, null, { x: -0.5, y: 0.5, z: -0.5 });
+    coords = ctrl.getFeetBlockCoords({ x: -0.5, y: 0.5, z: -0.5 });
+    assert.ok(Math.abs(coords.x) < 1e-6 && Math.abs(coords.y) < 1e-6 && Math.abs(coords.z) < 1e-6);
+});

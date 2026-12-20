@@ -1,6 +1,7 @@
 import * as twgl from 'twgl.js';
 
-import VANILLA_TEXTURE from '../res/atlases/vanilla.png';
+import TORCH_TEXTURE from '../res/minecraft/assets/textures/block/torch.png';
+import VANILLA_TEXTURE from '../res/minecraft/atlases/blocks.png';
 import { Atlas } from './atlas';
 import { EFaceVisibility } from './block_assigner';
 import { BlockMesh } from './block_mesh';
@@ -211,6 +212,7 @@ export interface IBuildStagePreviewState {
     maxVisibleY: number;
     highlightMinY: number;
     highlightMaxY: number;
+    selectedBlockNames?: string[];
 }
 
 export class Renderer {
@@ -219,6 +221,7 @@ export class Renderer {
 
     private _backgroundColour: RGBA = { r: 0.125, g: 0.125, b: 0.125, a: 1.0 };
     private _atlasTexture?: WebGLTexture;
+    private _torchTexture?: WebGLTexture;
 
     private _atlasSize: number = 1.0;
     private _meshToUse: MeshType = MeshType.None;
@@ -276,6 +279,8 @@ export class Renderer {
     private _blockEditGrid: VoxelEditGrid = new VoxelEditGrid();
     private _blockYs: number[] = [];
     private _selectedBlockNames: Set<string> = new Set<string>();
+    private _stageSelectedIteration: number = 0;
+    private _stageSelectedBlockNames: Set<string> = new Set<string>();
     private _selectionOutlineBuffer: RenderBuffer;
     private _selectionOutlineCount: number = 0;
     private _blockBounds: Bounds;
@@ -482,6 +487,32 @@ export class Renderer {
         }, (err) => {
             if (err) {
                 LOG_ERROR(`Atlas texture load error: ${err}`);
+            }
+            this._experimentalTextureRevision++;
+            this.forceRedraw();
+        });
+
+        this._ensureTorchTexture();
+    }
+
+    private _ensureTorchTexture() {
+        if (this._torchTexture) {
+            return;
+        }
+        const torchSrc = (typeof TORCH_TEXTURE === 'object' && (TORCH_TEXTURE as any)?.default) ?
+            (TORCH_TEXTURE as any).default :
+            TORCH_TEXTURE;
+
+        this._torchTexture = twgl.createTexture(this._gl, {
+            src: torchSrc,
+            mag: this._gl.NEAREST,
+            min: this._gl.NEAREST,
+            wrapS: this._gl.CLAMP_TO_EDGE,
+            wrapT: this._gl.CLAMP_TO_EDGE,
+            crossOrigin: 'anonymous',
+        }, (err) => {
+            if (err) {
+                LOG_ERROR(`Torch texture load error: ${err}`);
             }
             this._experimentalTextureRevision++;
             this.forceRedraw();
@@ -1097,6 +1128,8 @@ export class Renderer {
         this._blockEditGrid.clear();
         this._blockYs = [];
         this._selectedBlockNames.clear();
+        this._stageSelectedIteration = 0;
+        this._stageSelectedBlockNames.clear();
         this._selectionOutlineCount = 0;
         this._selectionOutlineBuffer.dispose();
         this._selectionOutlineBuffer = new RenderBuffer([
@@ -1227,6 +1260,7 @@ export class Renderer {
                     this.forceRedraw();
                 });
             }
+            this._ensureTorchTexture();
 
             this._atlasSize = params.atlasSize;
 
@@ -1285,7 +1319,7 @@ export class Renderer {
             //this._gl.enable(this._gl.DEPTH_TEST);
         }
 
-        // Draw horizon surface at y = 0 (fractal grid in Orbit mode, glassy neon-green floor in Character mode)
+        // Draw horizon surface at y = 0 (fractal grid in Orbit mode, glassy slate-blue floor in Character mode)
         if (this._gridEnabled || ArcballCamera.Get.isCharacterMode()) {
             this._drawHorizonGround(
                 ArcballCamera.Get,
@@ -1693,10 +1727,20 @@ export class Renderer {
         selectedIds.forEach((id, index) => {
             selectedBlockIds[index] = id;
         });
-        const focusEnabled = selectedIds.length > 0;
 
         const stage = this._buildStagePreview;
         const hasExactStageFilter = Boolean(stage && (stage.activeStage ?? 0) > 0 && this._buildStageMap.size > 0);
+        const stageSelectedIds = (hasExactStageFilter && this._stageSelectedIteration > 0 && this._stageSelectedBlockNames.size > 0) ?
+            Array.from(this._stageSelectedBlockNames).map((name) => this._getBlockTypeId(name)).slice(0, 64) :
+            [];
+        const stageSelectBlockIds = new Float32Array(64);
+        stageSelectedIds.forEach((id, index) => {
+            stageSelectBlockIds[index] = id;
+        });
+        const stageSelectEnabled = stageSelectedIds.length > 0 && this._stageSelectedIteration > 0;
+        const focusEnabled = !stageSelectEnabled && selectedIds.length > 0;
+        const anyFocus = stageSelectEnabled || focusEnabled;
+
         const effectiveSliceHeight = Math.min(
             this._sliceViewEnabled ? this._sliceHeight : 1e9,
             (stage && !hasExactStageFilter) ? stage.maxVisibleY : 1e9,
@@ -1706,6 +1750,7 @@ export class Renderer {
             u_worldViewProjection: this.getPreviewWorldViewProjection(),
             u_colorChart: this._colorChartEnabled,
             u_texture: this._atlasTexture,
+            u_torchTexture: this._torchTexture ?? this._atlasTexture,
             u_voxelSize: this._voxelSize,
             u_atlasSize: this._atlasSize,
             u_gridOffset: this._gridOffset.toArray(),
@@ -1718,6 +1763,10 @@ export class Renderer {
             u_focusEnabled: focusEnabled,
             u_selectedBlockIds: selectedBlockIds,
             u_selectedCount: selectedIds.length,
+            u_stageSelectEnabled: stageSelectEnabled,
+            u_stageSelectIteration: stageSelectEnabled ? this._stageSelectedIteration : 0.0,
+            u_stageSelectBlockIds: stageSelectBlockIds,
+            u_stageSelectCount: stageSelectedIds.length,
         };
 
         const drawBlocksWithPass = (passNumber: number) => {
@@ -1731,7 +1780,7 @@ export class Renderer {
             });
         };
 
-        if (focusEnabled) {
+        if (anyFocus) {
             // Pass 1: Render unselected blocks transparently first. They must not
             // overwrite the selected blocks' textures in the later opaque pass.
             this._gl.depthMask(false);
@@ -1852,6 +1901,10 @@ export class Renderer {
             return;
         }
         this._buildStagePreview = stage ? { ...stage } : null;
+        if (!stage) {
+            this._stageSelectedIteration = 0;
+            this._stageSelectedBlockNames.clear();
+        }
         this._rebuildSelectionOutline();
         this.forceRedraw();
     }
@@ -1866,6 +1919,21 @@ export class Renderer {
         this.forceRedraw();
     }
 
+    public setBuildStageSelectedBlocks(iteration: number | null, names: string[]): void {
+        if (iteration === null || iteration <= 0 || names.length === 0) {
+            if (this._stageSelectedIteration === 0 && this._stageSelectedBlockNames.size === 0) {
+                return;
+            }
+            this._stageSelectedIteration = 0;
+            this._stageSelectedBlockNames.clear();
+        } else {
+            this._stageSelectedIteration = iteration;
+            this._stageSelectedBlockNames = new Set(names);
+        }
+        this._rebuildSelectionOutline();
+        this.forceRedraw();
+    }
+
     private _rebuildSelectionOutline() {
         const buffer = new RenderBuffer([
             { name: 'position', numComponents: 3 },
@@ -1873,11 +1941,21 @@ export class Renderer {
         ]);
         let outlineCount = 0;
 
-        if (this._selectedBlockNames.size > 0) {
-            const selectedIds = new Set(Array.from(this._selectedBlockNames).map((name) => this._getBlockTypeId(name)));
+        const hasExactStageFilter = Boolean(
+            this._buildStagePreview &&
+            (this._buildStagePreview.activeStage ?? 0) > 0 &&
+            this._buildStageMap.size > 0,
+        );
+        const stageSelectActive =
+            hasExactStageFilter &&
+            this._stageSelectedIteration > 0 &&
+            this._stageSelectedBlockNames.size > 0;
+
+        const activeNames = stageSelectActive ? this._stageSelectedBlockNames : this._selectedBlockNames;
+        if (activeNames.size > 0) {
+            const selectedIds = new Set(Array.from(activeNames).map((name) => this._getBlockTypeId(name)));
             const white = { r: 1, g: 1, b: 1, a: 1 };
             const activeStage = this._buildStagePreview?.activeStage ?? 0;
-            const hasExactStageFilter = activeStage > 0 && this._buildStageMap.size > 0;
             const effectiveMaxY = Math.min(
                 this._sliceViewEnabled ? this._sliceHeight : Infinity,
                 (this._buildStagePreview && !hasExactStageFilter) ? this._buildStagePreview.maxVisibleY : Infinity,
@@ -1885,27 +1963,36 @@ export class Renderer {
 
             for (let i = 0; i < this._blockSelectionData.length; ++i) {
                 const block = this._blockSelectionData[i];
-                if (selectedIds.has(block.id)) {
-                    if (hasExactStageFilter) {
-                        const bx = Math.round(block.position[0]);
-                        const by = Math.round(block.position[1]);
-                        const bz = Math.round(block.position[2]);
-                        const st = this._buildStageMap.get(`${bx},${by},${bz}`) ?? 0;
-                        if (st <= 0 || st > activeStage) {
-                            continue;
-                        }
-                    }
-                    if (block.position[1] > effectiveMaxY) {
+                if (!selectedIds.has(block.id)) {
+                    continue;
+                }
+                if (stageSelectActive) {
+                    const bx = Math.round(block.position[0]);
+                    const by = Math.round(block.position[1]);
+                    const bz = Math.round(block.position[2]);
+                    const st = this._buildStageMap.get(`${bx},${by},${bz}`) ?? 0;
+                    if (st !== this._stageSelectedIteration) {
                         continue;
                     }
-                    const centre = new Vector3(
-                        (block.position[0] + this._gridOffset.x) * this._voxelSize,
-                        (block.position[1] + this._gridOffset.y) * this._voxelSize,
-                        (block.position[2] + this._gridOffset.z) * this._voxelSize,
-                    );
-                    buffer.add(DebugGeometryTemplates.cube(centre, this._voxelSize * 1.002, white));
-                    ++outlineCount;
+                } else if (hasExactStageFilter) {
+                    const bx = Math.round(block.position[0]);
+                    const by = Math.round(block.position[1]);
+                    const bz = Math.round(block.position[2]);
+                    const st = this._buildStageMap.get(`${bx},${by},${bz}`) ?? 0;
+                    if (st <= 0 || st > activeStage) {
+                        continue;
+                    }
                 }
+                if (block.position[1] > effectiveMaxY) {
+                    continue;
+                }
+                const centre = new Vector3(
+                    (block.position[0] + this._gridOffset.x) * this._voxelSize,
+                    (block.position[1] + this._gridOffset.y) * this._voxelSize,
+                    (block.position[2] + this._gridOffset.z) * this._voxelSize,
+                );
+                buffer.add(DebugGeometryTemplates.cube(centre, this._voxelSize * 1.002, white));
+                ++outlineCount;
             }
         }
 
@@ -4630,10 +4717,19 @@ export class Renderer {
                 const shader = ShaderManager.Get.blockProgram;
                 const stage = stagePreview ?? null;
                 const activeStage = stage?.activeStage ?? 0;
-                const uniforms = {
+                const stageSelectedIds = (activeStage > 0 && stage?.selectedBlockNames && stage.selectedBlockNames.length > 0) ?
+                    stage.selectedBlockNames.map((name) => this._getBlockTypeId(name)).slice(0, 64) :
+                    [];
+                const stageSelectBlockIds = new Float32Array(64);
+                stageSelectedIds.forEach((id, idx) => {
+                    stageSelectBlockIds[idx] = id;
+                });
+                const stageSelectEnabled = stageSelectedIds.length > 0;
+                const baseUniforms = {
                     u_worldViewProjection: wvp,
                     u_colorChart: scene.colorChart,
                     u_texture: this._atlasTexture,
+                    u_torchTexture: this._torchTexture ?? this._atlasTexture,
                     u_voxelSize: scene.voxelSize,
                     u_atlasSize: scene.atlasSize,
                     u_gridOffset: scene.gridOffset,
@@ -4646,21 +4742,40 @@ export class Renderer {
                     u_focusEnabled: false,
                     u_selectedBlockIds: new Float32Array(64),
                     u_selectedCount: 0,
-                    u_renderPass: 0,
+                    u_stageSelectEnabled: stageSelectEnabled,
+                    u_stageSelectIteration: stageSelectEnabled ? activeStage : 0.0,
+                    u_stageSelectBlockIds: stageSelectBlockIds,
+                    u_stageSelectCount: stageSelectedIds.length,
                 };
-                gl.useProgram(shader.program);
-                for (let i = 0; i < scene.chunks.length; ++i) {
-                    const chunk = scene.chunks[i];
-                    disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
-                    twgl.setBuffersAndAttributes(gl, shader, chunk.buffer);
-                    twgl.setUniforms(shader, uniforms);
-                    gl.drawElements(gl.TRIANGLES, chunk.numElements, gl.UNSIGNED_INT, 0);
+                const drawChunks = (passNumber: number) => {
+                    const uniforms = { ...baseUniforms, u_renderPass: passNumber };
+                    gl.useProgram(shader.program);
+                    for (let i = 0; i < scene.chunks.length; ++i) {
+                        const chunk = scene.chunks[i];
+                        disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
+                        twgl.setBuffersAndAttributes(gl, shader, chunk.buffer);
+                        twgl.setUniforms(shader, uniforms);
+                        gl.drawElements(gl.TRIANGLES, chunk.numElements, gl.UNSIGNED_INT, 0);
+                    }
+                };
+                if (stageSelectEnabled) {
+                    gl.depthMask(false);
+                    gl.enable(gl.BLEND);
+                    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+                    drawChunks(2);
+                    gl.depthFunc(gl.LESS);
+                    gl.depthMask(true);
+                    drawChunks(1);
+                } else {
+                    gl.depthMask(true);
+                    gl.depthFunc(gl.LESS);
+                    drawChunks(0);
                 }
                 gl.disable(gl.CULL_FACE);
             }
         }
 
-        // Draw horizon surface at y = 0 (fractal grid in Orbit mode, glassy neon-green floor in Character mode)
+        // Draw horizon surface at y = 0 (fractal grid in Orbit mode, glassy slate-blue floor in Character mode)
         const expIsCharacterMode = typeof camera.isCharacterMode === 'function' ? camera.isCharacterMode() : false;
         const expIsOrthographic = typeof camera.isOrthographic === 'function' ? camera.isOrthographic() : false;
         if (this._gridEnabled || expIsCharacterMode) {

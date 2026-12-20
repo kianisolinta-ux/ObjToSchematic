@@ -1,0 +1,1662 @@
+[
+  {
+    "id": "minecraft:acacia_boat",
+    "en": "Acacia Boat",
+    "ru": "Акациевая лодка",
+    "textures": [
+      "assets/textures/entity/boat/acacia.png"
+    ]
+  },
+  {
+    "id": "minecraft:acacia_chest_boat",
+    "en": "Acacia Boat with Chest",
+    "ru": "Акациевая грузовая лодка",
+    "textures": [
+      "assets/textures/entity/chest_boat/acacia.png"
+    ]
+  },
+  {
+    "id": "minecraft:allay",
+    "en": "Allay",
+    "ru": "Тихоня",
+    "textures": [
+      "assets/textures/entity/allay/allay.png"
+    ]
+  },
+  {
+    "id": "minecraft:area_effect_cloud",
+    "en": "Area Effect Cloud",
+    "ru": "Облако эффекта",
+    "textures": []
+  },
+  {
+    "id": "minecraft:armadillo",
+    "en": "Armadillo",
+    "ru": "Броненосец",
+    "textures": [
+      "assets/textures/entity/armadillo/armadillo.png",
+      "assets/textures/entity/armadillo/armadillo_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:armor_stand",
+    "en": "Armor Stand",
+    "ru": "Стойка для брони",
+    "textures": []
+  },
+  {
+    "id": "minecraft:arrow",
+    "en": "Arrow",
+    "ru": "Стрела",
+    "textures": []
+  },
+  {
+    "id": "minecraft:axolotl",
+    "en": "Axolotl",
+    "ru": "Аксолотль",
+    "textures": [
+      "assets/textures/entity/axolotl/axolotl_blue.png",
+      "assets/textures/entity/axolotl/axolotl_blue_baby.png",
+      "assets/textures/entity/axolotl/axolotl_cyan.png",
+      "assets/textures/entity/axolotl/axolotl_cyan_baby.png",
+      "assets/textures/entity/axolotl/axolotl_gold.png",
+      "assets/textures/entity/axolotl/axolotl_gold_baby.png",
+      "assets/textures/entity/axolotl/axolotl_lucy.png",
+      "assets/textures/entity/axolotl/axolotl_lucy_baby.png",
+      "assets/textures/entity/axolotl/axolotl_wild.png",
+      "assets/textures/entity/axolotl/axolotl_wild_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:bamboo_chest_raft",
+    "en": "Bamboo Raft with Chest",
+    "ru": "Грузовой бамбуковый плот",
+    "textures": [
+      "assets/textures/entity/chest_boat/bamboo.png"
+    ]
+  },
+  {
+    "id": "minecraft:bamboo_raft",
+    "en": "Bamboo Raft",
+    "ru": "Бамбуковый плот",
+    "textures": [
+      "assets/textures/entity/boat/bamboo.png"
+    ]
+  },
+  {
+    "id": "minecraft:bat",
+    "en": "Bat",
+    "ru": "Летучая мышь",
+    "textures": [
+      "assets/textures/entity/bat/bat.png"
+    ]
+  },
+  {
+    "id": "minecraft:bee",
+    "en": "Bee",
+    "ru": "Пчела",
+    "textures": [
+      "assets/textures/entity/bee/bee.png",
+      "assets/textures/entity/bee/bee_angry.png",
+      "assets/textures/entity/bee/bee_angry_baby.png",
+      "assets/textures/entity/bee/bee_angry_nectar.png",
+      "assets/textures/entity/bee/bee_angry_nectar_baby.png",
+      "assets/textures/entity/bee/bee_baby.png",
+      "assets/textures/entity/bee/bee_nectar.png",
+      "assets/textures/entity/bee/bee_nectar_baby.png",
+      "assets/textures/entity/bee/bee_stinger.png"
+    ]
+  },
+  {
+    "id": "minecraft:birch_boat",
+    "en": "Birch Boat",
+    "ru": "Берёзовая лодка",
+    "textures": [
+      "assets/textures/entity/boat/birch.png"
+    ]
+  },
+  {
+    "id": "minecraft:birch_chest_boat",
+    "en": "Birch Boat with Chest",
+    "ru": "Берёзовая грузовая лодка",
+    "textures": [
+      "assets/textures/entity/chest_boat/birch.png"
+    ]
+  },
+  {
+    "id": "minecraft:blaze",
+    "en": "Blaze",
+    "ru": "Всполох",
+    "textures": [
+      "assets/textures/entity/blaze/blaze.png"
+    ]
+  },
+  {
+    "id": "minecraft:block_display",
+    "en": "Block Display",
+    "ru": "Визуализатор блока",
+    "textures": []
+  },
+  {
+    "id": "minecraft:boat",
+    "en": "Boat",
+    "ru": "Лодка",
+    "textures": [
+      "assets/textures/entity/boat/acacia.png",
+      "assets/textures/entity/boat/bamboo.png",
+      "assets/textures/entity/boat/birch.png",
+      "assets/textures/entity/boat/cherry.png",
+      "assets/textures/entity/boat/dark_oak.png",
+      "assets/textures/entity/boat/jungle.png",
+      "assets/textures/entity/boat/mangrove.png",
+      "assets/textures/entity/boat/oak.png",
+      "assets/textures/entity/boat/pale_oak.png",
+      "assets/textures/entity/boat/poplar.png",
+      "assets/textures/entity/boat/spruce.png"
+    ]
+  },
+  {
+    "id": "minecraft:bogged",
+    "en": "Bogged",
+    "ru": "Болотник",
+    "textures": []
+  },
+  {
+    "id": "minecraft:breeze",
+    "en": "Breeze",
+    "ru": "Вихрь",
+    "textures": [
+      "assets/textures/entity/breeze/breeze.png",
+      "assets/textures/entity/breeze/breeze_eyes.png",
+      "assets/textures/entity/breeze/breeze_wind.png"
+    ]
+  },
+  {
+    "id": "minecraft:breeze_wind_charge",
+    "en": "Wind Charge",
+    "ru": "Заряд ветра",
+    "textures": []
+  },
+  {
+    "id": "minecraft:camel",
+    "en": "Camel",
+    "ru": "Верблюд",
+    "textures": [
+      "assets/textures/entity/camel/camel.png",
+      "assets/textures/entity/camel/camel_baby.png",
+      "assets/textures/entity/camel/camel_husk.png"
+    ]
+  },
+  {
+    "id": "minecraft:camel_husk",
+    "en": "Camel Husk",
+    "ru": "Верблюд-кадавр",
+    "textures": []
+  },
+  {
+    "id": "minecraft:cat",
+    "en": "Cat",
+    "ru": "Кошка",
+    "textures": [
+      "assets/textures/entity/cat/cat_all_black.png",
+      "assets/textures/entity/cat/cat_all_black_baby.png",
+      "assets/textures/entity/cat/cat_black.png",
+      "assets/textures/entity/cat/cat_black_baby.png",
+      "assets/textures/entity/cat/cat_british_shorthair.png",
+      "assets/textures/entity/cat/cat_british_shorthair_baby.png",
+      "assets/textures/entity/cat/cat_calico.png",
+      "assets/textures/entity/cat/cat_calico_baby.png",
+      "assets/textures/entity/cat/cat_collar.png",
+      "assets/textures/entity/cat/cat_collar_baby.png",
+      "assets/textures/entity/cat/cat_jellie.png",
+      "assets/textures/entity/cat/cat_jellie_baby.png",
+      "assets/textures/entity/cat/cat_persian.png",
+      "assets/textures/entity/cat/cat_persian_baby.png",
+      "assets/textures/entity/cat/cat_ragdoll.png",
+      "assets/textures/entity/cat/cat_ragdoll_baby.png",
+      "assets/textures/entity/cat/cat_red.png",
+      "assets/textures/entity/cat/cat_red_baby.png",
+      "assets/textures/entity/cat/cat_siamese.png",
+      "assets/textures/entity/cat/cat_siamese_baby.png",
+      "assets/textures/entity/cat/cat_tabby.png",
+      "assets/textures/entity/cat/cat_tabby_baby.png",
+      "assets/textures/entity/cat/cat_white.png",
+      "assets/textures/entity/cat/cat_white_baby.png",
+      "assets/textures/entity/cat/ocelot.png",
+      "assets/textures/entity/cat/ocelot_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:cave_spider",
+    "en": "Cave Spider",
+    "ru": "Пещерный паук",
+    "textures": []
+  },
+  {
+    "id": "minecraft:cherry_boat",
+    "en": "Cherry Boat",
+    "ru": "Вишнёвая лодка",
+    "textures": [
+      "assets/textures/entity/boat/cherry.png"
+    ]
+  },
+  {
+    "id": "minecraft:cherry_chest_boat",
+    "en": "Cherry Boat with Chest",
+    "ru": "Вишнёвая грузовая лодка",
+    "textures": [
+      "assets/textures/entity/chest_boat/cherry.png"
+    ]
+  },
+  {
+    "id": "minecraft:chest_boat",
+    "en": "Boat with Chest",
+    "ru": "Грузовая лодка",
+    "textures": [
+      "assets/textures/entity/chest_boat/acacia.png",
+      "assets/textures/entity/chest_boat/bamboo.png",
+      "assets/textures/entity/chest_boat/birch.png",
+      "assets/textures/entity/chest_boat/cherry.png",
+      "assets/textures/entity/chest_boat/dark_oak.png",
+      "assets/textures/entity/chest_boat/jungle.png",
+      "assets/textures/entity/chest_boat/mangrove.png",
+      "assets/textures/entity/chest_boat/oak.png",
+      "assets/textures/entity/chest_boat/pale_oak.png",
+      "assets/textures/entity/chest_boat/poplar.png",
+      "assets/textures/entity/chest_boat/spruce.png"
+    ]
+  },
+  {
+    "id": "minecraft:chest_minecart",
+    "en": "Minecart with Chest",
+    "ru": "Грузовая вагонетка",
+    "textures": [
+      "assets/textures/entity/minecart/minecart.png"
+    ]
+  },
+  {
+    "id": "minecraft:chicken",
+    "en": "Chicken",
+    "ru": "Курица",
+    "textures": [
+      "assets/textures/entity/chicken/chicken_cold.png",
+      "assets/textures/entity/chicken/chicken_cold_baby.png",
+      "assets/textures/entity/chicken/chicken_temperate.png",
+      "assets/textures/entity/chicken/chicken_temperate_baby.png",
+      "assets/textures/entity/chicken/chicken_warm.png",
+      "assets/textures/entity/chicken/chicken_warm_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:cod",
+    "en": "Cod",
+    "ru": "Треска",
+    "textures": []
+  },
+  {
+    "id": "minecraft:command_block_minecart",
+    "en": "Minecart with Command Block",
+    "ru": "Вагонетка с командным блоком",
+    "textures": [
+      "assets/textures/entity/minecart/minecart.png"
+    ]
+  },
+  {
+    "id": "minecraft:copper_golem",
+    "en": "Copper Golem",
+    "ru": "Медный голем",
+    "textures": [
+      "assets/textures/entity/copper_golem/copper_golem.png",
+      "assets/textures/entity/copper_golem/copper_golem_exposed.png",
+      "assets/textures/entity/copper_golem/copper_golem_eyes.png",
+      "assets/textures/entity/copper_golem/copper_golem_eyes_exposed.png",
+      "assets/textures/entity/copper_golem/copper_golem_eyes_oxidized.png",
+      "assets/textures/entity/copper_golem/copper_golem_eyes_weathered.png",
+      "assets/textures/entity/copper_golem/copper_golem_oxidized.png",
+      "assets/textures/entity/copper_golem/copper_golem_weathered.png"
+    ]
+  },
+  {
+    "id": "minecraft:cow",
+    "en": "Cow",
+    "ru": "Корова",
+    "textures": [
+      "assets/textures/entity/cow/cow_cold.png",
+      "assets/textures/entity/cow/cow_cold_baby.png",
+      "assets/textures/entity/cow/cow_temperate.png",
+      "assets/textures/entity/cow/cow_temperate_baby.png",
+      "assets/textures/entity/cow/cow_warm.png",
+      "assets/textures/entity/cow/cow_warm_baby.png",
+      "assets/textures/entity/cow/mooshroom_brown.png",
+      "assets/textures/entity/cow/mooshroom_brown_baby.png",
+      "assets/textures/entity/cow/mooshroom_red.png",
+      "assets/textures/entity/cow/mooshroom_red_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:creaking",
+    "en": "Creaking",
+    "ru": "Скрипун",
+    "textures": [
+      "assets/textures/entity/creaking/creaking.png",
+      "assets/textures/entity/creaking/creaking_eyes.png"
+    ]
+  },
+  {
+    "id": "minecraft:creaking_transient",
+    "en": "Creaking",
+    "ru": "Скрипун",
+    "textures": []
+  },
+  {
+    "id": "minecraft:creeper",
+    "en": "Creeper",
+    "ru": "Крипер",
+    "textures": [
+      "assets/textures/entity/creeper/creeper.png",
+      "assets/textures/entity/creeper/creeper_armor.png"
+    ]
+  },
+  {
+    "id": "minecraft:cushion",
+    "en": "Cushion",
+    "ru": "Подушка",
+    "textures": [
+      "assets/textures/entity/cushion/black_cushion.png",
+      "assets/textures/entity/cushion/blue_cushion.png",
+      "assets/textures/entity/cushion/brown_cushion.png",
+      "assets/textures/entity/cushion/cyan_cushion.png",
+      "assets/textures/entity/cushion/gray_cushion.png",
+      "assets/textures/entity/cushion/green_cushion.png",
+      "assets/textures/entity/cushion/light_blue_cushion.png",
+      "assets/textures/entity/cushion/light_gray_cushion.png",
+      "assets/textures/entity/cushion/lime_cushion.png",
+      "assets/textures/entity/cushion/magenta_cushion.png",
+      "assets/textures/entity/cushion/orange_cushion.png",
+      "assets/textures/entity/cushion/pink_cushion.png",
+      "assets/textures/entity/cushion/purple_cushion.png",
+      "assets/textures/entity/cushion/red_cushion.png",
+      "assets/textures/entity/cushion/white_cushion.png",
+      "assets/textures/entity/cushion/yellow_cushion.png"
+    ]
+  },
+  {
+    "id": "minecraft:dark_oak_boat",
+    "en": "Dark Oak Boat",
+    "ru": "Лодка из тёмного дуба",
+    "textures": [
+      "assets/textures/entity/boat/dark_oak.png"
+    ]
+  },
+  {
+    "id": "minecraft:dark_oak_chest_boat",
+    "en": "Dark Oak Boat with Chest",
+    "ru": "Грузовая лодка из тёмного дуба",
+    "textures": [
+      "assets/textures/entity/chest_boat/dark_oak.png"
+    ]
+  },
+  {
+    "id": "minecraft:dolphin",
+    "en": "Dolphin",
+    "ru": "Дельфин",
+    "textures": [
+      "assets/textures/entity/dolphin/dolphin.png",
+      "assets/textures/entity/dolphin/dolphin_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:donkey",
+    "en": "Donkey",
+    "ru": "Осёл",
+    "textures": []
+  },
+  {
+    "id": "minecraft:dragon_fireball",
+    "en": "Dragon Fireball",
+    "ru": "Файербол дракона",
+    "textures": []
+  },
+  {
+    "id": "minecraft:drowned",
+    "en": "Drowned",
+    "ru": "Утопленник",
+    "textures": []
+  },
+  {
+    "id": "minecraft:egg",
+    "en": "Thrown Egg",
+    "ru": "Брошенное яйцо",
+    "textures": []
+  },
+  {
+    "id": "minecraft:elder_guardian",
+    "en": "Elder Guardian",
+    "ru": "Древний страж",
+    "textures": []
+  },
+  {
+    "id": "minecraft:end_crystal",
+    "en": "End Crystal",
+    "ru": "Кристалл Энда",
+    "textures": [
+      "assets/textures/entity/end_crystal/end_crystal.png",
+      "assets/textures/entity/end_crystal/end_crystal_beam.png"
+    ]
+  },
+  {
+    "id": "minecraft:ender_dragon",
+    "en": "Ender Dragon",
+    "ru": "Эндер-дракон",
+    "textures": []
+  },
+  {
+    "id": "minecraft:ender_pearl",
+    "en": "Thrown Ender Pearl",
+    "ru": "Брошенный эндер-жемчуг",
+    "textures": []
+  },
+  {
+    "id": "minecraft:enderman",
+    "en": "Enderman",
+    "ru": "Эндермен",
+    "textures": [
+      "assets/textures/entity/enderman/enderman.png",
+      "assets/textures/entity/enderman/enderman_eyes.png"
+    ]
+  },
+  {
+    "id": "minecraft:endermite",
+    "en": "Endermite",
+    "ru": "Эндермит",
+    "textures": [
+      "assets/textures/entity/endermite/endermite.png"
+    ]
+  },
+  {
+    "id": "minecraft:evoker",
+    "en": "Evoker",
+    "ru": "Заклинатель",
+    "textures": []
+  },
+  {
+    "id": "minecraft:evoker_fangs",
+    "en": "Evoker Fangs",
+    "ru": "Клыки заклинателя",
+    "textures": []
+  },
+  {
+    "id": "minecraft:experience_bottle",
+    "en": "Thrown Bottle o' Enchanting",
+    "ru": "Брошенный пузырёк опыта",
+    "textures": []
+  },
+  {
+    "id": "minecraft:experience_orb",
+    "en": "Experience Orb",
+    "ru": "Сфера опыта",
+    "textures": []
+  },
+  {
+    "id": "minecraft:eye_of_ender",
+    "en": "Eye of Ender",
+    "ru": "Око Эндера",
+    "textures": []
+  },
+  {
+    "id": "minecraft:falling_block",
+    "en": "Falling Block",
+    "ru": "Падающий блок",
+    "textures": []
+  },
+  {
+    "id": "minecraft:falling_block_type",
+    "en": "Falling %s",
+    "ru": "%s в падении",
+    "textures": []
+  },
+  {
+    "id": "minecraft:fireball",
+    "en": "Fireball",
+    "ru": "Файербол",
+    "textures": []
+  },
+  {
+    "id": "minecraft:firework_rocket",
+    "en": "Firework Rocket",
+    "ru": "Фейерверк",
+    "textures": []
+  },
+  {
+    "id": "minecraft:fishing_bobber",
+    "en": "Fishing Bobber",
+    "ru": "Поплавок",
+    "textures": []
+  },
+  {
+    "id": "minecraft:fox",
+    "en": "Fox",
+    "ru": "Лисица",
+    "textures": [
+      "assets/textures/entity/fox/fox.png",
+      "assets/textures/entity/fox/fox_baby.png",
+      "assets/textures/entity/fox/fox_sleep.png",
+      "assets/textures/entity/fox/fox_sleep_baby.png",
+      "assets/textures/entity/fox/fox_snow.png",
+      "assets/textures/entity/fox/fox_snow_baby.png",
+      "assets/textures/entity/fox/fox_snow_sleep.png",
+      "assets/textures/entity/fox/fox_snow_sleep_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:frog",
+    "en": "Frog",
+    "ru": "Лягушка",
+    "textures": [
+      "assets/textures/entity/frog/frog_cold.png",
+      "assets/textures/entity/frog/frog_temperate.png",
+      "assets/textures/entity/frog/frog_warm.png"
+    ]
+  },
+  {
+    "id": "minecraft:frostbite",
+    "en": "Frostbite",
+    "ru": "Мерзляк",
+    "textures": []
+  },
+  {
+    "id": "minecraft:furnace_minecart",
+    "en": "Minecart with Furnace",
+    "ru": "Самоходная вагонетка",
+    "textures": [
+      "assets/textures/entity/minecart/minecart.png"
+    ]
+  },
+  {
+    "id": "minecraft:ghast",
+    "en": "Ghast",
+    "ru": "Гаст",
+    "textures": [
+      "assets/textures/entity/ghast/ghast.png",
+      "assets/textures/entity/ghast/ghast_shooting.png",
+      "assets/textures/entity/ghast/happy_ghast.png",
+      "assets/textures/entity/ghast/happy_ghast_baby.png",
+      "assets/textures/entity/ghast/happy_ghast_ropes.png"
+    ]
+  },
+  {
+    "id": "minecraft:giant",
+    "en": "Giant",
+    "ru": "Гигант",
+    "textures": []
+  },
+  {
+    "id": "minecraft:glow_item_frame",
+    "en": "Glow Item Frame",
+    "ru": "Светящаяся рамка",
+    "textures": []
+  },
+  {
+    "id": "minecraft:glow_squid",
+    "en": "Glow Squid",
+    "ru": "Светящийся спрут",
+    "textures": []
+  },
+  {
+    "id": "minecraft:goat",
+    "en": "Goat",
+    "ru": "Коза",
+    "textures": [
+      "assets/textures/entity/goat/goat.png",
+      "assets/textures/entity/goat/goat_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:guardian",
+    "en": "Guardian",
+    "ru": "Страж",
+    "textures": [
+      "assets/textures/entity/guardian/guardian.png",
+      "assets/textures/entity/guardian/guardian_beam.png",
+      "assets/textures/entity/guardian/guardian_elder.png"
+    ]
+  },
+  {
+    "id": "minecraft:happy_ghast",
+    "en": "Happy Ghast",
+    "ru": "Счастливый гаст",
+    "textures": []
+  },
+  {
+    "id": "minecraft:hoglin",
+    "en": "Hoglin",
+    "ru": "Хоглин",
+    "textures": [
+      "assets/textures/entity/hoglin/hoglin.png",
+      "assets/textures/entity/hoglin/hoglin_baby.png",
+      "assets/textures/entity/hoglin/zoglin.png",
+      "assets/textures/entity/hoglin/zoglin_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:hopper_minecart",
+    "en": "Minecart with Hopper",
+    "ru": "Загрузочная вагонетка",
+    "textures": [
+      "assets/textures/entity/minecart/minecart.png"
+    ]
+  },
+  {
+    "id": "minecraft:horse",
+    "en": "Horse",
+    "ru": "Лошадь",
+    "textures": [
+      "assets/textures/entity/horse/donkey.png",
+      "assets/textures/entity/horse/donkey_baby.png",
+      "assets/textures/entity/horse/horse_black.png",
+      "assets/textures/entity/horse/horse_black_baby.png",
+      "assets/textures/entity/horse/horse_brown.png",
+      "assets/textures/entity/horse/horse_brown_baby.png",
+      "assets/textures/entity/horse/horse_chestnut.png",
+      "assets/textures/entity/horse/horse_chestnut_baby.png",
+      "assets/textures/entity/horse/horse_creamy.png",
+      "assets/textures/entity/horse/horse_creamy_baby.png",
+      "assets/textures/entity/horse/horse_darkbrown.png",
+      "assets/textures/entity/horse/horse_darkbrown_baby.png",
+      "assets/textures/entity/horse/horse_gray.png",
+      "assets/textures/entity/horse/horse_gray_baby.png",
+      "assets/textures/entity/horse/horse_markings_blackdots.png",
+      "assets/textures/entity/horse/horse_markings_blackdots_baby.png",
+      "assets/textures/entity/horse/horse_markings_white.png",
+      "assets/textures/entity/horse/horse_markings_white_baby.png",
+      "assets/textures/entity/horse/horse_markings_whitedots.png",
+      "assets/textures/entity/horse/horse_markings_whitedots_baby.png",
+      "assets/textures/entity/horse/horse_markings_whitefield.png",
+      "assets/textures/entity/horse/horse_markings_whitefield_baby.png",
+      "assets/textures/entity/horse/horse_skeleton.png",
+      "assets/textures/entity/horse/horse_skeleton_baby.png",
+      "assets/textures/entity/horse/horse_white.png",
+      "assets/textures/entity/horse/horse_white_baby.png",
+      "assets/textures/entity/horse/horse_zombie.png",
+      "assets/textures/entity/horse/horse_zombie_baby.png",
+      "assets/textures/entity/horse/mule.png",
+      "assets/textures/entity/horse/mule_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:husk",
+    "en": "Husk",
+    "ru": "Кадавр",
+    "textures": []
+  },
+  {
+    "id": "minecraft:ice_ball",
+    "en": "Ice Ball",
+    "ru": "Ледышка",
+    "textures": []
+  },
+  {
+    "id": "minecraft:illusioner",
+    "en": "Illusioner",
+    "ru": "Иллюзор",
+    "textures": []
+  },
+  {
+    "id": "minecraft:interaction",
+    "en": "Interaction",
+    "ru": "Взаимодействие",
+    "textures": []
+  },
+  {
+    "id": "minecraft:iron_golem",
+    "en": "Iron Golem",
+    "ru": "Железный голем",
+    "textures": [
+      "assets/textures/entity/iron_golem/iron_golem.png",
+      "assets/textures/entity/iron_golem/iron_golem_crackiness_high.png",
+      "assets/textures/entity/iron_golem/iron_golem_crackiness_low.png",
+      "assets/textures/entity/iron_golem/iron_golem_crackiness_medium.png"
+    ]
+  },
+  {
+    "id": "minecraft:item",
+    "en": "Item",
+    "ru": "Предмет",
+    "textures": []
+  },
+  {
+    "id": "minecraft:item_display",
+    "en": "Item Display",
+    "ru": "Визуализатор предмета",
+    "textures": []
+  },
+  {
+    "id": "minecraft:item_frame",
+    "en": "Item Frame",
+    "ru": "Рамка",
+    "textures": []
+  },
+  {
+    "id": "minecraft:jungle_boat",
+    "en": "Jungle Boat",
+    "ru": "Лодка из джунглевого дерева",
+    "textures": [
+      "assets/textures/entity/boat/jungle.png"
+    ]
+  },
+  {
+    "id": "minecraft:jungle_chest_boat",
+    "en": "Jungle Boat with Chest",
+    "ru": "Грузовая лодка из джунглевого дерева",
+    "textures": [
+      "assets/textures/entity/chest_boat/jungle.png"
+    ]
+  },
+  {
+    "id": "minecraft:killer_bunny",
+    "en": "The Killer Bunny",
+    "ru": "Кролик-убийца",
+    "textures": []
+  },
+  {
+    "id": "minecraft:leash_knot",
+    "en": "Leash Knot",
+    "ru": "Узел поводка",
+    "textures": []
+  },
+  {
+    "id": "minecraft:lightning_bolt",
+    "en": "Lightning Bolt",
+    "ru": "Молния",
+    "textures": []
+  },
+  {
+    "id": "minecraft:lingering_potion",
+    "en": "Lingering Potion",
+    "ru": "Туманное зелье",
+    "textures": []
+  },
+  {
+    "id": "minecraft:llama",
+    "en": "Llama",
+    "ru": "Лама",
+    "textures": [
+      "assets/textures/entity/llama/llama_brown.png",
+      "assets/textures/entity/llama/llama_brown_baby.png",
+      "assets/textures/entity/llama/llama_creamy.png",
+      "assets/textures/entity/llama/llama_creamy_baby.png",
+      "assets/textures/entity/llama/llama_gray.png",
+      "assets/textures/entity/llama/llama_gray_baby.png",
+      "assets/textures/entity/llama/llama_spit.png",
+      "assets/textures/entity/llama/llama_white.png",
+      "assets/textures/entity/llama/llama_white_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:llama_spit",
+    "en": "Llama Spit",
+    "ru": "Плевок ламы",
+    "textures": []
+  },
+  {
+    "id": "minecraft:magma_cube",
+    "en": "Magma Cube",
+    "ru": "Магмовый куб",
+    "textures": []
+  },
+  {
+    "id": "minecraft:mangrove_boat",
+    "en": "Mangrove Boat",
+    "ru": "Мангровая лодка",
+    "textures": [
+      "assets/textures/entity/boat/mangrove.png"
+    ]
+  },
+  {
+    "id": "minecraft:mangrove_chest_boat",
+    "en": "Mangrove Boat with Chest",
+    "ru": "Мангровая грузовая лодка",
+    "textures": [
+      "assets/textures/entity/chest_boat/mangrove.png"
+    ]
+  },
+  {
+    "id": "minecraft:mannequin",
+    "en": "Mannequin",
+    "ru": "Манекен",
+    "textures": []
+  },
+  {
+    "id": "minecraft:marker",
+    "en": "Marker",
+    "ru": "Метка",
+    "textures": []
+  },
+  {
+    "id": "minecraft:minecart",
+    "en": "Minecart",
+    "ru": "Вагонетка",
+    "textures": [
+      "assets/textures/entity/minecart/minecart.png"
+    ]
+  },
+  {
+    "id": "minecraft:mooshroom",
+    "en": "Mooshroom",
+    "ru": "Муушрум",
+    "textures": []
+  },
+  {
+    "id": "minecraft:mule",
+    "en": "Mule",
+    "ru": "Мул",
+    "textures": []
+  },
+  {
+    "id": "minecraft:nautilus",
+    "en": "Nautilus",
+    "ru": "Наутилус",
+    "textures": [
+      "assets/textures/entity/nautilus/nautilus.png",
+      "assets/textures/entity/nautilus/nautilus_baby.png",
+      "assets/textures/entity/nautilus/zombie_nautilus.png",
+      "assets/textures/entity/nautilus/zombie_nautilus_coral.png"
+    ]
+  },
+  {
+    "id": "minecraft:oak_boat",
+    "en": "Oak Boat",
+    "ru": "Дубовая лодка",
+    "textures": [
+      "assets/textures/entity/boat/oak.png"
+    ]
+  },
+  {
+    "id": "minecraft:oak_chest_boat",
+    "en": "Oak Boat with Chest",
+    "ru": "Дубовая грузовая лодка",
+    "textures": [
+      "assets/textures/entity/chest_boat/oak.png"
+    ]
+  },
+  {
+    "id": "minecraft:ocelot",
+    "en": "Ocelot",
+    "ru": "Оцелот",
+    "textures": []
+  },
+  {
+    "id": "minecraft:ominous_item_spawner",
+    "en": "Ominous Item Spawner",
+    "ru": "Зловещий рассадник предметов",
+    "textures": []
+  },
+  {
+    "id": "minecraft:painting",
+    "en": "Painting",
+    "ru": "Картина",
+    "textures": []
+  },
+  {
+    "id": "minecraft:pale_oak_boat",
+    "en": "Pale Oak Boat",
+    "ru": "Лодка из бледного дуба",
+    "textures": [
+      "assets/textures/entity/boat/pale_oak.png"
+    ]
+  },
+  {
+    "id": "minecraft:pale_oak_chest_boat",
+    "en": "Pale Oak Boat with Chest",
+    "ru": "Грузовая лодка из бледного дуба",
+    "textures": [
+      "assets/textures/entity/chest_boat/pale_oak.png"
+    ]
+  },
+  {
+    "id": "minecraft:panda",
+    "en": "Panda",
+    "ru": "Панда",
+    "textures": [
+      "assets/textures/entity/panda/aggressive_panda_baby.png",
+      "assets/textures/entity/panda/brown_panda_baby.png",
+      "assets/textures/entity/panda/lazy_panda_baby.png",
+      "assets/textures/entity/panda/panda.png",
+      "assets/textures/entity/panda/panda_aggressive.png",
+      "assets/textures/entity/panda/panda_baby.png",
+      "assets/textures/entity/panda/panda_brown.png",
+      "assets/textures/entity/panda/panda_lazy.png",
+      "assets/textures/entity/panda/panda_playful.png",
+      "assets/textures/entity/panda/panda_weak.png",
+      "assets/textures/entity/panda/panda_worried.png",
+      "assets/textures/entity/panda/playful_panda_baby.png",
+      "assets/textures/entity/panda/weak_panda_baby.png",
+      "assets/textures/entity/panda/worried_panda_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:parched",
+    "en": "Parched",
+    "ru": "Пустынник",
+    "textures": []
+  },
+  {
+    "id": "minecraft:parrot",
+    "en": "Parrot",
+    "ru": "Попугай",
+    "textures": [
+      "assets/textures/entity/parrot/parrot_blue.png",
+      "assets/textures/entity/parrot/parrot_green.png",
+      "assets/textures/entity/parrot/parrot_grey.png",
+      "assets/textures/entity/parrot/parrot_red_blue.png",
+      "assets/textures/entity/parrot/parrot_yellow_blue.png"
+    ]
+  },
+  {
+    "id": "minecraft:phantom",
+    "en": "Phantom",
+    "ru": "Фантом",
+    "textures": [
+      "assets/textures/entity/phantom/phantom.png",
+      "assets/textures/entity/phantom/phantom_eyes.png"
+    ]
+  },
+  {
+    "id": "minecraft:pig",
+    "en": "Pig",
+    "ru": "Свинья",
+    "textures": [
+      "assets/textures/entity/pig/pig_cold.png",
+      "assets/textures/entity/pig/pig_cold_baby.png",
+      "assets/textures/entity/pig/pig_temperate.png",
+      "assets/textures/entity/pig/pig_temperate_baby.png",
+      "assets/textures/entity/pig/pig_warm.png",
+      "assets/textures/entity/pig/pig_warm_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:piglin",
+    "en": "Piglin",
+    "ru": "Пиглин",
+    "textures": [
+      "assets/textures/entity/piglin/piglin.png",
+      "assets/textures/entity/piglin/piglin_baby.png",
+      "assets/textures/entity/piglin/piglin_brute.png",
+      "assets/textures/entity/piglin/zombified_piglin.png",
+      "assets/textures/entity/piglin/zombified_piglin_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:piglin_brute",
+    "en": "Piglin Brute",
+    "ru": "Брутальный пиглин",
+    "textures": []
+  },
+  {
+    "id": "minecraft:pillager",
+    "en": "Pillager",
+    "ru": "Разбойник",
+    "textures": []
+  },
+  {
+    "id": "minecraft:player",
+    "en": "Player",
+    "ru": "Игрок",
+    "textures": [
+      "assets/textures/entity/player/slim/alex.png",
+      "assets/textures/entity/player/slim/ari.png",
+      "assets/textures/entity/player/slim/efe.png",
+      "assets/textures/entity/player/slim/kai.png",
+      "assets/textures/entity/player/slim/makena.png",
+      "assets/textures/entity/player/slim/noor.png",
+      "assets/textures/entity/player/slim/steve.png",
+      "assets/textures/entity/player/slim/sunny.png",
+      "assets/textures/entity/player/slim/zuri.png",
+      "assets/textures/entity/player/wide/alex.png",
+      "assets/textures/entity/player/wide/ari.png",
+      "assets/textures/entity/player/wide/efe.png",
+      "assets/textures/entity/player/wide/kai.png",
+      "assets/textures/entity/player/wide/makena.png",
+      "assets/textures/entity/player/wide/noor.png",
+      "assets/textures/entity/player/wide/steve.png",
+      "assets/textures/entity/player/wide/sunny.png",
+      "assets/textures/entity/player/wide/zuri.png"
+    ]
+  },
+  {
+    "id": "minecraft:polar_bear",
+    "en": "Polar Bear",
+    "ru": "Белый медведь",
+    "textures": []
+  },
+  {
+    "id": "minecraft:poplar_boat",
+    "en": "Poplar Boat",
+    "ru": "Тополевая лодка",
+    "textures": [
+      "assets/textures/entity/boat/poplar.png"
+    ]
+  },
+  {
+    "id": "minecraft:poplar_chest_boat",
+    "en": "Poplar Boat with Chest",
+    "ru": "Тополевая грузовая лодка",
+    "textures": [
+      "assets/textures/entity/chest_boat/poplar.png"
+    ]
+  },
+  {
+    "id": "minecraft:potion",
+    "en": "Potion",
+    "ru": "Зелье",
+    "textures": []
+  },
+  {
+    "id": "minecraft:pufferfish",
+    "en": "Pufferfish",
+    "ru": "Иглобрюх",
+    "textures": []
+  },
+  {
+    "id": "minecraft:rabbit",
+    "en": "Rabbit",
+    "ru": "Кролик",
+    "textures": [
+      "assets/textures/entity/rabbit/rabbit_black.png",
+      "assets/textures/entity/rabbit/rabbit_black_baby.png",
+      "assets/textures/entity/rabbit/rabbit_brown.png",
+      "assets/textures/entity/rabbit/rabbit_brown_baby.png",
+      "assets/textures/entity/rabbit/rabbit_caerbannog.png",
+      "assets/textures/entity/rabbit/rabbit_caerbannog_baby.png",
+      "assets/textures/entity/rabbit/rabbit_gold.png",
+      "assets/textures/entity/rabbit/rabbit_gold_baby.png",
+      "assets/textures/entity/rabbit/rabbit_salt.png",
+      "assets/textures/entity/rabbit/rabbit_salt_baby.png",
+      "assets/textures/entity/rabbit/rabbit_toast.png",
+      "assets/textures/entity/rabbit/rabbit_toast_baby.png",
+      "assets/textures/entity/rabbit/rabbit_white.png",
+      "assets/textures/entity/rabbit/rabbit_white_baby.png",
+      "assets/textures/entity/rabbit/rabbit_white_splotched.png",
+      "assets/textures/entity/rabbit/rabbit_white_splotched_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:ravager",
+    "en": "Ravager",
+    "ru": "Разоритель",
+    "textures": []
+  },
+  {
+    "id": "minecraft:salmon",
+    "en": "Salmon",
+    "ru": "Лосось",
+    "textures": []
+  },
+  {
+    "id": "minecraft:sheep",
+    "en": "Sheep",
+    "ru": "Овца",
+    "textures": [
+      "assets/textures/entity/sheep/sheep.png",
+      "assets/textures/entity/sheep/sheep_baby.png",
+      "assets/textures/entity/sheep/sheep_wool.png",
+      "assets/textures/entity/sheep/sheep_wool_baby.png",
+      "assets/textures/entity/sheep/sheep_wool_undercoat.png"
+    ]
+  },
+  {
+    "id": "minecraft:shulker",
+    "en": "Shulker",
+    "ru": "Шалкер",
+    "textures": [
+      "assets/textures/entity/shulker/shulker.png",
+      "assets/textures/entity/shulker/shulker_black.png",
+      "assets/textures/entity/shulker/shulker_blue.png",
+      "assets/textures/entity/shulker/shulker_brown.png",
+      "assets/textures/entity/shulker/shulker_cyan.png",
+      "assets/textures/entity/shulker/shulker_gray.png",
+      "assets/textures/entity/shulker/shulker_green.png",
+      "assets/textures/entity/shulker/shulker_light_blue.png",
+      "assets/textures/entity/shulker/shulker_light_gray.png",
+      "assets/textures/entity/shulker/shulker_lime.png",
+      "assets/textures/entity/shulker/shulker_magenta.png",
+      "assets/textures/entity/shulker/shulker_orange.png",
+      "assets/textures/entity/shulker/shulker_pink.png",
+      "assets/textures/entity/shulker/shulker_purple.png",
+      "assets/textures/entity/shulker/shulker_red.png",
+      "assets/textures/entity/shulker/shulker_white.png",
+      "assets/textures/entity/shulker/shulker_yellow.png",
+      "assets/textures/entity/shulker/spark.png"
+    ]
+  },
+  {
+    "id": "minecraft:shulker_bullet",
+    "en": "Shulker Bullet",
+    "ru": "Снаряд шалкера",
+    "textures": []
+  },
+  {
+    "id": "minecraft:silverfish",
+    "en": "Silverfish",
+    "ru": "Чешуйница",
+    "textures": [
+      "assets/textures/entity/silverfish/silverfish.png"
+    ]
+  },
+  {
+    "id": "minecraft:skeleton",
+    "en": "Skeleton",
+    "ru": "Скелет",
+    "textures": [
+      "assets/textures/entity/skeleton/bogged.png",
+      "assets/textures/entity/skeleton/bogged_overlay.png",
+      "assets/textures/entity/skeleton/parched.png",
+      "assets/textures/entity/skeleton/skeleton.png",
+      "assets/textures/entity/skeleton/stray.png",
+      "assets/textures/entity/skeleton/stray_overlay.png",
+      "assets/textures/entity/skeleton/wither_skeleton.png"
+    ]
+  },
+  {
+    "id": "minecraft:skeleton_horse",
+    "en": "Skeleton Horse",
+    "ru": "Лошадь-скелет",
+    "textures": []
+  },
+  {
+    "id": "minecraft:slime",
+    "en": "Slime",
+    "ru": "Слизень",
+    "textures": [
+      "assets/textures/entity/slime/magmacube.png",
+      "assets/textures/entity/slime/slime.png"
+    ]
+  },
+  {
+    "id": "minecraft:small_fireball",
+    "en": "Small Fireball",
+    "ru": "Малый файербол",
+    "textures": []
+  },
+  {
+    "id": "minecraft:sniffer",
+    "en": "Sniffer",
+    "ru": "Нюхач",
+    "textures": [
+      "assets/textures/entity/sniffer/sniffer.png",
+      "assets/textures/entity/sniffer/snifflet.png"
+    ]
+  },
+  {
+    "id": "minecraft:snow_golem",
+    "en": "Snow Golem",
+    "ru": "Снежный голем",
+    "textures": [
+      "assets/textures/entity/snow_golem/snow_golem.png"
+    ]
+  },
+  {
+    "id": "minecraft:snowball",
+    "en": "Snowball",
+    "ru": "Снежок",
+    "textures": []
+  },
+  {
+    "id": "minecraft:spawner_minecart",
+    "en": "Minecart with Monster Spawner",
+    "ru": "Вагонетка с рассадником монстров",
+    "textures": [
+      "assets/textures/entity/minecart/minecart.png"
+    ]
+  },
+  {
+    "id": "minecraft:spectral_arrow",
+    "en": "Spectral Arrow",
+    "ru": "Спектральная стрела",
+    "textures": []
+  },
+  {
+    "id": "minecraft:spider",
+    "en": "Spider",
+    "ru": "Паук",
+    "textures": [
+      "assets/textures/entity/spider/cave_spider.png",
+      "assets/textures/entity/spider/spider.png",
+      "assets/textures/entity/spider/spider_eyes.png"
+    ]
+  },
+  {
+    "id": "minecraft:splash_potion",
+    "en": "Splash Potion",
+    "ru": "Взрывное зелье",
+    "textures": []
+  },
+  {
+    "id": "minecraft:spruce_boat",
+    "en": "Spruce Boat",
+    "ru": "Еловая лодка",
+    "textures": [
+      "assets/textures/entity/boat/spruce.png"
+    ]
+  },
+  {
+    "id": "minecraft:spruce_chest_boat",
+    "en": "Spruce Boat with Chest",
+    "ru": "Еловая грузовая лодка",
+    "textures": [
+      "assets/textures/entity/chest_boat/spruce.png"
+    ]
+  },
+  {
+    "id": "minecraft:squid",
+    "en": "Squid",
+    "ru": "Спрут",
+    "textures": [
+      "assets/textures/entity/squid/glow_squid.png",
+      "assets/textures/entity/squid/glow_squid_baby.png",
+      "assets/textures/entity/squid/squid.png",
+      "assets/textures/entity/squid/squid_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:stray",
+    "en": "Stray",
+    "ru": "Зимогор",
+    "textures": []
+  },
+  {
+    "id": "minecraft:strider",
+    "en": "Strider",
+    "ru": "Лавомерка",
+    "textures": [
+      "assets/textures/entity/strider/strider.png",
+      "assets/textures/entity/strider/strider_baby.png",
+      "assets/textures/entity/strider/strider_cold.png",
+      "assets/textures/entity/strider/strider_cold_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:sulfur_cube",
+    "en": "Sulfur Cube",
+    "ru": "Серный куб",
+    "textures": [
+      "assets/textures/entity/sulfur_cube/sulfur_cube_inner.png",
+      "assets/textures/entity/sulfur_cube/sulfur_cube_inner_small.png",
+      "assets/textures/entity/sulfur_cube/sulfur_cube_outer.png",
+      "assets/textures/entity/sulfur_cube/sulfur_cube_outer_small.png"
+    ]
+  },
+  {
+    "id": "minecraft:tadpole",
+    "en": "Tadpole",
+    "ru": "Головастик",
+    "textures": [
+      "assets/textures/entity/tadpole/tadpole.png"
+    ]
+  },
+  {
+    "id": "minecraft:text_display",
+    "en": "Text Display",
+    "ru": "Визуализатор текста",
+    "textures": []
+  },
+  {
+    "id": "minecraft:tnt",
+    "en": "Primed TNT",
+    "ru": "Активированный динамит",
+    "textures": []
+  },
+  {
+    "id": "minecraft:tnt_minecart",
+    "en": "Minecart with TNT",
+    "ru": "Вагонетка с динамитом",
+    "textures": [
+      "assets/textures/entity/minecart/minecart.png"
+    ]
+  },
+  {
+    "id": "minecraft:trader_llama",
+    "en": "Trader Llama",
+    "ru": "Лама торговца",
+    "textures": []
+  },
+  {
+    "id": "minecraft:trident",
+    "en": "Trident",
+    "ru": "Трезубец",
+    "textures": [
+      "assets/textures/entity/trident/trident.png",
+      "assets/textures/entity/trident/trident_riptide.png"
+    ]
+  },
+  {
+    "id": "minecraft:tropical_fish",
+    "en": "Tropical Fish",
+    "ru": "Тропическая рыба",
+    "textures": []
+  },
+  {
+    "id": "minecraft:turtle",
+    "en": "Turtle",
+    "ru": "Черепаха",
+    "textures": [
+      "assets/textures/entity/turtle/turtle.png",
+      "assets/textures/entity/turtle/turtle_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:vex",
+    "en": "Vex",
+    "ru": "Вредина",
+    "textures": []
+  },
+  {
+    "id": "minecraft:villager",
+    "en": "Villager",
+    "ru": "Крестьянин",
+    "textures": [
+      "assets/textures/entity/villager/villager.png",
+      "assets/textures/entity/villager/villager_baby.png",
+      "assets/textures/entity/villager/baby/desert.png",
+      "assets/textures/entity/villager/baby/jungle.png",
+      "assets/textures/entity/villager/baby/plains.png",
+      "assets/textures/entity/villager/baby/savanna.png",
+      "assets/textures/entity/villager/baby/snow.png",
+      "assets/textures/entity/villager/baby/swamp.png",
+      "assets/textures/entity/villager/baby/taiga.png",
+      "assets/textures/entity/villager/profession/armorer.png",
+      "assets/textures/entity/villager/profession/butcher.png",
+      "assets/textures/entity/villager/profession/butcher.png.mcmeta",
+      "assets/textures/entity/villager/profession/cartographer.png",
+      "assets/textures/entity/villager/profession/cleric.png",
+      "assets/textures/entity/villager/profession/farmer.png",
+      "assets/textures/entity/villager/profession/farmer.png.mcmeta",
+      "assets/textures/entity/villager/profession/fisherman.png",
+      "assets/textures/entity/villager/profession/fisherman.png.mcmeta",
+      "assets/textures/entity/villager/profession/fletcher.png",
+      "assets/textures/entity/villager/profession/fletcher.png.mcmeta",
+      "assets/textures/entity/villager/profession/leatherworker.png",
+      "assets/textures/entity/villager/profession/librarian.png",
+      "assets/textures/entity/villager/profession/librarian.png.mcmeta",
+      "assets/textures/entity/villager/profession/mason.png",
+      "assets/textures/entity/villager/profession/nitwit.png",
+      "assets/textures/entity/villager/profession/shepherd.png",
+      "assets/textures/entity/villager/profession/shepherd.png.mcmeta",
+      "assets/textures/entity/villager/profession/toolsmith.png",
+      "assets/textures/entity/villager/profession/weaponsmith.png",
+      "assets/textures/entity/villager/profession_level/diamond.png",
+      "assets/textures/entity/villager/profession_level/emerald.png",
+      "assets/textures/entity/villager/profession_level/gold.png",
+      "assets/textures/entity/villager/profession_level/iron.png",
+      "assets/textures/entity/villager/profession_level/stone.png",
+      "assets/textures/entity/villager/type/desert.png",
+      "assets/textures/entity/villager/type/desert.png.mcmeta",
+      "assets/textures/entity/villager/type/jungle.png",
+      "assets/textures/entity/villager/type/plains.png",
+      "assets/textures/entity/villager/type/savanna.png",
+      "assets/textures/entity/villager/type/snow.png",
+      "assets/textures/entity/villager/type/snow.png.mcmeta",
+      "assets/textures/entity/villager/type/swamp.png",
+      "assets/textures/entity/villager/type/taiga.png"
+    ]
+  },
+  {
+    "id": "minecraft:vindicator",
+    "en": "Vindicator",
+    "ru": "Поборник",
+    "textures": []
+  },
+  {
+    "id": "minecraft:wandering_trader",
+    "en": "Wandering Trader",
+    "ru": "Странствующий торговец",
+    "textures": [
+      "assets/textures/entity/wandering_trader/wandering_trader.png"
+    ]
+  },
+  {
+    "id": "minecraft:warden",
+    "en": "Warden",
+    "ru": "Хранитель",
+    "textures": [
+      "assets/textures/entity/warden/warden.png",
+      "assets/textures/entity/warden/warden_bioluminescent_layer.png",
+      "assets/textures/entity/warden/warden_heart.png",
+      "assets/textures/entity/warden/warden_pulsating_spots_1.png",
+      "assets/textures/entity/warden/warden_pulsating_spots_2.png"
+    ]
+  },
+  {
+    "id": "minecraft:wind_charge",
+    "en": "Wind Charge",
+    "ru": "Заряд ветра",
+    "textures": []
+  },
+  {
+    "id": "minecraft:witch",
+    "en": "Witch",
+    "ru": "Ведьма",
+    "textures": [
+      "assets/textures/entity/witch/witch.png"
+    ]
+  },
+  {
+    "id": "minecraft:wither",
+    "en": "Wither",
+    "ru": "Визер",
+    "textures": [
+      "assets/textures/entity/wither/wither.png",
+      "assets/textures/entity/wither/wither_armor.png",
+      "assets/textures/entity/wither/wither_invulnerable.png"
+    ]
+  },
+  {
+    "id": "minecraft:wither_skeleton",
+    "en": "Wither Skeleton",
+    "ru": "Визер-скелет",
+    "textures": []
+  },
+  {
+    "id": "minecraft:wither_skull",
+    "en": "Wither Skull",
+    "ru": "Череп визера",
+    "textures": []
+  },
+  {
+    "id": "minecraft:wolf",
+    "en": "Wolf",
+    "ru": "Волк",
+    "textures": [
+      "assets/textures/entity/wolf/wolf.png",
+      "assets/textures/entity/wolf/wolf_angry.png",
+      "assets/textures/entity/wolf/wolf_angry_baby.png",
+      "assets/textures/entity/wolf/wolf_armor_crackiness_high.png",
+      "assets/textures/entity/wolf/wolf_armor_crackiness_low.png",
+      "assets/textures/entity/wolf/wolf_armor_crackiness_medium.png",
+      "assets/textures/entity/wolf/wolf_ashen.png",
+      "assets/textures/entity/wolf/wolf_ashen_angry.png",
+      "assets/textures/entity/wolf/wolf_ashen_angry_baby.png",
+      "assets/textures/entity/wolf/wolf_ashen_baby.png",
+      "assets/textures/entity/wolf/wolf_ashen_tame.png",
+      "assets/textures/entity/wolf/wolf_ashen_tame_baby.png",
+      "assets/textures/entity/wolf/wolf_baby.png",
+      "assets/textures/entity/wolf/wolf_black.png",
+      "assets/textures/entity/wolf/wolf_black_angry.png",
+      "assets/textures/entity/wolf/wolf_black_angry_baby.png",
+      "assets/textures/entity/wolf/wolf_black_baby.png",
+      "assets/textures/entity/wolf/wolf_black_tame.png",
+      "assets/textures/entity/wolf/wolf_black_tame_baby.png",
+      "assets/textures/entity/wolf/wolf_chestnut.png",
+      "assets/textures/entity/wolf/wolf_chestnut_angry.png",
+      "assets/textures/entity/wolf/wolf_chestnut_angry_baby.png",
+      "assets/textures/entity/wolf/wolf_chestnut_baby.png",
+      "assets/textures/entity/wolf/wolf_chestnut_tame.png",
+      "assets/textures/entity/wolf/wolf_chestnut_tame_baby.png",
+      "assets/textures/entity/wolf/wolf_collar.png",
+      "assets/textures/entity/wolf/wolf_collar_baby.png",
+      "assets/textures/entity/wolf/wolf_rusty.png",
+      "assets/textures/entity/wolf/wolf_rusty_angry.png",
+      "assets/textures/entity/wolf/wolf_rusty_angry_baby.png",
+      "assets/textures/entity/wolf/wolf_rusty_baby.png",
+      "assets/textures/entity/wolf/wolf_rusty_tame.png",
+      "assets/textures/entity/wolf/wolf_rusty_tame_baby.png",
+      "assets/textures/entity/wolf/wolf_snowy.png",
+      "assets/textures/entity/wolf/wolf_snowy_angry.png",
+      "assets/textures/entity/wolf/wolf_snowy_angry_baby.png",
+      "assets/textures/entity/wolf/wolf_snowy_baby.png",
+      "assets/textures/entity/wolf/wolf_snowy_tame.png",
+      "assets/textures/entity/wolf/wolf_snowy_tame_baby.png",
+      "assets/textures/entity/wolf/wolf_spotted.png",
+      "assets/textures/entity/wolf/wolf_spotted_angry.png",
+      "assets/textures/entity/wolf/wolf_spotted_angry_baby.png",
+      "assets/textures/entity/wolf/wolf_spotted_baby.png",
+      "assets/textures/entity/wolf/wolf_spotted_tame.png",
+      "assets/textures/entity/wolf/wolf_spotted_tame_baby.png",
+      "assets/textures/entity/wolf/wolf_striped.png",
+      "assets/textures/entity/wolf/wolf_striped_angry.png",
+      "assets/textures/entity/wolf/wolf_striped_angry_baby.png",
+      "assets/textures/entity/wolf/wolf_striped_baby.png",
+      "assets/textures/entity/wolf/wolf_striped_tame.png",
+      "assets/textures/entity/wolf/wolf_striped_tame_baby.png",
+      "assets/textures/entity/wolf/wolf_tame.png",
+      "assets/textures/entity/wolf/wolf_tame_baby.png",
+      "assets/textures/entity/wolf/wolf_woods.png",
+      "assets/textures/entity/wolf/wolf_woods_angry.png",
+      "assets/textures/entity/wolf/wolf_woods_angry_baby.png",
+      "assets/textures/entity/wolf/wolf_woods_baby.png",
+      "assets/textures/entity/wolf/wolf_woods_tame.png",
+      "assets/textures/entity/wolf/wolf_woods_tame_baby.png"
+    ]
+  },
+  {
+    "id": "minecraft:zoglin",
+    "en": "Zoglin",
+    "ru": "Зоглин",
+    "textures": []
+  },
+  {
+    "id": "minecraft:zombie",
+    "en": "Zombie",
+    "ru": "Зомби",
+    "textures": [
+      "assets/textures/entity/zombie/drowned.png",
+      "assets/textures/entity/zombie/drowned_baby.png",
+      "assets/textures/entity/zombie/drowned_outer_layer.png",
+      "assets/textures/entity/zombie/drowned_outer_layer_baby.png",
+      "assets/textures/entity/zombie/frostbite.png",
+      "assets/textures/entity/zombie/frostbite_baby.png",
+      "assets/textures/entity/zombie/frostbite_outer_layer.png",
+      "assets/textures/entity/zombie/husk.png",
+      "assets/textures/entity/zombie/husk_baby.png",
+      "assets/textures/entity/zombie/zombie.png",
+      "assets/textures/entity/zombie/zombie_baby.png",
+      "assets/textures/entity/zombie_villager/zombie_villager.png",
+      "assets/textures/entity/zombie_villager/zombie_villager_baby.png",
+      "assets/textures/entity/zombie_villager/baby/desert.png",
+      "assets/textures/entity/zombie_villager/baby/jungle.png",
+      "assets/textures/entity/zombie_villager/baby/plains.png",
+      "assets/textures/entity/zombie_villager/baby/savanna.png",
+      "assets/textures/entity/zombie_villager/baby/snow.png",
+      "assets/textures/entity/zombie_villager/baby/swamp.png",
+      "assets/textures/entity/zombie_villager/baby/taiga.png",
+      "assets/textures/entity/zombie_villager/profession/armorer.png",
+      "assets/textures/entity/zombie_villager/profession/butcher.png",
+      "assets/textures/entity/zombie_villager/profession/butcher.png.mcmeta",
+      "assets/textures/entity/zombie_villager/profession/cartographer.png",
+      "assets/textures/entity/zombie_villager/profession/cleric.png",
+      "assets/textures/entity/zombie_villager/profession/farmer.png",
+      "assets/textures/entity/zombie_villager/profession/farmer.png.mcmeta",
+      "assets/textures/entity/zombie_villager/profession/fisherman.png",
+      "assets/textures/entity/zombie_villager/profession/fisherman.png.mcmeta",
+      "assets/textures/entity/zombie_villager/profession/fletcher.png",
+      "assets/textures/entity/zombie_villager/profession/fletcher.png.mcmeta",
+      "assets/textures/entity/zombie_villager/profession/leatherworker.png",
+      "assets/textures/entity/zombie_villager/profession/librarian.png",
+      "assets/textures/entity/zombie_villager/profession/librarian.png.mcmeta",
+      "assets/textures/entity/zombie_villager/profession/mason.png",
+      "assets/textures/entity/zombie_villager/profession/nitwit.png",
+      "assets/textures/entity/zombie_villager/profession/shepherd.png",
+      "assets/textures/entity/zombie_villager/profession/shepherd.png.mcmeta",
+      "assets/textures/entity/zombie_villager/profession/toolsmith.png",
+      "assets/textures/entity/zombie_villager/profession/weaponsmith.png",
+      "assets/textures/entity/zombie_villager/profession_level/diamond.png",
+      "assets/textures/entity/zombie_villager/profession_level/emerald.png",
+      "assets/textures/entity/zombie_villager/profession_level/gold.png",
+      "assets/textures/entity/zombie_villager/profession_level/iron.png",
+      "assets/textures/entity/zombie_villager/profession_level/stone.png",
+      "assets/textures/entity/zombie_villager/type/desert.png",
+      "assets/textures/entity/zombie_villager/type/jungle.png",
+      "assets/textures/entity/zombie_villager/type/plains.png",
+      "assets/textures/entity/zombie_villager/type/savanna.png",
+      "assets/textures/entity/zombie_villager/type/snow.png",
+      "assets/textures/entity/zombie_villager/type/swamp.png",
+      "assets/textures/entity/zombie_villager/type/taiga.png"
+    ]
+  },
+  {
+    "id": "minecraft:zombie_horse",
+    "en": "Zombie Horse",
+    "ru": "Лошадь-зомби",
+    "textures": []
+  },
+  {
+    "id": "minecraft:zombie_nautilus",
+    "en": "Zombie Nautilus",
+    "ru": "Наутилус-зомби",
+    "textures": []
+  },
+  {
+    "id": "minecraft:zombie_villager",
+    "en": "Zombie Villager",
+    "ru": "Крестьянин-зомби",
+    "textures": [
+      "assets/textures/entity/zombie_villager/zombie_villager.png",
+      "assets/textures/entity/zombie_villager/zombie_villager_baby.png",
+      "assets/textures/entity/zombie_villager/baby/desert.png",
+      "assets/textures/entity/zombie_villager/baby/jungle.png",
+      "assets/textures/entity/zombie_villager/baby/plains.png",
+      "assets/textures/entity/zombie_villager/baby/savanna.png",
+      "assets/textures/entity/zombie_villager/baby/snow.png",
+      "assets/textures/entity/zombie_villager/baby/swamp.png",
+      "assets/textures/entity/zombie_villager/baby/taiga.png",
+      "assets/textures/entity/zombie_villager/profession/armorer.png",
+      "assets/textures/entity/zombie_villager/profession/butcher.png",
+      "assets/textures/entity/zombie_villager/profession/butcher.png.mcmeta",
+      "assets/textures/entity/zombie_villager/profession/cartographer.png",
+      "assets/textures/entity/zombie_villager/profession/cleric.png",
+      "assets/textures/entity/zombie_villager/profession/farmer.png",
+      "assets/textures/entity/zombie_villager/profession/farmer.png.mcmeta",
+      "assets/textures/entity/zombie_villager/profession/fisherman.png",
+      "assets/textures/entity/zombie_villager/profession/fisherman.png.mcmeta",
+      "assets/textures/entity/zombie_villager/profession/fletcher.png",
+      "assets/textures/entity/zombie_villager/profession/fletcher.png.mcmeta",
+      "assets/textures/entity/zombie_villager/profession/leatherworker.png",
+      "assets/textures/entity/zombie_villager/profession/librarian.png",
+      "assets/textures/entity/zombie_villager/profession/librarian.png.mcmeta",
+      "assets/textures/entity/zombie_villager/profession/mason.png",
+      "assets/textures/entity/zombie_villager/profession/nitwit.png",
+      "assets/textures/entity/zombie_villager/profession/shepherd.png",
+      "assets/textures/entity/zombie_villager/profession/shepherd.png.mcmeta",
+      "assets/textures/entity/zombie_villager/profession/toolsmith.png",
+      "assets/textures/entity/zombie_villager/profession/weaponsmith.png",
+      "assets/textures/entity/zombie_villager/profession_level/diamond.png",
+      "assets/textures/entity/zombie_villager/profession_level/emerald.png",
+      "assets/textures/entity/zombie_villager/profession_level/gold.png",
+      "assets/textures/entity/zombie_villager/profession_level/iron.png",
+      "assets/textures/entity/zombie_villager/profession_level/stone.png",
+      "assets/textures/entity/zombie_villager/type/desert.png",
+      "assets/textures/entity/zombie_villager/type/jungle.png",
+      "assets/textures/entity/zombie_villager/type/plains.png",
+      "assets/textures/entity/zombie_villager/type/savanna.png",
+      "assets/textures/entity/zombie_villager/type/snow.png",
+      "assets/textures/entity/zombie_villager/type/swamp.png",
+      "assets/textures/entity/zombie_villager/type/taiga.png"
+    ]
+  },
+  {
+    "id": "minecraft:zombified_piglin",
+    "en": "Zombified Piglin",
+    "ru": "Зомбифицированный пиглин",
+    "textures": []
+  }
+]

@@ -4,12 +4,12 @@ const path = require('path');
 
 module.exports = merge(common, {
     mode: 'development',
-    devtool: 'eval-cheap-module-source-map',
+    devtool: false,
     cache: {
-        type: 'filesystem',
+        type: 'memory',
     },
     watchOptions: {
-        ignored: /node_modules|dist|webpack|\.playwright-cli/,
+        ignored: /node_modules|dist|webpack|\.playwright-cli|res[\\/]minecraft[\\/]archive/,
     },
     devServer: {
         host: '0.0.0.0',

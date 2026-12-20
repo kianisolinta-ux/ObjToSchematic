@@ -17,7 +17,7 @@ export const headlessConfig: THeadlessConfig = {
         enableAmbientOcclusion: false, // Only want true if exporting to .obj
     },
     assign: {
-        textureAtlas: 'vanilla', // Must be an atlas name that exists in /resources/atlases
+        textureAtlas: 'mc-26.4.1', // Must be an atlas id supported by Atlas.load()
         blockPalette: PALETTE_ALL_RELEASE, // Must be a palette name that exists in /resources/palettes
         blockSelectionAlgorithm: 'nearest-color',
         dithering: 'ordered',

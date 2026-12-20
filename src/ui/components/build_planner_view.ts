@@ -1,8 +1,8 @@
+import { getLocalizedBlockName } from '../../../res/block_names';
 import { Atlas } from '../../atlas';
 import {
     computeBuildPlan,
     DEFAULT_BLOCK_STACK_SIZE,
-    DEFAULT_SCAFFOLD_BLOCK,
     formatBuildPlanText,
     formatStackBreakdown,
     IBuildBlockRecord,
@@ -11,22 +11,26 @@ import {
     IBuildTripPlan,
     loadBuildPlannerConfig,
     normalizeOccupiedSlots,
-    normalizeScaffoldBlockName,
     normalizeStackSize,
-    RECOMMENDED_SCAFFOLD_BLOCKS,
     saveBuildPlannerConfig,
     TOTAL_PLAYER_INVENTORY_SLOTS,
 } from '../../build_planner';
-import { LOC } from '../../localiser';
+import { LOC, Localiser } from '../../localiser';
 import { download } from '../../util/file_util';
+import { getBlockIconUrl, onBlockIconsReady } from '../block_icons';
 
 export interface IBuildPlannerViewSource {
     records: readonly IBuildBlockRecord[];
     colourLookup?: ReadonlyMap<string, string>;
     structureName?: string;
     enabled?: boolean;
-    onSelectBlock?: (blockName: string) => void;
     onSelectStage?: (trip: IBuildTripPlan | null, plan: IBuildPlanSummary | null) => void;
+    onSelectStageBlocks?: (
+        iteration: number | null,
+        blockNames: string[],
+        trip: IBuildTripPlan | null,
+        plan: IBuildPlanSummary | null,
+    ) => void;
 }
 
 export class BuildPlannerView {
@@ -37,16 +41,23 @@ export class BuildPlannerView {
     private _colourLookup: ReadonlyMap<string, string> = new Map();
     private _structureName?: string;
     private _enabled = true;
-    private _onSelectBlock?: (blockName: string) => void;
     private _onSelectStage?: (trip: IBuildTripPlan | null, plan: IBuildPlanSummary | null) => void;
+    private _onSelectStageBlocks?: (
+        iteration: number | null,
+        blockNames: string[],
+        trip: IBuildTripPlan | null,
+        plan: IBuildPlanSummary | null,
+    ) => void;
 
     private _plan: IBuildPlanSummary | null = null;
     private _expandedTrips: Set<number> = new Set([1]);
     private _activeIteration: number | null = null;
+    private _selectedStageIteration: number | null = null;
+    private _selectedStageBlocks: Set<string> = new Set();
     private _stackEditorOpen = false;
-    private _customScaffoldEditing = false;
     private _copyTimeout?: ReturnType<typeof setTimeout>;
     private _copyJustSucceeded = false;
+    private _unsubscribeIcons?: () => void;
 
     public constructor(idPrefix: string) {
         this._idPrefix = idPrefix;
@@ -58,11 +69,14 @@ export class BuildPlannerView {
         this._colourLookup = source.colourLookup ?? new Map();
         this._structureName = source.structureName?.trim() || undefined;
         this._enabled = source.enabled ?? true;
-        this._onSelectBlock = source.onSelectBlock;
         this._onSelectStage = source.onSelectStage;
+        this._onSelectStageBlocks = source.onSelectStageBlocks;
         this._activeIteration = null;
+        this._selectedStageIteration = null;
+        this._selectedStageBlocks.clear();
         this._recomputePlan(true);
         this._onSelectStage?.(null, this._plan);
+        this._onSelectStageBlocks?.(null, [], null, this._plan);
         this.render();
     }
 
@@ -80,6 +94,17 @@ export class BuildPlannerView {
 
     public mount(container: HTMLElement | null): void {
         this._container = container;
+        if (this._unsubscribeIcons) {
+            this._unsubscribeIcons();
+            this._unsubscribeIcons = undefined;
+        }
+        if (container) {
+            this._unsubscribeIcons = onBlockIconsReady(() => {
+                if (this._container && this._plan) {
+                    this.render();
+                }
+            });
+        }
         this.render();
     }
 
@@ -91,23 +116,68 @@ export class BuildPlannerView {
         return this._activeIteration;
     }
 
-    public selectIteration(iteration: number | null, notify = true): void {
+    public selectIteration(iteration: number | null, notify = true, scrollToStage = true): void {
         if (!this._plan || iteration === null) {
             this._activeIteration = null;
+            this._selectedStageIteration = null;
+            this._selectedStageBlocks.clear();
             this.render();
             if (notify) {
                 this._onSelectStage?.(null, this._plan);
+                this._onSelectStageBlocks?.(null, [], null, this._plan);
             }
             return;
         }
         const trip = this._plan.trips.find((t) => t.iteration === iteration) ?? null;
-        this._activeIteration = trip ? trip.iteration : null;
+        const nextIter = trip ? trip.iteration : null;
+        if (this._selectedStageIteration !== nextIter) {
+            this._selectedStageIteration = null;
+            this._selectedStageBlocks.clear();
+        }
+        this._activeIteration = nextIter;
         if (trip) {
             this._expandedTrips.add(trip.iteration);
         }
         this.render();
+        if (scrollToStage && nextIter !== null) {
+            this._scrollTripIntoView(nextIter);
+        }
         if (notify) {
             this._onSelectStage?.(trip, this._plan);
+            this._onSelectStageBlocks?.(
+                this._selectedStageIteration,
+                Array.from(this._selectedStageBlocks),
+                trip,
+                this._plan,
+            );
+        }
+    }
+
+    private _scrollTripIntoView(iteration: number): void {
+        if (!this._container) return;
+        const listEl = this._container.querySelector<HTMLElement>(`#${this._idPrefix}-trips-list`);
+        const tripEl = this._container.querySelector<HTMLElement>(`.bp-trip[data-bp-trip="${iteration}"]`);
+        if (!listEl || !tripEl) return;
+        const targetTop = Math.max(0, tripEl.offsetTop - listEl.offsetTop - 4);
+        if (typeof listEl.scrollTo === 'function') {
+            listEl.scrollTo({ top: targetTop, behavior: 'smooth' });
+        } else {
+            listEl.scrollTop = targetTop;
+        }
+    }
+
+    public clearStageBlockSelection(notify = true): void {
+        if (this._selectedStageIteration === null && this._selectedStageBlocks.size === 0) {
+            return;
+        }
+        this._selectedStageIteration = null;
+        this._selectedStageBlocks.clear();
+        this.render();
+        if (notify) {
+            const activeTrip = (this._activeIteration !== null && this._plan) ?
+                (this._plan.trips.find((t) => t.iteration === this._activeIteration) ?? null) :
+                null;
+            this._onSelectStageBlocks?.(null, [], activeTrip, this._plan);
         }
     }
 
@@ -121,7 +191,10 @@ export class BuildPlannerView {
         this._plan = null;
         this._expandedTrips = new Set([1]);
         this._activeIteration = null;
+        this._selectedStageIteration = null;
+        this._selectedStageBlocks.clear();
         this._onSelectStage?.(null, null);
+        this._onSelectStageBlocks?.(null, [], null, null);
         this.render();
     }
 
@@ -161,8 +234,17 @@ export class BuildPlannerView {
             .replace(/'/g, '&#039;');
     }
 
-    private _shortBlockLabel(name: string): string {
-        return name.startsWith('minecraft:') ? name.substring(10) : name;
+    private _getBlockDisplayName(name: string): string {
+        return getLocalizedBlockName(name, Localiser.Get.getCurrentLanguage() || 'en-GB');
+    }
+
+    private _renderBlockIconHTML(blockName: string): string {
+        const iconUrl = getBlockIconUrl(blockName);
+        if (iconUrl) {
+            return `<img class="bp-block-icon" src="${iconUrl}" alt="" width="20" height="20" draggable="false" />`;
+        }
+        const swatch = this._getColourHex(blockName);
+        return `<span class="preview-block-swatch" style="background-color: ${swatch};"></span>`;
     }
 
     private _getColourHex(blockName: string): string {
@@ -177,17 +259,6 @@ export class BuildPlannerView {
         return '#7c8594';
     }
 
-    private _getScaffoldOptions(): string[] {
-        const set = new Set<string>(RECOMMENDED_SCAFFOLD_BLOCKS);
-        if (this._plan) {
-            for (const item of this._plan.blockTotals) {
-                if (set.size >= 24) break;
-                set.add(item.blockName);
-            }
-        }
-        return Array.from(set);
-    }
-
     public renderHTML(): string {
         if (!this._plan || this._records.length === 0) {
             return `
@@ -199,29 +270,17 @@ export class BuildPlannerView {
 
         const plan = this._plan;
         const disabledAttr = this._enabled ? '' : 'disabled';
-        const scaffoldOptions = this._getScaffoldOptions();
-        const isKnownScaffoldOption = scaffoldOptions.includes(this._config.scaffoldBlock);
-        const showCustomInput = this._customScaffoldEditing || !isKnownScaffoldOption;
         const customStackCount = Object.keys(this._config.stackSizeOverrides).length;
 
-        const scaffoldOptionsHTML = [
-            ...scaffoldOptions.map((name) => {
-                const selected = !showCustomInput && name === this._config.scaffoldBlock ? 'selected' : '';
-                const defaultTag = name === DEFAULT_SCAFFOLD_BLOCK ? ` (${LOC('build_planner.default_tag')})` : '';
-                return `<option value="${this._escapeHtml(name)}" ${selected}>${this._escapeHtml(this._shortBlockLabel(name) + defaultTag)}</option>`;
-            }),
-            `<option value="__custom__" ${showCustomInput ? 'selected' : ''}>${this._escapeHtml(LOC('build_planner.scaffold_custom_option'))}</option>`,
-        ].join('');
-
         const stackRowsHTML = plan.blockTotals.map((entry) => {
-            const swatch = this._getColourHex(entry.blockName);
+            const displayName = this._getBlockDisplayName(entry.blockName);
+            const titleText = `${displayName} (${entry.blockName})`;
             const isModified = entry.stackSize !== DEFAULT_BLOCK_STACK_SIZE;
             return `
                 <div class="bp-stack-row ${isModified ? 'is-modified' : ''}">
                     <div class="bp-stack-block">
-                        <span class="preview-block-swatch" style="background-color: ${swatch};"></span>
-                        <span class="bp-block-name" title="${this._escapeHtml(entry.blockName)}">${this._escapeHtml(this._shortBlockLabel(entry.blockName))}</span>
-                        ${entry.scaffoldCount > 0 && entry.modelCount === 0 ? `<span class="bp-role-note">${this._escapeHtml(LOC('build_planner.role_scaffold'))}</span>` : ''}
+                        ${this._renderBlockIconHTML(entry.blockName)}
+                        <span class="bp-block-name" title="${this._escapeHtml(titleText)}">${this._escapeHtml(displayName)}</span>
                     </div>
                     <div class="bp-stack-meta">
                         <span class="bp-num-muted">${entry.totalCount.toLocaleString()}</span>
@@ -257,21 +316,19 @@ export class BuildPlannerView {
                 maxY: trip.maxY,
             });
             const reqRowsHTML = trip.requirements.map((req) => {
-                const swatch = this._getColourHex(req.blockName);
+                const displayName = this._getBlockDisplayName(req.blockName);
+                const titleText = `${displayName} (${req.blockName})`;
                 const breakdown = formatStackBreakdown(req.count, req.stackSize);
-                let roleText = '';
-                if (req.scaffoldCount > 0) {
-                    roleText = req.modelCount > 0 ?
-                        LOC('build_planner.role_mixed', { scaffold: req.scaffoldCount }) :
-                        LOC('build_planner.role_scaffold');
-                }
-                const clickableClass = this._onSelectBlock ? 'is-clickable' : '';
+                const isSelectedInThisStage =
+                    this._selectedStageIteration === trip.iteration &&
+                    this._selectedStageBlocks.has(req.blockName);
+                const clickableClass = this._onSelectStageBlocks ? 'is-clickable' : '';
+                const selectedClass = isSelectedInThisStage ? 'is-selected' : '';
                 return `
-                    <div class="bp-req-row ${clickableClass}" data-bp-select-block="${this._escapeHtml(req.blockName)}" title="${this._escapeHtml(req.blockName)}">
+                    <div class="bp-req-row ${clickableClass} ${selectedClass}" data-bp-select-block="${this._escapeHtml(req.blockName)}" data-bp-select-iter="${trip.iteration}" title="${this._escapeHtml(titleText)}">
                         <div class="bp-req-left">
-                            <span class="preview-block-swatch" style="background-color: ${swatch};"></span>
-                            <span class="bp-block-name">${this._escapeHtml(this._shortBlockLabel(req.blockName))}</span>
-                            ${roleText ? `<span class="bp-role-note">${this._escapeHtml(roleText)}</span>` : ''}
+                            ${this._renderBlockIconHTML(req.blockName)}
+                            <span class="bp-block-name">${this._escapeHtml(displayName)}</span>
                         </div>
                         <div class="bp-req-right">
                             <span class="bp-req-stacks">${this._escapeHtml(breakdown)}</span>
@@ -296,7 +353,6 @@ export class BuildPlannerView {
                             <div class="bp-trip-title-group">
                                 <span class="bp-trip-num">#${trip.iteration}</span>
                                 <span class="bp-trip-blocks">${this._escapeHtml(LOC('build_planner.trip_blocks', { count: trip.totalBlocks }))}</span>
-                                ${trip.scaffoldBlocks > 0 ? `<span class="bp-trip-scaffold">+${trip.scaffoldBlocks.toLocaleString()} ${this._escapeHtml(LOC('build_planner.role_scaffold'))}</span>` : ''}
                             </div>
                             <div class="bp-trip-meta-group">
                                 <span class="bp-trip-layers">Y ${trip.minY}–${trip.maxY}</span>
@@ -320,16 +376,6 @@ export class BuildPlannerView {
             `;
         }).join('');
 
-        const airborneCount = plan.floatingComponents > 0 ?
-            plan.floatingComponents :
-            (plan.totalScaffoldBlocks > 0 ? 1 : 0);
-        const floatingSummaryText = (airborneCount > 0 || plan.totalScaffoldBlocks > 0) ?
-            LOC('build_planner.floating_summary', {
-                islands: airborneCount,
-                scaffoldBlocks: plan.totalScaffoldBlocks,
-                block: this._shortBlockLabel(plan.scaffoldBlock),
-            }) :
-            '';
         const freeSlotsHintText = LOC('build_planner.free_slots_hint', {
             free: plan.availableSlots,
             total: plan.totalSlots,
@@ -368,10 +414,6 @@ export class BuildPlannerView {
                     </div>
                 </div>
 
-                ${floatingSummaryText ? `
-                    <div class="bp-floating-note">${this._escapeHtml(floatingSummaryText)}</div>
-                ` : ''}
-
                 <div class="bp-config-grid">
                     <div class="bp-field">
                         <label class="bp-field-label" for="${this._idPrefix}-occupied-slots">
@@ -389,31 +431,6 @@ export class BuildPlannerView {
                                 ${disabledAttr}
                             />
                             <span class="bp-field-hint">${this._escapeHtml(freeSlotsHintText)}</span>
-                        </div>
-                    </div>
-
-                    <div class="bp-field">
-                        <label class="bp-field-label" for="${this._idPrefix}-scaffold-select">
-                            ${this._escapeHtml(LOC('build_planner.scaffold_block_label'))}
-                        </label>
-                        <div class="bp-field-control bp-scaffold-controls">
-                            <select
-                                id="${this._idPrefix}-scaffold-select"
-                                class="bp-select"
-                                ${disabledAttr}
-                            >
-                                ${scaffoldOptionsHTML}
-                            </select>
-                            ${showCustomInput ? `
-                                <input
-                                    id="${this._idPrefix}-scaffold-custom"
-                                    type="text"
-                                    class="bp-text-input"
-                                    placeholder="minecraft:cobblestone"
-                                    value="${this._escapeHtml(this._config.scaffoldBlock)}"
-                                    ${disabledAttr}
-                                />
-                            ` : ''}
                         </div>
                     </div>
                 </div>
@@ -493,7 +510,13 @@ export class BuildPlannerView {
         if (!this._container) {
             return;
         }
+        const prevList = this._container.querySelector<HTMLElement>(`#${this._idPrefix}-trips-list`);
+        const prevScrollTop = prevList ? prevList.scrollTop : 0;
         this._container.innerHTML = this.renderHTML();
+        const nextList = this._container.querySelector<HTMLElement>(`#${this._idPrefix}-trips-list`);
+        if (nextList && prevScrollTop > 0) {
+            nextList.scrollTop = prevScrollTop;
+        }
         this._attachEvents();
     }
 
@@ -504,6 +527,12 @@ export class BuildPlannerView {
         if (this._activeIteration !== null && this._plan) {
             const activeTrip = this._plan.trips.find((t) => t.iteration === this._activeIteration) ?? null;
             this._onSelectStage?.(activeTrip, this._plan);
+            this._onSelectStageBlocks?.(
+                this._selectedStageIteration,
+                Array.from(this._selectedStageBlocks),
+                activeTrip,
+                this._plan,
+            );
         }
     }
 
@@ -514,34 +543,6 @@ export class BuildPlannerView {
                 const parsed = parseInt(occInput.value, 10);
                 this._config.occupiedSlots = normalizeOccupiedSlots(isNaN(parsed) ? this._config.occupiedSlots : parsed);
                 this._persistAndRecompute(true);
-            });
-        }
-
-        const scaffoldSel = document.getElementById(`${this._idPrefix}-scaffold-select`) as HTMLSelectElement | null;
-        if (scaffoldSel) {
-            scaffoldSel.addEventListener('change', () => {
-                if (scaffoldSel.value === '__custom__') {
-                    this._customScaffoldEditing = true;
-                    this.render();
-                    const customInput = document.getElementById(`${this._idPrefix}-scaffold-custom`) as HTMLInputElement | null;
-                    customInput?.focus();
-                    customInput?.select();
-                } else {
-                    this._customScaffoldEditing = false;
-                    this._config.scaffoldBlock = normalizeScaffoldBlockName(scaffoldSel.value);
-                    this._persistAndRecompute(false);
-                }
-            });
-        }
-
-        const scaffoldCustom = document.getElementById(`${this._idPrefix}-scaffold-custom`) as HTMLInputElement | null;
-        if (scaffoldCustom) {
-            scaffoldCustom.addEventListener('change', () => {
-                const val = scaffoldCustom.value.trim();
-                if (val.length > 0) {
-                    this._config.scaffoldBlock = normalizeScaffoldBlockName(val);
-                    this._persistAndRecompute(false);
-                }
             });
         }
 
@@ -669,11 +670,43 @@ export class BuildPlannerView {
                 }
 
                 const reqRow = target.closest<HTMLElement>('[data-bp-select-block]');
-                if (reqRow && this._onSelectBlock) {
+                if (reqRow && this._onSelectStageBlocks && this._plan) {
                     const blockName = reqRow.dataset.bpSelectBlock;
-                    if (blockName) {
-                        this._onSelectBlock(blockName);
+                    const iterRaw = parseInt(reqRow.dataset.bpSelectIter ?? '', 10);
+                    if (!blockName || isNaN(iterRaw)) return;
+                    const trip = this._plan.trips.find((t) => t.iteration === iterRaw) ?? null;
+                    if (!trip) return;
+
+                    const switchingStage = this._activeIteration !== trip.iteration;
+                    if (switchingStage || this._selectedStageIteration !== trip.iteration) {
+                        this._selectedStageIteration = trip.iteration;
+                        this._selectedStageBlocks.clear();
+                        this._selectedStageBlocks.add(blockName);
+                        this._activeIteration = trip.iteration;
+                        this._expandedTrips.add(trip.iteration);
+                        this.render();
+                        if (switchingStage) {
+                            this._scrollTripIntoView(trip.iteration);
+                            this._onSelectStage?.(trip, this._plan);
+                        }
+                    } else {
+                        if (this._selectedStageBlocks.has(blockName)) {
+                            this._selectedStageBlocks.delete(blockName);
+                        } else {
+                            this._selectedStageBlocks.add(blockName);
+                        }
+                        if (this._selectedStageBlocks.size === 0) {
+                            this._selectedStageIteration = null;
+                        }
+                        this.render();
                     }
+
+                    this._onSelectStageBlocks(
+                        this._selectedStageIteration,
+                        Array.from(this._selectedStageBlocks),
+                        trip,
+                        this._plan,
+                    );
                 }
             });
         }
@@ -695,7 +728,7 @@ export class BuildPlannerView {
 
     private _handleCopyPlan(): void {
         if (!this._plan) return;
-        const text = formatBuildPlanText(this._plan, this._structureName);
+        const text = formatBuildPlanText(this._plan, this._structureName, (name) => this._getBlockDisplayName(name));
         const markCopied = () => {
             this._copyJustSucceeded = true;
             const span = document.querySelector(`#${this._idPrefix}-copy span`);
@@ -740,7 +773,7 @@ export class BuildPlannerView {
 
     private _handleSavePlanTxt(): void {
         if (!this._plan) return;
-        const text = formatBuildPlanText(this._plan, this._structureName);
+        const text = formatBuildPlanText(this._plan, this._structureName, (name) => this._getBlockDisplayName(name));
         const base = (this._structureName || 'build_plan').replace(/[^a-zA-Z0-9_\-.]/g, '_');
         download(text, `${base}_trips.txt`);
     }

@@ -1,0 +1,60 @@
+{
+  "minecraftVersion": "26.4.1",
+  "releaseTime": "2026-12-17T14:36:40+00:00",
+  "clientJarSha1": "c51ee711a01fe08367403248f57ab6be85b372ac",
+  "assetIndexId": "36",
+  "assetIndexSha1": "0ce67b61b37acccf33b9851b92095c2b8343f9a9",
+  "ruLangSha1": "6daa46d0e8f5cbaa19d34002cb291ffc48a2a220",
+  "counts": {
+    "blocksTotal": 1318,
+    "blockstates": 1313,
+    "itemsTotal": 1723,
+    "entitiesTotal": 169,
+    "entityTextures": 762,
+    "extractedByPrefix": {
+      "assets/minecraft/blockstates/": 1313,
+      "assets/minecraft/models/": 4267,
+      "assets/minecraft/textures/block/": 1428,
+      "assets/minecraft/textures/colormap/": 3,
+      "assets/minecraft/textures/entity/": 762,
+      "assets/minecraft/textures/item/": 836,
+      "assets/minecraft/textures/painting/": 52,
+      "assets/minecraft/atlases/": 12,
+      "assets/minecraft/equipment/": 45,
+      "assets/minecraft/items/": 1686
+    },
+    "atlasBlocks": 426,
+    "atlasTextures": 454,
+    "atlasSizePx": 1056,
+    "slabsTotal": 106,
+    "stairsTotal": 102,
+    "blockNamesTotal": 1369
+  },
+  "systemBlocksSample": [
+    "air",
+    "barrier",
+    "cave_air",
+    "chain_command_block",
+    "command_block",
+    "end_gateway",
+    "end_portal",
+    "jigsaw",
+    "light",
+    "moving_piston",
+    "nether_portal",
+    "piston_head",
+    "repeating_command_block",
+    "structure_block",
+    "structure_void",
+    "test_block",
+    "test_instance_block",
+    "void_air"
+  ],
+  "layout": {
+    "archive": "res/minecraft/archive/mc-26.4.1-assets.zip",
+    "atlases": "res/minecraft/atlases/",
+    "assets": "res/minecraft/assets/",
+    "catalog": "res/minecraft/catalog/",
+    "legacyBlockIds": "res/block_ids.ts"
+  }
+}

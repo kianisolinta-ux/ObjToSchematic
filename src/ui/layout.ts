@@ -485,7 +485,7 @@ export class UI {
             label: LOC('assign.heading'),
             components: {
                 'textureAtlas': new ComboboxComponent<string>()
-                    .addItem({ displayLocKey: 'assign.components.vanilla', payload: 'vanilla' })
+                    .addItem({ displayLocKey: 'assign.components.vanilla', payload: 'mc-26.4.1' })
                     .setLabel('assign.components.texture_atlas')
                     .setShouldObeyGroupEnables(false),
                 'blockPalette': new PaletteComponent()
@@ -1535,9 +1535,13 @@ export class UI {
         } else {
             this._scaleHudEl?.classList.remove('hide');
             this._scaleHudBinding?.sync();
+            const isCharMode = ArcballCamera.Get.isCharacterMode();
             CharacterPhysicsHUD.Get.sync(
-                ArcballCamera.Get.isCharacterMode(),
+                isCharMode,
                 ArcballCamera.Get.getCharacterState(),
+                isCharMode ? ArcballCamera.Get.getCharacterBlockCoords(Renderer.Get.getGridOffset()) : null,
+                document.getElementById('col-canvas'),
+                false,
             );
         }
         if (this._lastColorChartInspectKey && !Renderer.Get.isColorChartEnabled()) {
