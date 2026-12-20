@@ -214,6 +214,7 @@ export const ALL_VOXELISER_ALGORITHMS: readonly TVoxelisers[] = [
     'flood-solid',
     'heightmap-relief',
     'ncrb',
+    'slab-stair',
 ];
 
 export const ALL_BLOCK_SELECTION_ALGORITHMS: readonly TBlockSelectionAlgorithm[] = [
@@ -228,6 +229,7 @@ export const ALL_BLOCK_SELECTION_ALGORITHMS: readonly TBlockSelectionAlgorithm[]
     'character-statue',
     'dichrome',
     'polychrome',
+    'slab-stair',
 ];
 
 export const ALL_PALETTE_PRESETS: readonly TBuiltinPalettePresetId[] = [

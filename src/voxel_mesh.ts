@@ -76,6 +76,7 @@ export class VoxelMesh {
     private _voxels: Map<number, VoxelRecord>;
     private _linearAccumulators: Map<number, DominantColourCluster>;
     private _dominantClusters: Map<number, DominantColourCluster[]>;
+    private _subVoxelMasks: Map<number, number>;
     private _bounds: Bounds;
     private _voxelMeshParams: TVoxelMeshParams;
 
@@ -83,6 +84,7 @@ export class VoxelMesh {
         this._voxels = new Map();
         this._linearAccumulators = new Map();
         this._dominantClusters = new Map();
+        this._subVoxelMasks = new Map();
         this._bounds = Bounds.getInfiniteBounds();
         this._voxelMeshParams = voxelMeshParams;
         this._recreateBuffer = true;
@@ -98,6 +100,29 @@ export class VoxelMesh {
 
     public getVoxels(): Voxel[] {
         return Array.from(this._voxels.values());
+    }
+
+    public setSubVoxelMaskAtCoords(x: number, y: number, z: number, mask: number): void {
+        const gx = Math.round(x);
+        const gy = Math.round(y);
+        const gz = Math.round(z);
+        this._subVoxelMasks.set(VoxelMesh.hashCoords(gx, gy, gz), mask & 0xff);
+    }
+
+    public getSubVoxelMaskAtCoords(x: number, y: number, z: number): number | undefined {
+        return this._subVoxelMasks.get(VoxelMesh.hashCoords(Math.round(x), Math.round(y), Math.round(z)));
+    }
+
+    public getSubVoxelMaskAt(pos: Vector3): number | undefined {
+        return this._subVoxelMasks.get(VoxelMesh.hashCoords(Math.round(pos.x), Math.round(pos.y), Math.round(pos.z)));
+    }
+
+    public hasSubVoxelData(): boolean {
+        return this._subVoxelMasks.size > 0;
+    }
+
+    public getSubVoxelMaskCount(): number {
+        return this._subVoxelMasks.size;
     }
 
     public isVoxelAtCoords(x: number, y: number, z: number): boolean {
@@ -274,6 +299,16 @@ export class VoxelMesh {
         }
 
         this._voxels = nextVoxels;
+        if (this._subVoxelMasks.size > 0) {
+            const nextMasks = new Map<number, number>();
+            nextVoxels.forEach((_, h) => {
+                const m = this._subVoxelMasks.get(h);
+                if (m !== undefined) {
+                    nextMasks.set(h, m);
+                }
+            });
+            this._subVoxelMasks = nextMasks;
+        }
         this._linearAccumulators.clear();
         this._dominantClusters.clear();
         this._bounds = nextBounds;
@@ -325,6 +360,16 @@ export class VoxelMesh {
         }
 
         this._voxels = nextVoxels;
+        if (this._subVoxelMasks.size > 0) {
+            const nextMasks = new Map<number, number>();
+            nextVoxels.forEach((_, h) => {
+                const m = this._subVoxelMasks.get(h);
+                if (m !== undefined) {
+                    nextMasks.set(h, m);
+                }
+            });
+            this._subVoxelMasks = nextMasks;
+        }
         this._linearAccumulators.clear();
         this._dominantClusters.clear();
         this._bounds = nextBounds;
@@ -372,6 +417,7 @@ export class VoxelMesh {
             if (gz > bMax.z) bMax.z = gz;
         }
         this._voxels = nextVoxels;
+        this._subVoxelMasks.clear();
         this._linearAccumulators.clear();
         this._dominantClusters.clear();
         this._bounds = nextBounds;
@@ -410,6 +456,9 @@ export class VoxelMesh {
                 hash,
                 new VoxelRecord(pos, col, voxel.collisions, voxel.neighbours, voxel.getCachedDichrome()),
             );
+        });
+        this._subVoxelMasks.forEach((mask, hash) => {
+            copy._subVoxelMasks.set(hash, mask);
         });
         return copy;
     }

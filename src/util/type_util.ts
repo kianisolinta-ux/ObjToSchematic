@@ -19,7 +19,8 @@ export type TBlockSelectionAlgorithm =
     | 'palette-quantized'
     | 'hue-preserve'
     | 'texture-smooth'
-    | 'edge-contour';
+    | 'edge-contour'
+    | 'slab-stair';
 
 export type TAxis = 'x' | 'y' | 'z';
 

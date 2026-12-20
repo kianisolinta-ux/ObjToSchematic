@@ -129,6 +129,7 @@ export namespace RenderNextVoxelMeshChunkParams {
         dimensions: Vector3,
         voxelSize: number,
         enableAmbientOcclusion?: boolean,
+        hasSubVoxels?: boolean,
         moreVoxelsToBuffer: boolean,
         isFirstChunk: boolean,
     }

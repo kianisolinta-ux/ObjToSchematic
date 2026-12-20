@@ -1182,6 +1182,7 @@ export class ExperimentalModeManager {
             'flood-solid': 'voxelise.components.flood_solid',
             'heightmap-relief': 'voxelise.components.heightmap_relief',
             'ncrb': 'voxelise.components.ncrb',
+            'slab-stair': 'voxelise.components.slab_stair',
         };
         return map[id] ?? ('voxelise.components.bvh_ray' as TLocalisedKey);
     }
@@ -1212,6 +1213,7 @@ export class ExperimentalModeManager {
             'character-statue': 'assign.components.character_statue',
             'dichrome': 'assign.components.dichrome',
             'polychrome': 'assign.components.polychrome',
+            'slab-stair': 'assign.components.slab_stair',
         };
         return map[id] ?? ('assign.components.ciede2000' as TLocalisedKey);
     }

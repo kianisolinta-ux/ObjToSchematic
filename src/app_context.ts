@@ -837,7 +837,13 @@ export class AppContext {
         // Gather data from the UI to send to the worker
         const components = UI.Get.layout.assign.components;
 
+        const voxeliserAlgorithm = UI.Get.layout.voxelise.components.voxeliser.getValue();
         const blockSelectionAlgorithm = components.blockSelectionAlgorithm.getValue();
+        if ((voxeliserAlgorithm === 'slab-stair') !== (blockSelectionAlgorithm === 'slab-stair')) {
+            AppConsole.warning(LOC('assign.slab_stair_incompatible'));
+            UI.Get.getActionButton(EAction.Assign)?.resetLoading();
+            return false;
+        }
         const isDichrome = blockSelectionAlgorithm === 'dichrome';
         const isPolychrome = blockSelectionAlgorithm === 'polychrome';
         const isMultiBlockWeighted = isDichrome || isPolychrome;

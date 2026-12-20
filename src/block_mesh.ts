@@ -23,6 +23,14 @@ import {
     selectPolychromeBlockIndex,
 } from './polychrome_assigner';
 import { ProgressManager } from './progress';
+import {
+    buildSlabStairFamilies,
+    getAllOpaqueFullAtlasBlocks,
+    isSlabOrStairBlockName,
+    OCTANT_MASK_FULL,
+    selectBestSlabStairBlock,
+    SLAB_STAIR_ALGORITHM,
+} from './slab_stair';
 import { canReplaceInFilterPass, computeEdgeAwareDiffusionFactor, pickBestRetainedBlock, selectRetainedBlockNamesForCap } from './smart_replace';
 import { StatusHandler } from './status';
 import { AppUtil, ColourSpace, TOptional } from './util';
@@ -623,7 +631,120 @@ export class BlockMesh {
         return { darkBlock: blocks[0], lightBlock: blocks[blocks.length - 1] };
     }
 
+    private _assignSlabStairBlocks(blockMeshParams: AssignParams.Input) {
+        const materialFilter = blockMeshParams.materialFilter ?? 'all';
+        const rawPalette = blockMeshParams.blockPalette;
+        // Treat the default full palette (PALETTE_ALL_RELEASE or empty) as "all atlas blocks"
+        // so newer Minecraft 26.4.1 slab/stair families (cherry, bamboo, resin, cinnabar,
+        // sulfur, tuff, calcite, packed ice, pale oak, poplar, snow bricks) are not dropped.
+        const isDefaultFullPalette =
+            rawPalette.length === 0 ||
+            rawPalette.length >= PALETTE_ALL_RELEASE.length - 5;
+
+        let allowedNames: string[] | undefined;
+        if (isDefaultFullPalette) {
+            if (materialFilter !== 'all') {
+                const allAtlasNames = getAllOpaqueFullAtlasBlocks(this._atlas).map((b) => b.name);
+                allowedNames = filterBlockNamesByMaterialStyle(allAtlasNames, materialFilter);
+            } else {
+                allowedNames = undefined;
+            }
+        } else {
+            allowedNames = filterBlockNamesByMaterialStyle(rawPalette, materialFilter);
+        }
+
+        const families = buildSlabStairFamilies(this._atlas, allowedNames);
+        ASSERT(families.length > 0, 'No slab/stair material families are available in the texture atlas');
+        const fallbackFullBlocks = getAllOpaqueFullAtlasBlocks(this._atlas, allowedNames);
+        const familyKeySet = new Set<string>(families.map((f) => f.key));
+
+        this._assignMeta = {
+            algorithm: SLAB_STAIR_ALGORITHM,
+            dithering: 'off',
+            errorWeight: 0,
+            contextualAveraging: blockMeshParams.contextualAveraging,
+            fallable: 'do-nothing',
+            resolution: blockMeshParams.resolution,
+            materialFilter,
+            blockFilter: false,
+            maxBlockTypes: 0,
+            calculateLighting: blockMeshParams.calculateLighting,
+            hasColourGrading:
+                (blockMeshParams.brightnessOffset ?? 0) !== 0 ||
+                (blockMeshParams.saturationOffset ?? 0) !== 0 ||
+                (blockMeshParams.contrastOffset ?? 0) !== 0 ||
+                (blockMeshParams.temperatureOffset ?? 0) !== 0 ||
+                (blockMeshParams.colourStyle !== undefined && blockMeshParams.colourStyle !== 'none'),
+            activePalette: fallbackFullBlocks.length > 0 ?
+                fallbackFullBlocks.map((b) => b.name) :
+                families.map((f) => f.key),
+        };
+        this._blockAssignMeta.clear();
+
+        const voxels = this._voxelMesh.getVoxels();
+        const taskHandle = ProgressManager.Get.start('Assigning');
+        const hasGrading = this._assignMeta.hasColourGrading;
+        const contextualAveraging = blockMeshParams.contextualAveraging;
+
+        for (let i = 0; i < voxels.length; ++i) {
+            if ((i & 511) === 0) {
+                ProgressManager.Get.progress(taskHandle, i / Math.max(1, voxels.length));
+            }
+            const voxel = voxels[i];
+            const baseColour = this._getEffectiveVoxelColour(voxel);
+            const targetColour = hasGrading ? applyColourGrading(baseColour, {
+                brightnessOffset: blockMeshParams.brightnessOffset,
+                saturationOffset: blockMeshParams.saturationOffset,
+                contrastOffset: blockMeshParams.contrastOffset,
+                temperatureOffset: blockMeshParams.temperatureOffset,
+                colourStyle: blockMeshParams.colourStyle,
+                colourStyleStrength: blockMeshParams.colourStyleStrength,
+            }) : baseColour;
+
+            const faceVisibility = contextualAveraging ?
+                this._voxelMesh.getFaceVisibility(voxel.position) :
+                0;
+            const subMask = this._voxelMesh.getSubVoxelMaskAt(voxel.position) ?? OCTANT_MASK_FULL;
+            const picked = selectBestSlabStairBlock(targetColour, subMask, families, {
+                contextualAveraging,
+                faceVisibility,
+                fallbackFullBlocks,
+                familyKeySet,
+                fullFallbackCohesionBonus: 2.0,
+            });
+
+            const blockInfo: BlockInfo = {
+                name: picked.blockName,
+                colour: picked.blockInfo.colour,
+                faces: picked.blockInfo.faces,
+            };
+
+            const hash = voxel.position.hash();
+            this._blocks.set(hash, {
+                voxel,
+                blockInfo,
+            });
+            this._blocksUsed.add(blockInfo.name);
+            this._blockAssignMeta.set(hash, {
+                faceVisibility,
+                isFallableBlocked: false,
+                isGrassBlocked: false,
+            });
+        }
+
+        ProgressManager.Get.end(taskHandle);
+    }
+
     private _assignBlocks(blockMeshParams: AssignParams.Input) {
+        const hasSubVoxels = typeof this._voxelMesh.hasSubVoxelData === 'function' && this._voxelMesh.hasSubVoxelData();
+        const isSlabStairAlgo = blockMeshParams.blockSelectionAlgorithm === SLAB_STAIR_ALGORITHM;
+        ASSERT(
+            hasSubVoxels === isSlabStairAlgo,
+            isSlabStairAlgo ?
+                'Slab/stair block selection requires the slab-stair voxeliser.' :
+                'Slab/stair voxel meshes only support the slab-stair block selection algorithm.',
+        );
+
         const isMultiBlockWeighted =
             blockMeshParams.blockSelectionAlgorithm === 'dichrome' ||
             blockMeshParams.blockSelectionAlgorithm === 'polychrome';
@@ -634,6 +755,11 @@ export class BlockMesh {
         );
         ASSERT(atlas !== undefined, 'Could not load atlas');
         this._atlas = atlas;
+
+        if (isSlabStairAlgo) {
+            this._assignSlabStairBlocks(blockMeshParams);
+            return;
+        }
 
         const hasColourGrading =
             (blockMeshParams.brightnessOffset ?? 0) !== 0 ||
@@ -1690,6 +1816,11 @@ export class BlockMesh {
         const block = this._blocks.get(pos.hash());
         ASSERT(block !== undefined, 'Target block does not exist');
 
+        // Emissive light-source blocks must never replace slabs or stairs.
+        if (isSlabOrStairBlockName(block.blockInfo.name) || this.isTorchBlockName(block.blockInfo.name)) {
+            return false;
+        }
+
         if (blockData !== undefined) {
             block.blockInfo = blockData;
             this._blocksUsed.add(blockData.name);
@@ -1747,8 +1878,10 @@ export class BlockMesh {
     }
 
     private _placeTorch(candidatePos: Vector3): { placed: boolean, position: Vector3 } {
-        // The candidate is the ordinary support block. It must never be replaced.
-        if (!this._blocks.has(candidatePos.hash())) {
+        // The candidate is the ordinary support block. It must never be replaced,
+        // and torches must never be placed on slabs, stairs, or other torches.
+        const supportBlock = this._blocks.get(candidatePos.hash());
+        if (!supportBlock || isSlabOrStairBlockName(supportBlock.blockInfo.name) || this.isTorchBlockName(supportBlock.blockInfo.name)) {
             return { placed: false, position: candidatePos.copy() };
         }
 
@@ -2156,16 +2289,34 @@ export class BlockMesh {
         };
     }
 
+    public isTorchBlockName(name: string): boolean {
+        return name === 'minecraft:torch' ||
+            name === 'minecraft:wall_torch' ||
+            name.startsWith('minecraft:wall_torch[');
+    }
+
+    public isSlabStairMode(): boolean {
+        return this._assignMeta?.algorithm === SLAB_STAIR_ALGORITHM ||
+            (typeof this._voxelMesh.hasSubVoxelData === 'function' && this._voxelMesh.hasSubVoxelData());
+    }
+
+    public isNonLightableBlockAt(pos: Vector3): boolean {
+        const block = this._blocks.get(pos.hash());
+        if (!block) {
+            return true;
+        }
+        return isSlabOrStairBlockName(block.blockInfo.name) || this.isTorchBlockName(block.blockInfo.name);
+    }
+
     public isEmissiveBlock(block: Block) {
         return AppRuntimeConstants.Get.EMISSIVE_BLOCKS.has(block.blockInfo.name);
     }
 
     public isTransparentBlock(block: Block) {
         const name = block.blockInfo.name;
-        const isTorch = name === 'minecraft:torch' ||
-            name === 'minecraft:wall_torch' ||
-            name.startsWith('minecraft:wall_torch[');
-        return isTorch || AppRuntimeConstants.Get.TRANSPARENT_BLOCKS.has(name);
+        return this.isTorchBlockName(name) ||
+            isSlabOrStairBlockName(name) ||
+            AppRuntimeConstants.Get.TRANSPARENT_BLOCKS.has(name);
     }
 
     /*

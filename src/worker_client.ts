@@ -436,6 +436,7 @@ export class WorkerClient {
             dimensions: this._loadedVoxelMesh.getBounds().getDimensions(),
             voxelSize: 1.0 / params.desiredHeight,
             enableAmbientOcclusion: params.enableAmbientOcclusion,
+            hasSubVoxels: this._loadedVoxelMesh.hasSubVoxelData(),
             moreVoxelsToBuffer: buffer.moreVoxelsToBuffer,
             isFirstChunk: isFirstChunk,
         };

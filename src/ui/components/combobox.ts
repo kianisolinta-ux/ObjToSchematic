@@ -223,6 +223,9 @@ export class ComboboxComponent<T> extends ConfigComponent<T, HTMLSelectElement |
 
             opt.addEventListener('click', (e: Event) => {
                 e.stopPropagation();
+                if (opt.dataset.disabled === 'true') {
+                    return;
+                }
                 this._setValue(item.payload);
                 this._updateCustomDisplayText();
                 closeDropdown();
@@ -264,15 +267,29 @@ export class ComboboxComponent<T> extends ConfigComponent<T, HTMLSelectElement |
 
     public setOptionEnabled(index: number, enabled: boolean) {
         if (this._maxVisibleItems === undefined) {
-            const option = UIUtil.getElementById(this._getId() + '-' + index) as HTMLOptionElement;
-            option.disabled = !enabled;
+            const option = document.getElementById(this._getId() + '-' + index) as HTMLOptionElement | null;
+            if (option) {
+                option.disabled = !enabled;
+            }
         } else {
             const opt = document.getElementById(`${this._getId()}-opt-${index}`);
             if (opt) {
+                opt.dataset.disabled = enabled ? 'false' : 'true';
                 opt.style.pointerEvents = enabled ? 'auto' : 'none';
                 opt.style.opacity = enabled ? '1' : '0.4';
             }
         }
+    }
+
+    public setOptionEnabledByPayload(payload: T, enabled: boolean) {
+        const index = this._items.findIndex((item) => item.payload === payload);
+        if (index >= 0) {
+            this.setOptionEnabled(index, enabled);
+        }
+    }
+
+    public getItemPayloads(): ReadonlyArray<T> {
+        return this._items.map((item) => item.payload);
     }
 
     public override _generateInnerHTML() {

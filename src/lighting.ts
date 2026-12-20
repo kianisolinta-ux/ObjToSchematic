@@ -88,15 +88,51 @@ export class BlockMeshLighting {
 
         // Take a snapshot of the original model. Torches added below must not
         // become new supports/candidates during the same pass.
+        const slabStairMode = this._owner.isSlabStairMode();
         const candidateBlocks: Vector3[] = [];
+        const seenCandidates = new Set<number>();
+
+        const pushCandidate = (pos: Vector3) => {
+            const h = pos.hash();
+            if (seenCandidates.has(h)) {
+                return;
+            }
+            if (this._owner.isNonLightableBlockAt(pos)) {
+                return;
+            }
+            seenCandidates.add(h);
+            candidateBlocks.push(pos.copy());
+        };
+
+        const neighborOffsets = [
+            new Vector3(1, 0, 0), new Vector3(-1, 0, 0),
+            new Vector3(0, 1, 0), new Vector3(0, -1, 0),
+            new Vector3(0, 0, 1), new Vector3(0, 0, -1),
+        ];
+
         this._owner.getBlocks().forEach((block) => {
             const position = block.voxel.position;
             if (scope === 'all_surface' && !this._owner.isSurfaceBlock(position)) {
                 return;
             }
-            if (this._getCandidateLightLevel(position, scope) < minimumLightLevel) {
-                candidateBlocks.push(position.copy());
+            if (this._getCandidateLightLevel(position, scope) >= minimumLightLevel) {
+                return;
             }
+
+            if (slabStairMode && this._owner.isNonLightableBlockAt(position)) {
+                // Dark slabs/stairs cannot hold torches or be replaced with emissive
+                // blocks, so nominate the nearest legal full solid block instead.
+                for (const off of neighborOffsets) {
+                    const nPos = Vector3.add(position, off);
+                    if (this._owner.getBlockAt(nPos) && !this._owner.isNonLightableBlockAt(nPos)) {
+                        pushCandidate(nPos);
+                        break;
+                    }
+                }
+                return;
+            }
+
+            pushCandidate(position);
         });
 
         if (placement === 'random') {
@@ -120,6 +156,11 @@ export class BlockMeshLighting {
 
         while (candidateBlocks.length > 0) {
             const candidatePos = candidateBlocks.pop()!;
+
+            // Never place torches on or replace slabs/stairs with emissive blocks.
+            if (this._owner.isNonLightableBlockAt(candidatePos)) {
+                continue;
+            }
 
             // Re-evaluate after every placed torch. A neighbouring source may
             // already have raised this block to the requested threshold.

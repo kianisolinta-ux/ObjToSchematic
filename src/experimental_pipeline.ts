@@ -190,6 +190,16 @@ export function executeAssignBlocksNode(
     voxelMesh: VoxelMesh,
     settings: IAssignBlocksNodeSettings,
 ): BlockMesh {
+    const hasSubVoxels = voxelMesh.hasSubVoxelData();
+    const isSlabStair = settings.blockSelectionAlgorithm === 'slab-stair';
+    if (hasSubVoxels !== isSlabStair) {
+        throw new Error(
+            isSlabStair ?
+                'Slab/stair block selection requires the slab-stair voxeliser.' :
+                'Slab/stair voxel meshes only support the slab-stair block selection algorithm.',
+        );
+    }
+
     const palette = resolveBlockPaletteForAssign(settings);
     const isMultiBlockWeighted =
         settings.blockSelectionAlgorithm === 'dichrome' ||

@@ -1042,30 +1042,30 @@ export class Renderer {
             this._voxelBuffer = [];
         }
 
+        const voxPosData = params.buffer.buffer.voxelPosition.data as Float32Array;
         const posData = params.buffer.buffer.position.data as Float32Array;
         const colData = params.buffer.buffer.colour.data as Float32Array;
-        const numVoxels = posData.length / 72;
-        for (let i = 0; i < numVoxels; ++i) {
+        const numBoxes = Math.floor(posData.length / 72);
+        const hasSubVoxels = Boolean(params.hasSubVoxels);
+        let prevVx = NaN;
+        let prevVy = NaN;
+        let prevVz = NaN;
+        for (let i = 0; i < numBoxes; ++i) {
             const base = i * 72;
-            let minX = Infinity; let maxX = -Infinity;
-            let minY = Infinity; let maxY = -Infinity;
-            let minZ = Infinity; let maxZ = -Infinity;
-            for (let v = 0; v < 24; ++v) {
-                const vx = posData[base + v * 3 + 0];
-                const vy = posData[base + v * 3 + 1];
-                const vz = posData[base + v * 3 + 2];
-                if (vx < minX) minX = vx;
-                if (vx > maxX) maxX = vx;
-                if (vy < minY) minY = vy;
-                if (vy > maxY) maxY = vy;
-                if (vz < minZ) minZ = vz;
-                if (vz > maxZ) maxZ = vz;
+            const vx = Math.round(voxPosData.length >= base + 3 ? voxPosData[base + 0] : posData[base + 0]);
+            const vy = Math.round(voxPosData.length >= base + 3 ? voxPosData[base + 1] : posData[base + 1]);
+            const vz = Math.round(voxPosData.length >= base + 3 ? voxPosData[base + 2] : posData[base + 2]);
+            if (vx === prevVx && vy === prevVy && vz === prevVz) {
+                continue;
             }
+            prevVx = vx;
+            prevVy = vy;
+            prevVz = vz;
             const cBase = i * 96;
             this._voxelEditGrid.setVoxel(
-                Math.round((minX + maxX) * 0.5),
-                Math.round((minY + maxY) * 0.5),
-                Math.round((minZ + maxZ) * 0.5),
+                vx,
+                vy,
+                vz,
                 {
                     r: colData[cBase + 0],
                     g: colData[cBase + 1],
@@ -1079,7 +1079,14 @@ export class Renderer {
         this._allVoxelChunks = !params.moreVoxelsToBuffer;
         this._voxelSize = params.voxelSize;
 
-        if (params.moreVoxelsToBuffer) {
+        if (hasSubVoxels) {
+            // Keep real slab, stair (2-box L-shape), and full-block WebGL buffers directly;
+            // _rebuildSpatialVoxelChunks only generates plain 1x1x1 cubes and would wipe out relief.
+            this._voxelBuffer?.push(twgl.createBufferInfoFromArrays(this._gl, params.buffer.buffer));
+            if (!params.moreVoxelsToBuffer && this._colourToneMode === 'monochrome') {
+                this._ensureVoxelMonochromeCache();
+            }
+        } else if (params.moreVoxelsToBuffer) {
             this._voxelBuffer?.push(twgl.createBufferInfoFromArrays(this._gl, params.buffer.buffer));
         } else {
             this._disposeRawVoxelBuffers();

@@ -9,6 +9,13 @@ import { OcclusionManager } from './occlusion';
 import { ProgressManager } from './progress';
 import { AttributeData } from './render_buffer';
 import { computeVoxelOutwardNormalFromVisibility } from './scene_lights';
+import {
+    classifySubVoxelShape,
+    getBlockRenderBoxes,
+    getRenderBoxesForShape,
+    isSlabOrStairBlockName,
+    OCTANT_MASK_FULL,
+} from './slab_stair';
 import { AppUtil } from './util';
 import { ASSERT } from './util/error_util';
 import { Vector3 } from './vector';
@@ -82,74 +89,183 @@ export class ChunkedBufferGenerator {
         ASSERT(voxelsStartIndex < numTotalVoxels, 'Invalid voxel start index');
 
         const numBufferVoxels = voxelsEndIndex - voxelsStartIndex;
-        const newBuffer: TVoxelMeshBuffer = BufferGenerator.createVoxelMeshBuffer(numBufferVoxels);
-
         const cube: AttributeData = GeometryTemplates.getBoxBufferData(new Vector3(0, 0, 0));
         const voxels = voxelMesh.getVoxels();
+        const hasSubVoxels = typeof voxelMesh.hasSubVoxelData === 'function' && voxelMesh.hasSubVoxelData();
 
-        // Build position and voxelPosition buffers
+        if (!hasSubVoxels) {
+            const newBuffer: TVoxelMeshBuffer = BufferGenerator.createVoxelMeshBuffer(numBufferVoxels);
+
+            // Build position and voxelPosition buffers
+            for (let i = 0; i < numBufferVoxels; ++i) {
+                const voxel = voxels[i + voxelsStartIndex];
+                const voxelPositionArray = voxel.position.toArray();
+
+                for (let j = 0; j < AppConstants.VoxelMeshBufferComponentOffsets.POSITION; ++j) {
+                    newBuffer.position.data[i * AppConstants.VoxelMeshBufferComponentOffsets.POSITION + j] = cube.custom.position[j] + voxelPositionArray[j % 3];
+                }
+
+                newBuffer.voxelPosition.data[i * 72 + 0] = voxelPositionArray[0];
+                newBuffer.voxelPosition.data[i * 72 + 1] = voxelPositionArray[1];
+                newBuffer.voxelPosition.data[i * 72 + 2] = voxelPositionArray[2];
+                AppUtil.Array.repeatedFill(newBuffer.voxelPosition.data, i * 72, 3, 24);
+
+                const faceVis = voxelMesh.getFaceVisibility(voxel.position);
+                const surfNorm = computeVoxelOutwardNormalFromVisibility(faceVis);
+                newBuffer.voxelSurfaceNormal.data[i * 72 + 0] = surfNorm[0];
+                newBuffer.voxelSurfaceNormal.data[i * 72 + 1] = surfNorm[1];
+                newBuffer.voxelSurfaceNormal.data[i * 72 + 2] = surfNorm[2];
+                AppUtil.Array.repeatedFill(newBuffer.voxelSurfaceNormal.data, i * 72, 3, 24);
+            }
+
+            // Build colour buffer
+            for (let i = 0; i < numBufferVoxels; ++i) {
+                const voxel = voxels[i + voxelsStartIndex];
+                newBuffer.colour.data[i * 96 + 0] = voxel.colour.r;
+                newBuffer.colour.data[i * 96 + 1] = voxel.colour.g;
+                newBuffer.colour.data[i * 96 + 2] = voxel.colour.b;
+                newBuffer.colour.data[i * 96 + 3] = voxel.colour.a;
+
+                AppUtil.Array.repeatedFill(newBuffer.colour.data, i * 96, 4, 24);
+            }
+
+            // Build normal buffer
+            {
+                newBuffer.normal.data.set(cube.custom.normal, 0);
+                AppUtil.Array.repeatedFill(newBuffer.normal.data, 0, 72, numBufferVoxels);
+            }
+
+            // Build texcoord buffer
+            {
+                newBuffer.texcoord.data.set(cube.custom.texcoord, 0);
+                AppUtil.Array.repeatedFill(newBuffer.texcoord.data, 0, 48, numBufferVoxels);
+            }
+
+            // Build indices buffer
+            for (let i = 0; i < numBufferVoxels; ++i) {
+                for (let j = 0; j < AppConstants.VoxelMeshBufferComponentOffsets.INDICES; ++j) {
+                    newBuffer.indices.data[i * AppConstants.VoxelMeshBufferComponentOffsets.INDICES + j] = cube.indices[j] + (i * AppConstants.INDICES_PER_VOXEL);
+                }
+            }
+
+            // Build occlusion buffer
+            if (params.enableAmbientOcclusion) {
+                const voxelOcclusionArray = new Float32Array(96);
+
+                for (let i = 0; i < numBufferVoxels; ++i) {
+                    const voxel = voxels[i + voxelsStartIndex];
+                    OcclusionManager.Get.getOcclusions(voxelOcclusionArray, voxel.position, voxelMesh);
+
+                    newBuffer.occlusion.data.set(voxelOcclusionArray, i * AppConstants.VoxelMeshBufferComponentOffsets.OCCLUSION);
+                }
+            }
+
+            return {
+                buffer: newBuffer,
+                numElements: newBuffer.indices.data.length,
+                moreVoxelsToBuffer: voxelsEndIndex !== numTotalVoxels,
+                progress: voxelsStartIndex / numTotalVoxels,
+            };
+        }
+
+        // Sub-voxel mode: render true slab, stair (2-box L-shape), and full-block relief
+        // matching the block mesh geometry 1-to-1.
+        const voxelBoxes = new Array<ReadonlyArray<{ minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number }>>(numBufferVoxels);
+        let totalBoxes = 0;
+        for (let i = 0; i < numBufferVoxels; ++i) {
+            const voxel = voxels[i + voxelsStartIndex];
+            const mask = voxelMesh.getSubVoxelMaskAt(voxel.position) ?? OCTANT_MASK_FULL;
+            const shape = classifySubVoxelShape(mask, { allowSlab: true, allowStair: true });
+            const boxes = getRenderBoxesForShape(shape);
+            voxelBoxes[i] = boxes;
+            totalBoxes += boxes.length;
+        }
+
+        const newBuffer: TVoxelMeshBuffer = BufferGenerator.createVoxelMeshBuffer(totalBoxes);
+        const voxelOcclusionArray = params.enableAmbientOcclusion ? new Float32Array(96) : undefined;
+        let boxCursor = 0;
+
         for (let i = 0; i < numBufferVoxels; ++i) {
             const voxel = voxels[i + voxelsStartIndex];
             const voxelPositionArray = voxel.position.toArray();
-
-            for (let j = 0; j < AppConstants.VoxelMeshBufferComponentOffsets.POSITION; ++j) {
-                newBuffer.position.data[i * AppConstants.VoxelMeshBufferComponentOffsets.POSITION + j] = cube.custom.position[j] + voxelPositionArray[j % 3];
-            }
-
-            newBuffer.voxelPosition.data[i * 72 + 0] = voxelPositionArray[0];
-            newBuffer.voxelPosition.data[i * 72 + 1] = voxelPositionArray[1];
-            newBuffer.voxelPosition.data[i * 72 + 2] = voxelPositionArray[2];
-            AppUtil.Array.repeatedFill(newBuffer.voxelPosition.data, i * 72, 3, 24);
-
             const faceVis = voxelMesh.getFaceVisibility(voxel.position);
             const surfNorm = computeVoxelOutwardNormalFromVisibility(faceVis);
-            newBuffer.voxelSurfaceNormal.data[i * 72 + 0] = surfNorm[0];
-            newBuffer.voxelSurfaceNormal.data[i * 72 + 1] = surfNorm[1];
-            newBuffer.voxelSurfaceNormal.data[i * 72 + 2] = surfNorm[2];
-            AppUtil.Array.repeatedFill(newBuffer.voxelSurfaceNormal.data, i * 72, 3, 24);
-        }
+            const boxes = voxelBoxes[i];
+            const isFullCube = boxes.length === 1 &&
+                boxes[0].minY === -0.5 && boxes[0].maxY === 0.5 &&
+                boxes[0].minX === -0.5 && boxes[0].maxX === 0.5 &&
+                boxes[0].minZ === -0.5 && boxes[0].maxZ === 0.5;
 
-        // Build colour buffer
-        for (let i = 0; i < numBufferVoxels; ++i) {
-            const voxel = voxels[i + voxelsStartIndex];
-            newBuffer.colour.data[i * 96 + 0] = voxel.colour.r;
-            newBuffer.colour.data[i * 96 + 1] = voxel.colour.g;
-            newBuffer.colour.data[i * 96 + 2] = voxel.colour.b;
-            newBuffer.colour.data[i * 96 + 3] = voxel.colour.a;
-
-            AppUtil.Array.repeatedFill(newBuffer.colour.data, i * 96, 4, 24);
-        }
-
-        // Build normal buffer
-        {
-            newBuffer.normal.data.set(cube.custom.normal, 0);
-            AppUtil.Array.repeatedFill(newBuffer.normal.data, 0, 72, numBufferVoxels);
-        }
-
-        // Build texcoord buffer
-        {
-            newBuffer.texcoord.data.set(cube.custom.texcoord, 0);
-            AppUtil.Array.repeatedFill(newBuffer.texcoord.data, 0, 48, numBufferVoxels);
-        }
-
-
-        // Build indices buffer
-        for (let i = 0; i < numBufferVoxels; ++i) {
-            for (let j = 0; j < AppConstants.VoxelMeshBufferComponentOffsets.INDICES; ++j) {
-                newBuffer.indices.data[i * AppConstants.VoxelMeshBufferComponentOffsets.INDICES + j] = cube.indices[j] + (i * AppConstants.INDICES_PER_VOXEL);
-            }
-        }
-
-        // Build occlusion buffer
-        if (params.enableAmbientOcclusion) {
-            const voxelOcclusionArray = new Float32Array(96);
-
-            for (let i = 0; i < numBufferVoxels; ++i) {
-                const voxel = voxels[i + voxelsStartIndex];
+            if (voxelOcclusionArray && isFullCube) {
                 OcclusionManager.Get.getOcclusions(voxelOcclusionArray, voxel.position, voxelMesh);
-
-                newBuffer.occlusion.data.set(voxelOcclusionArray, i * AppConstants.VoxelMeshBufferComponentOffsets.OCCLUSION);
             }
+
+            for (let b = 0; b < boxes.length; ++b) {
+                const box = boxes[b];
+                const outBox = boxCursor + b;
+                const spanX = box.maxX - box.minX;
+                const spanY = box.maxY - box.minY;
+                const spanZ = box.maxZ - box.minZ;
+
+                for (let vIdx = 0; vIdx < 24; ++vIdx) {
+                    const j = vIdx * 3;
+                    const target = outBox * 72 + j;
+                    const lx = box.minX + (cube.custom.position[j + 0] + 0.5) * spanX;
+                    const ly = box.minY + (cube.custom.position[j + 1] + 0.5) * spanY;
+                    const lz = box.minZ + (cube.custom.position[j + 2] + 0.5) * spanZ;
+
+                    newBuffer.position.data[target + 0] = voxelPositionArray[0] + lx;
+                    newBuffer.position.data[target + 1] = voxelPositionArray[1] + ly;
+                    newBuffer.position.data[target + 2] = voxelPositionArray[2] + lz;
+
+                    const nx = cube.custom.normal[j + 0];
+                    const ny = cube.custom.normal[j + 1];
+                    const nz = cube.custom.normal[j + 2];
+                    newBuffer.normal.data[target + 0] = nx;
+                    newBuffer.normal.data[target + 1] = ny;
+                    newBuffer.normal.data[target + 2] = nz;
+
+                    const uvTarget = outBox * 48 + vIdx * 2;
+                    if (Math.abs(nx) > 0.5) {
+                        newBuffer.texcoord.data[uvTarget + 0] = lz + 0.5;
+                        newBuffer.texcoord.data[uvTarget + 1] = ly + 0.5;
+                    } else if (Math.abs(ny) > 0.5) {
+                        newBuffer.texcoord.data[uvTarget + 0] = lx + 0.5;
+                        newBuffer.texcoord.data[uvTarget + 1] = lz + 0.5;
+                    } else {
+                        newBuffer.texcoord.data[uvTarget + 0] = lx + 0.5;
+                        newBuffer.texcoord.data[uvTarget + 1] = ly + 0.5;
+                    }
+                }
+
+                newBuffer.voxelPosition.data[outBox * 72 + 0] = voxelPositionArray[0];
+                newBuffer.voxelPosition.data[outBox * 72 + 1] = voxelPositionArray[1];
+                newBuffer.voxelPosition.data[outBox * 72 + 2] = voxelPositionArray[2];
+                AppUtil.Array.repeatedFill(newBuffer.voxelPosition.data, outBox * 72, 3, 24);
+
+                newBuffer.voxelSurfaceNormal.data[outBox * 72 + 0] = surfNorm[0];
+                newBuffer.voxelSurfaceNormal.data[outBox * 72 + 1] = surfNorm[1];
+                newBuffer.voxelSurfaceNormal.data[outBox * 72 + 2] = surfNorm[2];
+                AppUtil.Array.repeatedFill(newBuffer.voxelSurfaceNormal.data, outBox * 72, 3, 24);
+
+                newBuffer.colour.data[outBox * 96 + 0] = voxel.colour.r;
+                newBuffer.colour.data[outBox * 96 + 1] = voxel.colour.g;
+                newBuffer.colour.data[outBox * 96 + 2] = voxel.colour.b;
+                newBuffer.colour.data[outBox * 96 + 3] = voxel.colour.a;
+                AppUtil.Array.repeatedFill(newBuffer.colour.data, outBox * 96, 4, 24);
+
+                const indexBase = outBox * AppConstants.VoxelMeshBufferComponentOffsets.INDICES;
+                const vertOffset = outBox * AppConstants.INDICES_PER_VOXEL;
+                for (let j = 0; j < AppConstants.VoxelMeshBufferComponentOffsets.INDICES; ++j) {
+                    newBuffer.indices.data[indexBase + j] = cube.indices[j] + vertOffset;
+                }
+
+                if (voxelOcclusionArray) {
+                    newBuffer.occlusion.data.set(voxelOcclusionArray, outBox * AppConstants.VoxelMeshBufferComponentOffsets.OCCLUSION);
+                }
+            }
+
+            boxCursor += boxes.length;
         }
 
         return {
@@ -217,13 +333,30 @@ export class ChunkedBufferGenerator {
             sourceGeometry.normal.data.length >= requiredNormalComponents &&
             sourceGeometry.indices.data.length >= requiredIndexComponents;
 
+        let hasSpecialGeometry = false;
+        const boxesPerBlock = new Uint8Array(numBufferBlocks);
+        let totalBoxes = 0;
+        for (let i = 0; i < numBufferBlocks; ++i) {
+            const name = blocks[blocksStartIndex + i].blockInfo.name;
+            const isTorch = name === 'minecraft:torch' || name.startsWith('minecraft:wall_torch[facing=');
+            if (isTorch) {
+                hasSpecialGeometry = true;
+                boxesPerBlock[i] = 1;
+                totalBoxes += 1;
+            } else if (isSlabOrStairBlockName(name)) {
+                hasSpecialGeometry = true;
+                const count = getBlockRenderBoxes(name).length;
+                boxesPerBlock[i] = count;
+                totalBoxes += count;
+            } else {
+                boxesPerBlock[i] = 1;
+                totalBoxes += 1;
+            }
+        }
+
         if (chunkAlignedWithVoxels && sourceGeometry) {
-            for (let i = 0; i < numBufferBlocks; ++i) {
-                const name = blocks[blocksStartIndex + i].blockInfo.name;
-                if (name === 'minecraft:torch' || name.startsWith('minecraft:wall_torch[facing=')) {
-                    chunkAlignedWithVoxels = false;
-                    break;
-                }
+            if (hasSpecialGeometry) {
+                chunkAlignedWithVoxels = false;
             }
             if (chunkAlignedWithVoxels && numBufferBlocks > 0) {
                 const sampleIndices = [0, Math.floor(numBufferBlocks / 2), numBufferBlocks - 1];
@@ -244,129 +377,164 @@ export class ChunkedBufferGenerator {
 
         const canReuseVoxelGeometry = chunkAlignedWithVoxels;
         const newBuffer = BufferGenerator.createBlockMeshBuffer(
-            numBufferBlocks,
+            canReuseVoxelGeometry ? numBufferBlocks : totalBoxes,
             canReuseVoxelGeometry ? sourceGeometry : undefined,
         );
 
-        if (!canReuseVoxelGeometry) {
-            const cube = GeometryTemplates.getBoxBufferData(new Vector3(0, 0, 0));
-            for (let i = 0; i < numBufferBlocks; ++i) {
-                const block = blocks[blocksStartIndex + i];
-                const blockPos = block.voxel.position;
-                const name = block.blockInfo.name;
-                const wallFacing = name.startsWith('minecraft:wall_torch[facing=') ?
-                    name.substring('minecraft:wall_torch[facing='.length, name.length - 1) : undefined;
-                const isFloorTorch = name === 'minecraft:torch';
-                const isWallTorch = wallFacing === 'north' || wallFacing === 'south' ||
-                    wallFacing === 'east' || wallFacing === 'west';
-
-                if (!isFloorTorch && !isWallTorch) {
-                    for (let j = 0; j < 72; j += 3) {
-                        const target = i * 72 + j;
-                        newBuffer.position.data[target + 0] = cube.custom.position[j + 0] + blockPos.x;
-                        newBuffer.position.data[target + 1] = cube.custom.position[j + 1] + blockPos.y;
-                        newBuffer.position.data[target + 2] = cube.custom.position[j + 2] + blockPos.z;
-                    }
-                    continue;
-                }
-
-                // Official Minecraft 26.4.1 template_torch.json / template_torch_wall.json dimensions:
-                // from [7, 0, 7] to [9, 10, 9] (2×10×2 px), wall tilt 22.5° from origin [0, 3.5, 8].
-                let axisX = 0;
-                let axisY = 1;
-                let axisZ = 0;
-                let acrossX = 1;
-                const acrossY = 0;
-                let acrossZ = 0;
-                const stemLength = 10 / 16;
-                const stemWidth = 2 / 16;
-                let centreX = blockPos.x;
-                let centreY = blockPos.y - 0.5 + stemLength / 2;
-                let centreZ = blockPos.z;
-
-                if (isWallTorch) {
-                    let outwardX = 0;
-                    let outwardZ = 0;
-                    if (wallFacing === 'north') outwardZ = -1;
-                    if (wallFacing === 'south') outwardZ = 1;
-                    if (wallFacing === 'east') outwardX = 1;
-                    if (wallFacing === 'west') outwardX = -1;
-
-                    const tiltRad = Math.PI / 8; // 22.5°
-                    const sinTilt = Math.sin(tiltRad);
-                    const cosTilt = Math.cos(tiltRad);
-                    axisX = outwardX * sinTilt;
-                    axisY = cosTilt;
-                    axisZ = outwardZ * sinTilt;
-                    acrossX = -outwardZ;
-                    acrossZ = outwardX;
-                    centreX = blockPos.x - outwardX * 0.5 + axisX * (stemLength / 2);
-                    centreY = blockPos.y - 0.5 + (3.5 / 16) + axisY * (stemLength / 2);
-                    centreZ = blockPos.z - outwardZ * 0.5 + axisZ * (stemLength / 2);
-                }
-
-                // The third basis vector completes the rotated local coordinate frame.
-                const depthX = acrossY * axisZ - acrossZ * axisY;
-                const depthY = acrossZ * axisX - acrossX * axisZ;
-                const depthZ = acrossX * axisY - acrossY * axisX;
-
-                for (let j = 0; j < 72; j += 3) {
-                    const target = i * 72 + j;
-                    const localX = cube.custom.position[j + 0];
-                    const localY = cube.custom.position[j + 1];
-                    const localZ = cube.custom.position[j + 2];
-
-                    newBuffer.position.data[target + 0] = centreX +
-                        acrossX * localX * stemWidth + axisX * localY * stemLength + depthX * localZ * stemWidth;
-                    newBuffer.position.data[target + 1] = centreY +
-                        axisY * localY * stemLength + depthY * localZ * stemWidth;
-                    newBuffer.position.data[target + 2] = centreZ +
-                        acrossZ * localX * stemWidth + axisZ * localY * stemLength + depthZ * localZ * stemWidth;
-
-                    const normalX = cube.custom.normal[j + 0];
-                    const normalY = cube.custom.normal[j + 1];
-                    const normalZ = cube.custom.normal[j + 2];
-                    newBuffer.normal.data[target + 0] = acrossX * normalX + axisX * normalY + depthX * normalZ;
-                    newBuffer.normal.data[target + 1] = axisY * normalY + depthY * normalZ;
-                    newBuffer.normal.data[target + 2] = acrossZ * normalX + axisZ * normalY + depthZ * normalZ;
-                }
-
-                // Map exact official 26.4.1 torch.png (16×16) UVs per cube face.
-                // Inset slightly so GL_NEAREST never samples adjacent transparent texels on quad edges.
-                const uvEps = 0.0005;
-                const uvMinU = 7 / 16 + uvEps;
-                const uvMaxU = 9 / 16 - uvEps;
-                for (let f = 0; f < AppConstants.FACES_PER_VOXEL; ++f) {
-                    const uvMinV = (f === 3 ? 13 : 6) / 16 + uvEps;
-                    const uvMaxV = (f === 2 ? 8 : f === 3 ? 15 : 16) / 16 - uvEps;
-                    for (let v = 0; v < AppConstants.VERTICES_PER_FACE; ++v) {
-                        const localIdx = f * 8 + v * 2;
-                        const srcU = cube.custom.texcoord[localIdx + 0];
-                        const srcV = cube.custom.texcoord[localIdx + 1];
-                        const dstIdx = i * 48 + localIdx;
-                        newBuffer.texcoord.data[dstIdx + 0] = uvMinU + srcU * (uvMaxU - uvMinU);
-                        newBuffer.texcoord.data[dstIdx + 1] = uvMinV + srcV * (uvMaxV - uvMinV);
-                    }
-                }
-            }
-        }
-
+        const cube = !canReuseVoxelGeometry ? GeometryTemplates.getBoxBufferData(new Vector3(0, 0, 0)) : undefined;
         const faceOrder = ['north', 'south', 'up', 'down', 'east', 'west'];
-        let insertIndex = 0;
-        let lightingInsertIndex = 0;
-        let colourErrorInsertIndex = 0;
         const assignMeta = blockMesh.getAssignMeta?.();
         const contextualAveraging = assignMeta?.contextualAveraging ?? true;
         const inspectEntries: TBlockInspectChunkEntry[] = [];
 
+        let boxCursor = 0;
         for (let i = 0; i < numBufferBlocks; ++i) {
             const blockIndex = i + blocksStartIndex;
-            const blockPos = blocks[blockIndex].voxel.position;
+            const block = blocks[blockIndex];
+            const blockPos = block.voxel.position;
             const blockLighting = blockMesh.getBlockLighting(blockPos);
-            const voxelColour = blockMesh.getTargetVoxelColour?.(blocks[blockIndex].voxel) ?? blocks[blockIndex].voxel.colour;
-            const blockData = blocks[blockIndex].blockInfo;
-            const isTorchBlock = blockData.name === 'minecraft:torch' ||
-                blockData.name.startsWith('minecraft:wall_torch[facing=');
+            const voxelColour = blockMesh.getTargetVoxelColour?.(block.voxel) ?? block.voxel.colour;
+            const blockData = block.blockInfo;
+            const name = blockData.name;
+            const wallFacing = name.startsWith('minecraft:wall_torch[facing=') ?
+                name.substring('minecraft:wall_torch[facing='.length, name.length - 1) : undefined;
+            const isFloorTorch = name === 'minecraft:torch';
+            const isWallTorch = wallFacing === 'north' || wallFacing === 'south' ||
+                wallFacing === 'east' || wallFacing === 'west';
+            const isTorchBlock = isFloorTorch || isWallTorch;
+            const isSlabOrStair = !isTorchBlock && isSlabOrStairBlockName(name);
+            const numBoxes = canReuseVoxelGeometry ? 1 : boxesPerBlock[i];
+
+            if (!canReuseVoxelGeometry && cube) {
+                if (isTorchBlock) {
+                    const outBox = boxCursor;
+                    // Official Minecraft 26.4.1 template_torch.json / template_torch_wall.json dimensions:
+                    // from [7, 0, 7] to [9, 10, 9] (2×10×2 px), wall tilt 22.5° from origin [0, 3.5, 8].
+                    let axisX = 0;
+                    let axisY = 1;
+                    let axisZ = 0;
+                    let acrossX = 1;
+                    const acrossY = 0;
+                    let acrossZ = 0;
+                    const stemLength = 10 / 16;
+                    const stemWidth = 2 / 16;
+                    let centreX = blockPos.x;
+                    let centreY = blockPos.y - 0.5 + stemLength / 2;
+                    let centreZ = blockPos.z;
+
+                    if (isWallTorch) {
+                        let outwardX = 0;
+                        let outwardZ = 0;
+                        if (wallFacing === 'north') outwardZ = -1;
+                        if (wallFacing === 'south') outwardZ = 1;
+                        if (wallFacing === 'east') outwardX = 1;
+                        if (wallFacing === 'west') outwardX = -1;
+
+                        const tiltRad = Math.PI / 8; // 22.5°
+                        const sinTilt = Math.sin(tiltRad);
+                        const cosTilt = Math.cos(tiltRad);
+                        axisX = outwardX * sinTilt;
+                        axisY = cosTilt;
+                        axisZ = outwardZ * sinTilt;
+                        acrossX = -outwardZ;
+                        acrossZ = outwardX;
+                        centreX = blockPos.x - outwardX * 0.5 + axisX * (stemLength / 2);
+                        centreY = blockPos.y - 0.5 + (3.5 / 16) + axisY * (stemLength / 2);
+                        centreZ = blockPos.z - outwardZ * 0.5 + axisZ * (stemLength / 2);
+                    }
+
+                    const depthX = acrossY * axisZ - acrossZ * axisY;
+                    const depthY = acrossZ * axisX - acrossX * axisZ;
+                    const depthZ = acrossX * axisY - acrossY * axisX;
+
+                    for (let j = 0; j < 72; j += 3) {
+                        const target = outBox * 72 + j;
+                        const localX = cube.custom.position[j + 0];
+                        const localY = cube.custom.position[j + 1];
+                        const localZ = cube.custom.position[j + 2];
+
+                        newBuffer.position.data[target + 0] = centreX +
+                            acrossX * localX * stemWidth + axisX * localY * stemLength + depthX * localZ * stemWidth;
+                        newBuffer.position.data[target + 1] = centreY +
+                            axisY * localY * stemLength + depthY * localZ * stemWidth;
+                        newBuffer.position.data[target + 2] = centreZ +
+                            acrossZ * localX * stemWidth + axisZ * localY * stemLength + depthZ * localZ * stemWidth;
+
+                        const normalX = cube.custom.normal[j + 0];
+                        const normalY = cube.custom.normal[j + 1];
+                        const normalZ = cube.custom.normal[j + 2];
+                        newBuffer.normal.data[target + 0] = acrossX * normalX + axisX * normalY + depthX * normalZ;
+                        newBuffer.normal.data[target + 1] = axisY * normalY + depthY * normalZ;
+                        newBuffer.normal.data[target + 2] = acrossZ * normalX + axisZ * normalY + depthZ * normalZ;
+                    }
+
+                    const uvEps = 0.0005;
+                    const uvMinU = 7 / 16 + uvEps;
+                    const uvMaxU = 9 / 16 - uvEps;
+                    for (let f = 0; f < AppConstants.FACES_PER_VOXEL; ++f) {
+                        const uvMinV = (f === 3 ? 13 : 6) / 16 + uvEps;
+                        const uvMaxV = (f === 2 ? 8 : f === 3 ? 15 : 16) / 16 - uvEps;
+                        for (let v = 0; v < AppConstants.VERTICES_PER_FACE; ++v) {
+                            const localIdx = f * 8 + v * 2;
+                            const srcU = cube.custom.texcoord[localIdx + 0];
+                            const srcV = cube.custom.texcoord[localIdx + 1];
+                            const dstIdx = outBox * 48 + localIdx;
+                            newBuffer.texcoord.data[dstIdx + 0] = uvMinU + srcU * (uvMaxU - uvMinU);
+                            newBuffer.texcoord.data[dstIdx + 1] = uvMinV + srcV * (uvMaxV - uvMinV);
+                        }
+                    }
+                } else if (isSlabOrStair) {
+                    const boxes = getBlockRenderBoxes(name);
+                    for (let b = 0; b < boxes.length; ++b) {
+                        const box = boxes[b];
+                        const outBox = boxCursor + b;
+                        const spanX = box.maxX - box.minX;
+                        const spanY = box.maxY - box.minY;
+                        const spanZ = box.maxZ - box.minZ;
+
+                        for (let vIdx = 0; vIdx < 24; ++vIdx) {
+                            const j = vIdx * 3;
+                            const target = outBox * 72 + j;
+                            const lx = box.minX + (cube.custom.position[j + 0] + 0.5) * spanX;
+                            const ly = box.minY + (cube.custom.position[j + 1] + 0.5) * spanY;
+                            const lz = box.minZ + (cube.custom.position[j + 2] + 0.5) * spanZ;
+
+                            newBuffer.position.data[target + 0] = blockPos.x + lx;
+                            newBuffer.position.data[target + 1] = blockPos.y + ly;
+                            newBuffer.position.data[target + 2] = blockPos.z + lz;
+
+                            const nx = cube.custom.normal[j + 0];
+                            const ny = cube.custom.normal[j + 1];
+                            const nz = cube.custom.normal[j + 2];
+                            newBuffer.normal.data[target + 0] = nx;
+                            newBuffer.normal.data[target + 1] = ny;
+                            newBuffer.normal.data[target + 2] = nz;
+
+                            // Crop atlas tile UVs cleanly to the box's physical sub-region
+                            const uvTarget = outBox * 48 + vIdx * 2;
+                            if (Math.abs(nx) > 0.5) {
+                                newBuffer.texcoord.data[uvTarget + 0] = lz + 0.5;
+                                newBuffer.texcoord.data[uvTarget + 1] = ly + 0.5;
+                            } else if (Math.abs(ny) > 0.5) {
+                                newBuffer.texcoord.data[uvTarget + 0] = lx + 0.5;
+                                newBuffer.texcoord.data[uvTarget + 1] = lz + 0.5;
+                            } else {
+                                newBuffer.texcoord.data[uvTarget + 0] = lx + 0.5;
+                                newBuffer.texcoord.data[uvTarget + 1] = ly + 0.5;
+                            }
+                        }
+                    }
+                } else {
+                    const outBox = boxCursor;
+                    for (let j = 0; j < 72; j += 3) {
+                        const target = outBox * 72 + j;
+                        newBuffer.position.data[target + 0] = cube.custom.position[j + 0] + blockPos.x;
+                        newBuffer.position.data[target + 1] = cube.custom.position[j + 1] + blockPos.y;
+                        newBuffer.position.data[target + 2] = cube.custom.position[j + 2] + blockPos.z;
+                    }
+                }
+            }
+
             const assignEntryMeta = blockMesh.getBlockInspectMeta?.(blockPos.hash());
             const faceVisibility = assignEntryMeta?.faceVisibility ?? (
                 contextualAveraging ? (blockMesh.getVoxelMesh?.()?.getFaceVisibility?.(blockPos) ?? 0) : 0
@@ -386,34 +554,43 @@ export class ChunkedBufferGenerator {
                 colourError: blockColourError,
             });
 
-            for (let f = 0; f < AppConstants.FACES_PER_VOXEL; ++f) {
-                const faceName = faceOrder[f];
-                const faceLighting = lightingRamp.get(blockLighting[f] ?? 15) ?? 1.0;
+            const blockTypeId = BufferGenerator.getBlockTypeId(blockData.name);
+            for (let b = 0; b < numBoxes; ++b) {
+                const outBox = boxCursor + b;
+                let insertIndex = outBox * 48;
+                let lightingInsertIndex = outBox * 24;
+                let colourErrorInsertIndex = outBox * 24;
 
-                const faceInfo = blockData.faces[faceName];
-                const texcoord = faceInfo.texcoord;
-                for (let v = 0; v < AppConstants.VERTICES_PER_FACE; ++v) {
-                    newBuffer.blockTexcoord.data[insertIndex++] = isTorchBlock ? -1.0 : texcoord.u;
-                    newBuffer.blockTexcoord.data[insertIndex++] = isTorchBlock ? -1.0 : texcoord.v;
+                for (let f = 0; f < AppConstants.FACES_PER_VOXEL; ++f) {
+                    const faceName = faceOrder[f];
+                    const faceLighting = lightingRamp.get(blockLighting[f] ?? 15) ?? 1.0;
 
-                    newBuffer.lighting.data[lightingInsertIndex++] = faceLighting;
-                    newBuffer.colourError.data[colourErrorInsertIndex++] = blockColourError;
+                    const faceInfo = blockData.faces[faceName];
+                    const texcoord = faceInfo.texcoord;
+                    for (let v = 0; v < AppConstants.VERTICES_PER_FACE; ++v) {
+                        newBuffer.blockTexcoord.data[insertIndex++] = isTorchBlock ? -1.0 : texcoord.u;
+                        newBuffer.blockTexcoord.data[insertIndex++] = isTorchBlock ? -1.0 : texcoord.v;
+
+                        newBuffer.lighting.data[lightingInsertIndex++] = faceLighting;
+                        newBuffer.colourError.data[colourErrorInsertIndex++] = blockColourError;
+                    }
                 }
+
+                newBuffer.colour.data[outBox * 96 + 0] = voxelColour.r;
+                newBuffer.colour.data[outBox * 96 + 1] = voxelColour.g;
+                newBuffer.colour.data[outBox * 96 + 2] = voxelColour.b;
+                newBuffer.colour.data[outBox * 96 + 3] = voxelColour.a;
+                AppUtil.Array.repeatedFill(newBuffer.colour.data, outBox * 96, 4, 24);
+
+                newBuffer.blockPosition.data[outBox * 72 + 0] = blockPos.x;
+                newBuffer.blockPosition.data[outBox * 72 + 1] = blockPos.y;
+                newBuffer.blockPosition.data[outBox * 72 + 2] = blockPos.z;
+                AppUtil.Array.repeatedFill(newBuffer.blockPosition.data, outBox * 72, 3, 24);
+
+                newBuffer.blockTypeId.data.fill(blockTypeId, outBox * 24, (outBox + 1) * 24);
             }
 
-            newBuffer.colour.data[i * 96 + 0] = voxelColour.r;
-            newBuffer.colour.data[i * 96 + 1] = voxelColour.g;
-            newBuffer.colour.data[i * 96 + 2] = voxelColour.b;
-            newBuffer.colour.data[i * 96 + 3] = voxelColour.a;
-            AppUtil.Array.repeatedFill(newBuffer.colour.data, i * 96, 4, 24);
-
-            newBuffer.blockPosition.data[i * 72 + 0] = blockPos.x;
-            newBuffer.blockPosition.data[i * 72 + 1] = blockPos.y;
-            newBuffer.blockPosition.data[i * 72 + 2] = blockPos.z;
-            AppUtil.Array.repeatedFill(newBuffer.blockPosition.data, i * 72, 3, 24);
-
-            const blockTypeId = BufferGenerator.getBlockTypeId(blockData.name);
-            newBuffer.blockTypeId.data.fill(blockTypeId, i * 24, (i + 1) * 24);
+            boxCursor += numBoxes;
         }
 
         return {

@@ -13,6 +13,7 @@ import { UVTriangle } from '../triangle';
 import { UV } from '../util';
 import { ASSERT } from '../util/error_util';
 import { Vector3 } from '../vector';
+import { connectThinDisconnectedVoxels } from '../voxel_connect';
 import { VoxelMesh } from '../voxel_mesh';
 import { getStratifiedSampleOffset } from '../voxel_overlap';
 import { VoxeliseParams } from '../worker_types';
@@ -57,6 +58,7 @@ export abstract class IVoxeliser {
 
         try {
             const voxelMesh = this._voxelise(mesh, voxeliseParams);
+            connectThinDisconnectedVoxels(voxelMesh);
 
             StatusHandler.info(LOC('voxelise.voxel_count', { count: voxelMesh.getVoxelCount() }));
 

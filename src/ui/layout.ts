@@ -282,6 +282,7 @@ export class UI {
                     .addItem({ payload: 'flood-solid', displayLocKey: 'voxelise.components.flood_solid' })
                     .addItem({ payload: 'heightmap-relief', displayLocKey: 'voxelise.components.heightmap_relief' })
                     .addItem({ payload: 'ncrb', displayLocKey: 'voxelise.components.ncrb' })
+                    .addItem({ payload: 'slab-stair', displayLocKey: 'voxelise.components.slab_stair' })
                     .setLabel('voxelise.components.algorithm')
                     .addValueChangedListener(() => {
                         this._appContext?.updateEstimatedVoxelDimensions(false);
@@ -531,6 +532,7 @@ export class UI {
                     .addItem({ payload: 'character-statue', displayLocKey: 'assign.components.character_statue' })
                     .addItem({ payload: 'dichrome', displayLocKey: 'assign.components.dichrome' })
                     .addItem({ payload: 'polychrome', displayLocKey: 'assign.components.polychrome' })
+                    .addItem({ payload: 'slab-stair', displayLocKey: 'assign.components.slab_stair' })
                     .setLabel('assign.components.block_selection_algorithm')
                     .addValueChangedListener((newValue: TBlockSelectionAlgorithm) => {
                         this._updateBlockSelectionControls(
@@ -1218,6 +1220,7 @@ export class UI {
     private _autoAssignRunning = false;
     private _isUpdatingBlockSelectionControls = false;
     private _lastBlockSelectionAlgorithm: TBlockSelectionAlgorithm = 'nearest-color';
+    private _savedNonSlabStairAlgorithm?: TBlockSelectionAlgorithm;
     private _savedNonCiedeSettings?: {
         dithering: TDithering;
         errorWeight: number;
@@ -2768,6 +2771,21 @@ export class UI {
         const plinthOn = components.addBasePlinth.getValue();
         components.plinthThickness.setEnabled(groupEnabled && plinthOn, false);
         components.plinthThickness.setVisible(plinthOn);
+
+        // Enforce strict bidirectional compatibility for slab-stair mode.
+        const isSlabStair = algo === 'slab-stair';
+        const assignAlgoCombo = this._ui.assign.components.blockSelectionAlgorithm;
+        const payloads = assignAlgoCombo.getItemPayloads();
+        for (const payload of payloads) {
+            assignAlgoCombo.setOptionEnabledByPayload(payload, isSlabStair ? payload === 'slab-stair' : payload !== 'slab-stair');
+        }
+        const currentAssign = assignAlgoCombo.getValue();
+        if (isSlabStair && currentAssign !== 'slab-stair') {
+            this._savedNonSlabStairAlgorithm = currentAssign;
+            assignAlgoCombo.setValue('slab-stair');
+        } else if (!isSlabStair && currentAssign === 'slab-stair') {
+            assignAlgoCombo.setValue(this._savedNonSlabStairAlgorithm ?? 'nearest-color');
+        }
     }
 
     /**
@@ -2781,6 +2799,15 @@ export class UI {
         this._isUpdatingBlockSelectionControls = true;
         try {
             const components = this._ui.assign.components;
+            const voxelAlgo = this._ui.voxelise.components.voxeliser.getValue();
+            if (voxelAlgo === 'slab-stair' && blockSelectionAlgorithm !== 'slab-stair') {
+                components.blockSelectionAlgorithm.setValue('slab-stair');
+                return;
+            }
+            if (voxelAlgo !== 'slab-stair' && blockSelectionAlgorithm === 'slab-stair') {
+                components.blockSelectionAlgorithm.setValue(this._savedNonSlabStairAlgorithm ?? 'nearest-color');
+                return;
+            }
             const prevAlgo = this._lastBlockSelectionAlgorithm;
             if (blockSelectionAlgorithm !== prevAlgo) {
                 this._lastBlockSelectionAlgorithm = blockSelectionAlgorithm;

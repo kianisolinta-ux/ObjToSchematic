@@ -9,6 +9,7 @@ import { HybridSatRayVoxeliser } from './hybrid-sat-ray-voxeliser';
 import { NormalCorrectedRayVoxeliser } from './normal-corrected-ray-voxeliser';
 import { RayVoxeliser } from './ray-voxeliser';
 import { SdfShellVoxeliser } from './sdf-shell-voxeliser';
+import { SlabStairVoxeliser } from './slab-stair-voxeliser';
 import { SolidFillVoxeliser } from './solid-fill-voxeliser';
 import { SupersampleGridVoxeliser } from './supersample-grid-voxeliser';
 
@@ -23,7 +24,8 @@ export type TVoxelisers =
     | 'supersample-grid'
     | 'flood-solid'
     | 'hybrid-sat-ray'
-    | 'heightmap-relief';
+    | 'heightmap-relief'
+    | 'slab-stair';
 
 export class VoxeliserFactory {
     public static GetVoxeliser(voxeliser: TVoxelisers): IVoxeliser {
@@ -50,6 +52,8 @@ export class VoxeliserFactory {
                 return new HybridSatRayVoxeliser();
             case 'heightmap-relief':
                 return new HeightmapReliefVoxeliser();
+            case 'slab-stair':
+                return new SlabStairVoxeliser();
             default:
                 ASSERT(false, 'Unreachable');
         }
