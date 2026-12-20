@@ -235,6 +235,9 @@ test('Step 6: PreviewComponent ranks target blocks by Oklab similarity, supports
     const prevUI = (UI as any)._instance;
     (Renderer as any)._instance = {
         setSelectedBlockNames: jest.fn(),
+        setBuildStageSelectedBlocks: jest.fn(),
+        setBuildStageMap: jest.fn(),
+        setBuildStagePreview: jest.fn(),
         getActiveMeshType: jest.fn().mockReturnValue(2),
         isSliceViewerEnabled: jest.fn().mockReturnValue(false),
     };

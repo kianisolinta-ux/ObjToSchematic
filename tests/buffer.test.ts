@@ -132,10 +132,10 @@ test('chunked block buffers place appended torches at world coordinates with a n
         torchMax.z = Math.max(torchMax.z, positions[i + 2]);
     }
 
-    expect(torchMin.x).toBeCloseTo(9.955);
-    expect(torchMax.x).toBeCloseTo(10.045);
+    expect(torchMin.x).toBeCloseTo(9.9375);
+    expect(torchMax.x).toBeCloseTo(10.0625);
     expect(torchMin.y).toBeCloseTo(5.5);
-    expect(torchMax.y).toBeCloseTo(6.2);
-    expect(torchMin.z).toBeCloseTo(9.955);
-    expect(torchMax.z).toBeCloseTo(10.045);
+    expect(torchMax.y).toBeCloseTo(6.125);
+    expect(torchMin.z).toBeCloseTo(9.9375);
+    expect(torchMax.z).toBeCloseTo(10.0625);
 });

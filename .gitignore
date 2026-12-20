@@ -2,10 +2,6 @@
 ObjToSchematic-win32-x64
 ObjToSchematic-linux-x64
 ObjToSchematic-darwin-x64
-/res/atlases/*.atlas
-/res/atlases/*.png
-!/res/atlases/vanilla.atlas
-!/res/atlases/vanilla.png
 /res/palettes/empty.palette
 /dist
 /dev

@@ -13,6 +13,9 @@ describe('Preview and Palette Optimize Flow', () => {
         TEST_PREAMBLE();
         (Renderer as any)._instance = {
             setSelectedBlockNames: jest.fn(),
+            setBuildStageSelectedBlocks: jest.fn(),
+            setBuildStageMap: jest.fn(),
+            setBuildStagePreview: jest.fn(),
             getActiveMeshType: jest.fn().mockReturnValue(2),
             clearBlockMesh: jest.fn(),
             setModelToUse: jest.fn(),

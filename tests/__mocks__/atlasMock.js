@@ -1,4 +1,6 @@
 module.exports = JSON.stringify({
-    formatVersion: 3,
-    blocks: {},
+    formatVersion: 4,
+    minecraftVersion: '26.4.1',
+    blocks: [],
+    textures: {},
 });

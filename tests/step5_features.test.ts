@@ -134,6 +134,9 @@ test('Step 5: PreviewComponent switches cleanly between All and active Slice Lay
     const prevInstance = (Renderer as any)._instance;
     (Renderer as any)._instance = {
         setSelectedBlockNames: jest.fn(),
+        setBuildStageSelectedBlocks: jest.fn(),
+        setBuildStageMap: jest.fn(),
+        setBuildStagePreview: jest.fn(),
         getActiveMeshType: jest.fn().mockReturnValue(2),
         isSliceViewerEnabled: jest.fn().mockReturnValue(true),
         getSliceLayerStats: jest.fn().mockReturnValue({
