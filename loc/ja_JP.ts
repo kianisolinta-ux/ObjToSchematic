@@ -752,6 +752,7 @@ export const ja_JP: TLocaleDefinition = {
             node_load_mesh: '3Dモデル読込',
             node_load_voxels: 'ボクセル読込',
             node_load_blocks: 'ブロックモデル読込',
+            node_load_chunks: 'チャンク読込 (.otschunks)',
             node_voxelise: 'メッシュをボクセル化',
             node_voxel_rotate: 'ボクセル回転',
             node_assign_blocks: 'ブロック割り当て',

@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "id": "otschunkcapture",
+  "version": "${version}",
+  "name": "OTS Chunk Capture",
+  "description": "Records loaded Minecraft chunks into a single compact .otschunks file with a top-down interactive chunk map for selecting and deleting chunks before importing into ObjToSchematic.",
+  "authors": [
+    "ObjToSchematic"
+  ],
+  "license": "BSD-3-Clause",
+  "environment": "client",
+  "entrypoints": {
+    "client": [
+      "com.objtoschematic.chunkcapture.OtsChunkCaptureClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.16.0",
+    "minecraft": ">=1.21.4",
+    "java": ">=21",
+    "fabric-api": "*"
+  }
+}

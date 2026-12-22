@@ -120,6 +120,7 @@ import { exportMeshToGlb } from '../exporters/glb_exporter';
 import { parseBlockModelBuffer } from '../importers/block_model_importer';
 import { GltfLoader } from '../importers/gltf_loader';
 import { ObjImporter } from '../importers/obj_importer';
+import { parseOtsChunksToBlockRecords } from '../importers/otschunks_importer';
 import { LOC, TLocalisedKey } from '../localiser';
 import { Mesh } from '../mesh';
 import { BUILTIN_MONOCHROME_PATTERN_IDS, loadCustomMonochromePatterns } from '../monochrome_patterns';
@@ -1162,6 +1163,7 @@ export class ExperimentalModeManager {
             case 'export-voxels':
                 return 'voxels';
             case 'load-blocks':
+            case 'load-chunks':
             case 'export-blocks':
                 return 'blocks';
             default:
@@ -4832,6 +4834,25 @@ export class ExperimentalModeManager {
                     kind: 'blocks',
                     filename: file.name,
                     summary: `${parsed.records.length} ${LOC('experimental.stat_blocks')}`,
+                    version: this._nextRuntimeVersion++,
+                    data: blockMesh,
+                });
+            } else if (node.type === 'load-chunks') {
+                const buffer = await file.arrayBuffer();
+                const parsed = parseOtsChunksToBlockRecords(new Uint8Array(buffer), {
+                    cullHiddenInterior: true,
+                    normalizeOrigin: true,
+                });
+                if (parsed.records.length === 0) {
+                    throw new Error('Chunk archive contains no visible blocks');
+                }
+                const blockMesh = BlockMesh.createFromBlockRecords(parsed.records, 'mc-26.4.1');
+                const chunkCount = parsed.archive.chunks.length;
+                const truncNote = parsed.truncated ? ' (capped)' : '';
+                this._runtimeByNodeId.set(nodeId, {
+                    kind: 'blocks',
+                    filename: file.name,
+                    summary: `${chunkCount} ch · ${parsed.records.length} ${LOC('experimental.stat_blocks')}${truncNote}`,
                     version: this._nextRuntimeVersion++,
                     data: blockMesh,
                 });

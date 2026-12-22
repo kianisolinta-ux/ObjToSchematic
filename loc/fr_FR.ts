@@ -753,6 +753,7 @@ export const fr_FR: TLocaleDefinition = {
             node_load_mesh: 'Charger modèle 3D',
             node_load_voxels: 'Charger voxels',
             node_load_blocks: 'Charger modèle de blocs',
+            node_load_chunks: 'Charger chunks (.otschunks)',
             node_voxelise: 'Voxeliser maillage',
             node_voxel_rotate: 'Pivoter voxels',
             node_assign_blocks: 'Assigner blocs',

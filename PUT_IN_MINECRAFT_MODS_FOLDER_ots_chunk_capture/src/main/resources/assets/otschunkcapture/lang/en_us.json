@@ -1,0 +1,15 @@
+{
+  "category.otschunkcapture": "OTS Chunk Capture",
+  "key.otschunkcapture.toggle_record": "Toggle Chunk Recording",
+  "key.otschunkcapture.open_map": "Open Captured Chunk Map",
+  "screen.otschunkcapture.map_title": "OTS Captured Chunks Map",
+  "button.otschunkcapture.delete_selected": "Delete Selected",
+  "button.otschunkcapture.select_all": "Select All",
+  "button.otschunkcapture.clear_selection": "Deselect",
+  "button.otschunkcapture.save": "Save File",
+  "button.otschunkcapture.record_start": "Start Rec",
+  "button.otschunkcapture.record_stop": "Stop Rec",
+  "button.otschunkcapture.open_folder": "Open Folder",
+  "button.otschunkcapture.clear_all": "Clear All",
+  "button.otschunkcapture.done": "Done"
+}

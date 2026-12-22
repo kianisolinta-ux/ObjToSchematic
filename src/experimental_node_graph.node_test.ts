@@ -39,11 +39,12 @@ import {
     zoomNodeGraphViewAtPoint,
 } from './experimental_node_graph';
 
-test('catalog defines all 14 required nodes with expected ports and formats', () => {
+test('catalog defines all 15 required nodes with expected ports and formats', () => {
     assert.deepEqual(EXPERIMENTAL_NODE_ORDER, [
         'load-mesh',
         'load-voxels',
         'load-blocks',
+        'load-chunks',
         'voxelise',
         'voxel-rotate',
         'assign-blocks',
@@ -65,6 +66,10 @@ test('catalog defines all 14 required nodes with expected ports and formats', ()
 
     assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['load-blocks'].inputs.length, 0);
     assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['load-blocks'].outputs[0].dataType, 'blocks');
+
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['load-chunks'].inputs.length, 0);
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['load-chunks'].outputs[0].dataType, 'blocks');
+    assert.equal(EXPERIMENTAL_NODE_DEFINITIONS['load-chunks'].importAccept, '.otschunks');
 
     assert.equal(EXPERIMENTAL_NODE_DEFINITIONS.voxelise.inputs[0].dataType, 'mesh');
     assert.equal(EXPERIMENTAL_NODE_DEFINITIONS.voxelise.outputs[0].dataType, 'voxels');
@@ -112,7 +117,8 @@ test('socket compatibility enforces strict types for exporters/processors and po
     const loadMesh = addGraphNode(graph, 'load-mesh');
     const loadVoxels = addGraphNode(loadMesh.graph, 'load-voxels');
     const loadBlocks = addGraphNode(loadVoxels.graph, 'load-blocks');
-    const delight = addGraphNode(loadBlocks.graph, 'delight');
+    const loadChunks = addGraphNode(loadBlocks.graph, 'load-chunks');
+    const delight = addGraphNode(loadChunks.graph, 'delight');
     const mono = addGraphNode(delight.graph, 'monochrome');
     const voxelise = addGraphNode(mono.graph, 'voxelise');
     const viewer = addGraphNode(voxelise.graph, 'viewer');
@@ -121,15 +127,17 @@ test('socket compatibility enforces strict types for exporters/processors and po
     const exportMesh = addGraphNode(exportVoxels.graph, 'export-mesh');
     graph = exportMesh.graph;
 
-    // Viewer accepts all three concrete types
+    // Viewer accepts all concrete types including load-chunks (blocks)
     assert.equal(canConnectGraphSockets(graph, loadMesh.nodeId, 'out', viewer.nodeId, 'in'), true);
     assert.equal(canConnectGraphSockets(graph, loadVoxels.nodeId, 'out', viewer.nodeId, 'in'), true);
     assert.equal(canConnectGraphSockets(graph, loadBlocks.nodeId, 'out', viewer.nodeId, 'in'), true);
+    assert.equal(canConnectGraphSockets(graph, loadChunks.nodeId, 'out', viewer.nodeId, 'in'), true);
 
     // Delight accepts mesh & voxels, rejects blocks
     assert.equal(canConnectGraphSockets(graph, loadMesh.nodeId, 'out', delight.nodeId, 'in'), true);
     assert.equal(canConnectGraphSockets(graph, loadVoxels.nodeId, 'out', delight.nodeId, 'in'), true);
     assert.equal(canConnectGraphSockets(graph, loadBlocks.nodeId, 'out', delight.nodeId, 'in'), false);
+    assert.equal(canConnectGraphSockets(graph, loadChunks.nodeId, 'out', delight.nodeId, 'in'), false);
 
     // Exporters require matching concrete types
     assert.equal(canConnectGraphSockets(graph, loadBlocks.nodeId, 'out', exportBlocks.nodeId, 'in'), true);
@@ -307,6 +315,7 @@ test('nodeHasExecuteButton covers all 7 process/analysis nodes and excludes load
         'load-mesh',
         'load-voxels',
         'load-blocks',
+        'load-chunks',
         'viewer',
         'export-blocks',
         'export-voxels',

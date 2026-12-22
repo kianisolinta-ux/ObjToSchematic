@@ -752,6 +752,7 @@ export const es_ES: TLocaleDefinition = {
             node_load_mesh: 'Cargar modelo 3D',
             node_load_voxels: 'Cargar vóxeles',
             node_load_blocks: 'Cargar modelo de bloques',
+            node_load_chunks: 'Cargar chunks (.otschunks)',
             node_voxelise: 'Voxelizar malla',
             node_voxel_rotate: 'Rotar vóxeles',
             node_assign_blocks: 'Asignar bloques',

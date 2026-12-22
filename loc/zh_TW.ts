@@ -752,6 +752,7 @@ export const zh_TW: TLocaleDefinition = {
             node_load_mesh: '載入 3D 模型',
             node_load_voxels: '載入體素',
             node_load_blocks: '載入方塊模型',
+            node_load_chunks: '載入區塊 (.otschunks)',
             node_voxelise: '體素化網格',
             node_voxel_rotate: '旋轉體素',
             node_assign_blocks: '指派方塊',

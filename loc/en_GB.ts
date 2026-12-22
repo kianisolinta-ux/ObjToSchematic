@@ -750,6 +750,7 @@ export const en_GB = {
             node_load_mesh: 'Load 3D Model',
             node_load_voxels: 'Load Voxels',
             node_load_blocks: 'Load Block Model',
+            node_load_chunks: 'Load Chunks (.otschunks)',
             node_voxelise: 'Voxelise Mesh',
             node_voxel_rotate: 'Rotate Voxels',
             node_assign_blocks: 'Assign Blocks',

@@ -32,6 +32,7 @@ export type TExperimentalNodeType =
     | 'load-mesh'
     | 'load-voxels'
     | 'load-blocks'
+    | 'load-chunks'
     | 'voxelise'
     | 'voxel-rotate'
     | 'assign-blocks'
@@ -700,6 +701,18 @@ export const EXPERIMENTAL_NODE_DEFINITIONS: Record<TExperimentalNodeType, INodeT
         formatsHint: '.litematic, .schematic, .schem, .nbt, .json',
         cardWidth: 228,
     },
+    'load-chunks': {
+        type: 'load-chunks',
+        category: 'input',
+        titleKey: 'experimental.node_load_chunks',
+        inputs: [],
+        outputs: [
+            { id: 'out', dataType: 'blocks', labelKey: 'experimental.socket_blocks' },
+        ],
+        importAccept: '.otschunks',
+        formatsHint: '.otschunks',
+        cardWidth: 236,
+    },
     'voxelise': {
         type: 'voxelise',
         category: 'process',
@@ -883,6 +896,7 @@ export const EXPERIMENTAL_NODE_ORDER: readonly TExperimentalNodeType[] = [
     'load-mesh',
     'load-voxels',
     'load-blocks',
+    'load-chunks',
     'voxelise',
     'voxel-rotate',
     'assign-blocks',
@@ -904,7 +918,7 @@ export const EXPERIMENTAL_CATALOG_GROUPS: ReadonlyArray<{
     {
         category: 'input',
         labelKey: 'experimental.nodes_catalog_input',
-        types: ['load-mesh', 'load-voxels', 'load-blocks'],
+        types: ['load-mesh', 'load-voxels', 'load-blocks', 'load-chunks'],
     },
     {
         category: 'process',

@@ -752,6 +752,7 @@ export const ru_RU: TLocaleDefinition = {
             node_load_mesh: 'Загрузка 3D модели',
             node_load_voxels: 'Загрузка воксилей',
             node_load_blocks: 'Загрузка блочной модели',
+            node_load_chunks: 'Загрузка чанков (.otschunks)',
             node_voxelise: 'Вокселизация модели',
             node_voxel_rotate: 'Вращение воксилей',
             node_assign_blocks: 'Подбор блоков',

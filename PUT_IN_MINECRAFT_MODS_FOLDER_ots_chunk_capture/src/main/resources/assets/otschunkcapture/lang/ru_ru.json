@@ -1,0 +1,15 @@
+{
+  "category.otschunkcapture": "OTS Chunk Capture",
+  "key.otschunkcapture.toggle_record": "Вкл/Выкл запись чанков",
+  "key.otschunkcapture.open_map": "Открыть карту чанков",
+  "screen.otschunkcapture.map_title": "Карта сохранённых чанков OTS",
+  "button.otschunkcapture.delete_selected": "Удалить выбранные",
+  "button.otschunkcapture.select_all": "Выбрать все",
+  "button.otschunkcapture.clear_selection": "Снять выбор",
+  "button.otschunkcapture.save": "Сохранить файл",
+  "button.otschunkcapture.record_start": "Начать запись",
+  "button.otschunkcapture.record_stop": "Остановить",
+  "button.otschunkcapture.open_folder": "Открыть папку",
+  "button.otschunkcapture.clear_all": "Очистить всё",
+  "button.otschunkcapture.done": "Готово"
+}
