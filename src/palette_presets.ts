@@ -1,10 +1,28 @@
 import { PALETTE_ALL_RELEASE } from '../res/palettes/all';
 import { PALETTE_COLOURFUL } from '../res/palettes/colourful';
+import {
+    PALETTE_FLAMMABLE,
+    PALETTE_NON_FLAMMABLE,
+    PALETTE_SLAB_STAIR_FLAMMABLE,
+    PALETTE_SLAB_STAIR_NON_FLAMMABLE,
+    TFlammabilityFilter,
+} from '../res/palettes/flammability';
 import { PALETTE_GREYSCALE } from '../res/palettes/greyscale';
 import { PALETTE_SCHEMATIC_FRIENDLY } from '../res/palettes/schematic-friendly';
 import { PALETTE_SURVIVAL_33 } from '../res/palettes/survival-33';
 
-export type TBuiltinPalettePresetId = 'all' | 'survival-33' | 'colourful' | 'greyscale' | 'schematic-friendly';
+export type { TFlammabilityFilter };
+
+export type TBuiltinPalettePresetId =
+    | 'all'
+    | 'survival-33'
+    | 'colourful'
+    | 'greyscale'
+    | 'schematic-friendly'
+    | 'flammable'
+    | 'non-flammable'
+    | 'slab-stair-flammable'
+    | 'slab-stair-non-flammable';
 
 export const CUSTOM_PRESET_PREFIX = 'custom:';
 export const MANUAL_SELECTION_PRESET_ID = '__custom__';
@@ -42,7 +60,50 @@ export const BUILTIN_PALETTE_PRESETS: readonly IBuiltinPalettePreset[] = [
     { id: 'colourful', blocks: PALETTE_COLOURFUL },
     { id: 'greyscale', blocks: PALETTE_GREYSCALE },
     { id: 'schematic-friendly', blocks: PALETTE_SCHEMATIC_FRIENDLY },
+    { id: 'flammable', blocks: PALETTE_FLAMMABLE },
+    { id: 'non-flammable', blocks: PALETTE_NON_FLAMMABLE },
+    { id: 'slab-stair-flammable', blocks: PALETTE_SLAB_STAIR_FLAMMABLE },
+    { id: 'slab-stair-non-flammable', blocks: PALETTE_SLAB_STAIR_NON_FLAMMABLE },
 ];
+
+export function isSlabStairOnlyPreset(presetId: string): boolean {
+    return presetId === 'slab-stair-flammable' || presetId === 'slab-stair-non-flammable';
+}
+
+export function isStandardOnlyPreset(presetId: string): boolean {
+    return presetId === 'flammable' || presetId === 'non-flammable';
+}
+
+export function isPresetCompatibleWithAlgorithm(presetId: string, isSlabStair: boolean): boolean {
+    if (isSlabStairOnlyPreset(presetId)) {
+        return isSlabStair;
+    }
+    if (isStandardOnlyPreset(presetId)) {
+        return !isSlabStair;
+    }
+    return true;
+}
+
+export function coercePresetForAlgorithm(presetId: string, isSlabStair: boolean): string {
+    if (isSlabStair) {
+        if (presetId === 'flammable') return 'slab-stair-flammable';
+        if (presetId === 'non-flammable') return 'slab-stair-non-flammable';
+    } else {
+        if (presetId === 'slab-stair-flammable') return 'flammable';
+        if (presetId === 'slab-stair-non-flammable') return 'non-flammable';
+    }
+    return presetId;
+}
+
+export function getPresetFlammabilityFilter(presetId: string): TFlammabilityFilter {
+    if (presetId === 'flammable' || presetId === 'slab-stair-flammable') {
+        return 'flammable';
+    }
+    if (presetId === 'non-flammable' || presetId === 'slab-stair-non-flammable') {
+        return 'non-flammable';
+    }
+    return 'all';
+}
 
 export function normalizeBlockName(blockName: string): string {
     const trimmed = blockName.trim();

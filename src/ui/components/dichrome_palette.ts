@@ -15,6 +15,7 @@ import {
     deleteCustomPreset,
     getBuiltinPresetBlocks,
     ICustomPalettePreset,
+    isSlabStairOnlyPreset,
     loadCustomPresets,
     MANUAL_SELECTION_PRESET_ID,
     saveCustomPreset,
@@ -253,6 +254,14 @@ export class DichromePaletteComponent extends ConfigComponent<string[], HTMLDivE
                 return LOC('assign.components.preset_greyscale');
             case 'schematic-friendly':
                 return LOC('assign.components.preset_schematic_friendly');
+            case 'flammable':
+                return LOC('assign.components.preset_flammable');
+            case 'non-flammable':
+                return LOC('assign.components.preset_non_flammable');
+            case 'slab-stair-flammable':
+                return LOC('assign.components.preset_slab_stair_flammable');
+            case 'slab-stair-non-flammable':
+                return LOC('assign.components.preset_slab_stair_non_flammable');
         }
     }
 
@@ -265,6 +274,9 @@ export class DichromePaletteComponent extends ConfigComponent<string[], HTMLDivE
         let html = '';
 
         for (const preset of BUILTIN_PALETTE_PRESETS) {
+            if (isSlabStairOnlyPreset(preset.id)) {
+                continue;
+            }
             const selectedAttr = this._activePresetId === preset.id ? ' selected' : '';
             html += `<option value="${preset.id}"${selectedAttr}>${this._escapeHTML(this._getBuiltinPresetLabel(preset.id))}</option>`;
         }

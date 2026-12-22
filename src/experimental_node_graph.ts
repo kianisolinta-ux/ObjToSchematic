@@ -238,6 +238,10 @@ export const ALL_PALETTE_PRESETS: readonly TBuiltinPalettePresetId[] = [
     'colourful',
     'greyscale',
     'schematic-friendly',
+    'flammable',
+    'non-flammable',
+    'slab-stair-flammable',
+    'slab-stair-non-flammable',
 ];
 
 export const ALL_MATERIAL_FILTERS: readonly TMaterialFilter[] = [

@@ -2867,6 +2867,7 @@ export class UI {
             components.dichromeMonoBlocks.setEnabled(groupEnabled && vis.showStrictBlackWhiteBlocks, false);
             components.dichromeMonoBlocks.setVisible(vis.showStrictBlackWhiteBlocks);
 
+            (components.blockPalette as PaletteComponent).setSlabStairMode(blockSelectionAlgorithm === 'slab-stair');
             components.blockPalette.setEnabled(groupEnabled && vis.showStandardPalette, false);
             components.blockPalette.setVisible(vis.showStandardPalette);
             components.dichromePalette.setEnabled(groupEnabled && vis.showMultiTonePalette, false);

@@ -4,13 +4,23 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { PALETTE_ALL_RELEASE } from '../res/palettes/all';
+import {
+    isFlammableMinecraftBlock,
+    PALETTE_FLAMMABLE,
+    PALETTE_NON_FLAMMABLE,
+    PALETTE_SLAB_STAIR_FLAMMABLE,
+    PALETTE_SLAB_STAIR_NON_FLAMMABLE,
+} from '../res/palettes/flammability';
 import { PALETTE_SURVIVAL_33 } from '../res/palettes/survival-33';
 import {
+    coercePresetForAlgorithm,
     CUSTOM_PRESETS_STORAGE_KEY,
     deleteCustomPreset,
     detectMatchingPresetId,
     filterSupportedBlocks,
     getBuiltinPresetBlocks,
+    getPresetFlammabilityFilter,
+    isPresetCompatibleWithAlgorithm,
     IStorageLike,
     loadActivePaletteState,
     loadCustomPresets,
@@ -123,4 +133,53 @@ test('detectMatchingPresetId matches built-in, custom, and manual selection stat
     assert.equal(detectMatchingPresetId(PALETTE_SURVIVAL_33, res.presets, PALETTE_ALL_RELEASE), 'survival-33');
     assert.equal(detectMatchingPresetId(['minecraft:tuff', 'minecraft:calcite'], res.presets, PALETTE_ALL_RELEASE), res.preset.id);
     assert.equal(detectMatchingPresetId(['minecraft:tuff'], res.presets, PALETTE_ALL_RELEASE), MANUAL_SELECTION_PRESET_ID);
+});
+
+test('4 flammable/non-flammable presets partition blocks accurately and enforce mode compatibility', () => {
+    // Disjoint partition covering all release blocks
+    assert.equal(PALETTE_FLAMMABLE.length + PALETTE_NON_FLAMMABLE.length, PALETTE_ALL_RELEASE.length);
+    assert.ok(PALETTE_FLAMMABLE.every(isFlammableMinecraftBlock));
+    assert.ok(PALETTE_NON_FLAMMABLE.every((b) => !isFlammableMinecraftBlock(b)));
+
+    // Key Minecraft Java Edition flammability rules
+    assert.equal(isFlammableMinecraftBlock('minecraft:oak_planks'), true);
+    assert.equal(isFlammableMinecraftBlock('minecraft:cherry_stairs[facing=east,half=bottom,shape=straight]'), true);
+    assert.equal(isFlammableMinecraftBlock('minecraft:red_wool_slab[type=bottom]'), true);
+    assert.equal(isFlammableMinecraftBlock('minecraft:coal_block'), true);
+    assert.equal(isFlammableMinecraftBlock('minecraft:bookshelf'), true);
+    assert.equal(isFlammableMinecraftBlock('minecraft:hay_block'), true);
+    assert.equal(isFlammableMinecraftBlock('minecraft:target'), true);
+    assert.equal(isFlammableMinecraftBlock('minecraft:crimson_planks'), false);
+    assert.equal(isFlammableMinecraftBlock('minecraft:warped_stairs[facing=north,half=top,shape=straight]'), false);
+    assert.equal(isFlammableMinecraftBlock('minecraft:petrified_oak_slab[type=bottom]'), false);
+    assert.equal(isFlammableMinecraftBlock('minecraft:stone'), false);
+    assert.equal(isFlammableMinecraftBlock('minecraft:muddy_mangrove_roots'), false);
+    assert.equal(isFlammableMinecraftBlock('minecraft:crafting_table'), false);
+
+    // Slab/stair presets are distinct subsets of their standard counterparts
+    assert.ok(PALETTE_SLAB_STAIR_FLAMMABLE.length > 0 && PALETTE_SLAB_STAIR_FLAMMABLE.length < PALETTE_FLAMMABLE.length);
+    assert.ok(PALETTE_SLAB_STAIR_NON_FLAMMABLE.length > 0 && PALETTE_SLAB_STAIR_NON_FLAMMABLE.length < PALETTE_NON_FLAMMABLE.length);
+    assert.ok(PALETTE_SLAB_STAIR_FLAMMABLE.every(isFlammableMinecraftBlock));
+    assert.ok(PALETTE_SLAB_STAIR_NON_FLAMMABLE.every((b) => !isFlammableMinecraftBlock(b)));
+
+    // Built-in preset detection distinguishes all 4 uniquely
+    assert.equal(detectMatchingPresetId(PALETTE_FLAMMABLE, [], PALETTE_ALL_RELEASE), 'flammable');
+    assert.equal(detectMatchingPresetId(PALETTE_NON_FLAMMABLE, [], PALETTE_ALL_RELEASE), 'non-flammable');
+    assert.equal(detectMatchingPresetId(PALETTE_SLAB_STAIR_FLAMMABLE, [], PALETTE_ALL_RELEASE), 'slab-stair-flammable');
+    assert.equal(detectMatchingPresetId(PALETTE_SLAB_STAIR_NON_FLAMMABLE, [], PALETTE_ALL_RELEASE), 'slab-stair-non-flammable');
+
+    // Compatibility and bidirectional coercion between standard & slab-stair modes
+    assert.equal(isPresetCompatibleWithAlgorithm('flammable', false), true);
+    assert.equal(isPresetCompatibleWithAlgorithm('flammable', true), false);
+    assert.equal(isPresetCompatibleWithAlgorithm('slab-stair-flammable', true), true);
+    assert.equal(isPresetCompatibleWithAlgorithm('slab-stair-flammable', false), false);
+    assert.equal(coercePresetForAlgorithm('flammable', true), 'slab-stair-flammable');
+    assert.equal(coercePresetForAlgorithm('non-flammable', true), 'slab-stair-non-flammable');
+    assert.equal(coercePresetForAlgorithm('slab-stair-flammable', false), 'flammable');
+    assert.equal(coercePresetForAlgorithm('slab-stair-non-flammable', false), 'non-flammable');
+    assert.equal(getPresetFlammabilityFilter('flammable'), 'flammable');
+    assert.equal(getPresetFlammabilityFilter('slab-stair-flammable'), 'flammable');
+    assert.equal(getPresetFlammabilityFilter('non-flammable'), 'non-flammable');
+    assert.equal(getPresetFlammabilityFilter('slab-stair-non-flammable'), 'non-flammable');
+    assert.equal(getPresetFlammabilityFilter('all'), 'all');
 });

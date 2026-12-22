@@ -7,12 +7,18 @@ jest.mock('../res/minecraft/atlases/blocks.atlas', () => {
 });
 
 import { PALETTE_ALL_RELEASE } from '../res/palettes/all';
+import {
+    isFlammableMinecraftBlock,
+    PALETTE_SLAB_STAIR_FLAMMABLE,
+    PALETTE_SLAB_STAIR_NON_FLAMMABLE,
+} from '../res/palettes/flammability';
 import { Atlas } from '../src/atlas';
 import { BlockMesh } from '../src/block_mesh';
 import { ChunkedBufferGenerator } from '../src/buffer';
 import { evaluateBlockColorChartMatch } from '../src/color_chart_helpers';
 import { executeAssignBlocksNode } from '../src/experimental_pipeline';
 import { rotateBlockNameFacingY } from '../src/exporters/litematic_transform';
+import { GeometryTemplates } from '../src/geometry';
 import { MaterialMap, MaterialType, Mesh, Tri } from '../src/mesh';
 import {
     areVoxeliserAndAssignCompatible,
@@ -31,7 +37,11 @@ import {
     OCTANT_MASK_TOP,
     parseSlabState,
     parseStairState,
+    resolveMinecraftStairShape,
     selectBestSlabStairBlock,
+    STAIR_FACINGS,
+    STAIR_HALVES,
+    STAIR_SHAPES,
     TStairFacing,
     TStairHalf,
 } from '../src/slab_stair';
@@ -479,5 +489,254 @@ describe('Slab and stair detailed build pipeline', () => {
             }
         }
         expect(visited.size).toBe(all.length);
+    });
+
+    test('Sub-voxel ambient occlusion never leaks zero/stale values to slabs or stairs and preserves corner UVs', () => {
+        const vm = new VoxelMesh({ voxelOverlapRule: 'average', enableAmbientOcclusion: true });
+        // Slab FIRST (previously got all 0.0 = pitch black!)
+        vm.addVoxelAtCoords(0, 0, 0, { r: 0.7, g: 0.7, b: 0.7, a: 1.0 });
+        vm.setSubVoxelMaskAtCoords(0, 0, 0, OCTANT_MASK_BOTTOM);
+        // Full cube with occluded full-cube neighbours
+        vm.addVoxelAtCoords(2, 0, 0, { r: 0.7, g: 0.7, b: 0.7, a: 1.0 });
+        vm.setSubVoxelMaskAtCoords(2, 0, 0, OCTANT_MASK_FULL);
+        vm.addVoxelAtCoords(3, 1, 0, { r: 0.7, g: 0.7, b: 0.7, a: 1.0 });
+        vm.setSubVoxelMaskAtCoords(3, 1, 0, OCTANT_MASK_FULL);
+        vm.addVoxelAtCoords(2, 1, 1, { r: 0.7, g: 0.7, b: 0.7, a: 1.0 });
+        vm.setSubVoxelMaskAtCoords(2, 1, 1, OCTANT_MASK_FULL);
+        // Stair AFTER the occluded full cube (previously inherited stale dark AO!)
+        vm.addVoxelAtCoords(5, 0, 0, { r: 0.7, g: 0.7, b: 0.7, a: 1.0 });
+        vm.setSubVoxelMaskAtCoords(5, 0, 0, getCanonicalMaskForShape('stair', 'east', 'bottom'));
+        // Full cube adjacent ONLY to a slab (should cast soft contact AO, never harsh black)
+        vm.addVoxelAtCoords(10, 0, 0, { r: 0.7, g: 0.7, b: 0.7, a: 1.0 });
+        vm.setSubVoxelMaskAtCoords(10, 0, 0, OCTANT_MASK_FULL);
+        vm.addVoxelAtCoords(11, 1, 0, { r: 0.7, g: 0.7, b: 0.7, a: 1.0 });
+        vm.setSubVoxelMaskAtCoords(11, 1, 0, OCTANT_MASK_BOTTOM);
+        vm.addVoxelAtCoords(10, 1, 1, { r: 0.7, g: 0.7, b: 0.7, a: 1.0 });
+        vm.setSubVoxelMaskAtCoords(10, 1, 1, OCTANT_MASK_BOTTOM);
+        vm.calculateNeighbours();
+
+        const chunk = ChunkedBufferGenerator.fromVoxelMesh(vm, { enableAmbientOcclusion: true, desiredHeight: 10 }, 0);
+        const occ = chunk.buffer.occlusion.data;
+        const uv = chunk.buffer.texcoord.data;
+        const expectedUv = GeometryTemplates.getBoxBufferData(new Vector3(0, 0, 0)).custom.texcoord;
+
+        // Box 0: leading slab must be strictly 1.0 everywhere
+        for (let i = 0; i < 96; ++i) {
+            expect(occ[i]).toBe(1.0);
+        }
+
+        // Box 1: full cube with full-cube neighbours has dark AO (< 0.9)
+        let fullMinOcc = 1.0;
+        for (let i = 0; i < 96; ++i) {
+            fullMinOcc = Math.min(fullMinOcc, occ[96 + i]);
+        }
+        expect(fullMinOcc).toBeLessThan(0.9);
+
+        // Boxes 4 & 5: stair following occluded full cube must be strictly 1.0 everywhere
+        for (let b = 4; b <= 5; ++b) {
+            for (let i = 0; i < 96; ++i) {
+                expect(occ[b * 96 + i]).toBe(1.0);
+            }
+        }
+
+        // Box 6: full cube next only to slabs gets strictly softer AO than full-cube neighbours
+        let softMinOcc = 1.0;
+        for (let i = 0; i < 96; ++i) {
+            softMinOcc = Math.min(softMinOcc, occ[6 * 96 + i]);
+        }
+        expect(softMinOcc).toBeGreaterThan(fullMinOcc);
+        expect(softMinOcc).toBeGreaterThan(0.75);
+
+        // Every box preserves exact cube texcoord order matching OcclusionManager
+        const numBoxes = uv.length / 48;
+        for (let b = 0; b < numBoxes; ++b) {
+            for (let k = 0; k < 48; ++k) {
+                expect(uv[b * 48 + k]).toBeCloseTo(expectedUv[k], 6);
+            }
+        }
+    });
+
+    test('All 40 stair states (straight, inner_left/right, outer_left/right) round-trip geometry, buffer expansion, and rotation', () => {
+        const boxVolume = (b: { minX: number; minY: number; minZ: number; maxX: number; maxY: number; maxZ: number }) =>
+            (b.maxX - b.minX) * (b.maxY - b.minY) * (b.maxZ - b.minZ);
+        const pop8 = (v: number) => {
+            let c = 0;
+            let x = v & 0xff;
+            while (x !== 0) {
+                x &= x - 1;
+                ++c;
+            }
+            return c;
+        };
+
+        for (const half of STAIR_HALVES) {
+            for (const facing of STAIR_FACINGS) {
+                for (const shape of STAIR_SHAPES) {
+                    const mask = getCanonicalMaskForShape('stair', facing, half, shape);
+                    const cls = classifySubVoxelShape(mask);
+                    expect(cls.kind).toBe('stair');
+                    expect(cls.half).toBe(half);
+                    expect(cls.iou).toBe(1);
+                    // Inner/outer corner masks are symmetric between 2 (facing, shape) pairs;
+                    // the classified canonical mask must match bit-for-bit.
+                    expect(cls.canonicalMask).toBe(mask);
+
+                    const name = formatStairBlockName('minecraft:oak_stairs', facing, half, shape);
+                    const parsed = parseStairState(name);
+                    expect(parsed?.facing).toBe(facing);
+                    expect(parsed?.half).toBe(half);
+                    expect(parsed?.shape).toBe(shape);
+
+                    const boxes = getBlockRenderBoxes(name);
+                    const totalVol = boxes.reduce((acc, b) => acc + boxVolume(b), 0);
+                    if (shape === 'straight') {
+                        expect(pop8(mask)).toBe(6);
+                        expect(boxes).toHaveLength(2);
+                        expect(totalVol).toBeCloseTo(6 / 8, 6);
+                    } else if (shape === 'outer_left' || shape === 'outer_right') {
+                        expect(pop8(mask)).toBe(5);
+                        expect(boxes).toHaveLength(2);
+                        expect(totalVol).toBeCloseTo(5 / 8, 6);
+                    } else {
+                        expect(pop8(mask)).toBe(7);
+                        expect(boxes).toHaveLength(3);
+                        expect(totalVol).toBeCloseTo(7 / 8, 6);
+                    }
+                }
+            }
+        }
+
+        // Verify Y-rotation preserves inner/outer shape parity accurately
+        expect(rotateBlockNameFacingY('minecraft:oak_stairs[facing=north,half=bottom,shape=inner_left]', 90))
+            .toBe('minecraft:oak_stairs[facing=east,half=bottom,shape=inner_left]');
+        expect(rotateBlockNameFacingY('minecraft:oak_stairs[facing=east,half=top,shape=outer_right]', 180))
+            .toBe('minecraft:oak_stairs[facing=west,half=top,shape=outer_right]');
+        expect(rotateBlockNameFacingY('minecraft:oak_stairs[facing=south,half=bottom,shape=inner_right]', 270))
+            .toBe('minecraft:oak_stairs[facing=east,half=bottom,shape=inner_right]');
+
+        // Verify 3-box inner corner & 2-box outer corner expansion in both voxel & block buffers
+        const innerMask = getCanonicalMaskForShape('stair', 'east', 'bottom', 'inner_left');
+        const outerMask = getCanonicalMaskForShape('stair', 'west', 'bottom', 'outer_right');
+        const vm = new VoxelMesh({ voxelOverlapRule: 'average', enableAmbientOcclusion: true });
+        vm.addVoxelAtCoords(0, 0, 0, { r: 0.7, g: 0.5, b: 0.3, a: 1.0 });
+        vm.setSubVoxelMaskAtCoords(0, 0, 0, innerMask);
+        vm.addVoxelAtCoords(3, 0, 0, { r: 0.7, g: 0.5, b: 0.3, a: 1.0 });
+        vm.setSubVoxelMaskAtCoords(3, 0, 0, outerMask);
+        vm.calculateNeighbours();
+
+        const vChunk = ChunkedBufferGenerator.fromVoxelMesh(vm, { enableAmbientOcclusion: true, desiredHeight: 5 }, 0);
+        // 3 boxes (inner) + 2 boxes (outer) = 5 boxes
+        expect(vChunk.numElements).toBe(5 * 36);
+        for (let i = 0; i < 5 * 96; ++i) {
+            expect(vChunk.buffer.occlusion.data[i]).toBe(1.0);
+        }
+
+        const bm = BlockMesh.createFromBlockRecords([
+            { x: 0, y: 0, z: 0, blockName: 'minecraft:oak_stairs[facing=east,half=bottom,shape=inner_left]' },
+            { x: 3, y: 0, z: 0, blockName: 'minecraft:oak_stairs[facing=west,half=bottom,shape=outer_right]' },
+        ], 'mc-26.4.1');
+        const bChunk = ChunkedBufferGenerator.fromBlockMesh(bm, 0);
+        expect(bChunk.numElements).toBe(5 * 36);
+        expect(bChunk.buffer.position.data.length).toBe(5 * 72);
+    });
+
+    test('Minecraft corner stair neighbor rules (1.1, 1.2, 1.3) and BlockMesh Pass 2 solver work faithfully', () => {
+        const oakColour = { r: 0.65, g: 0.50, b: 0.30, a: 1.0 };
+
+        // Rule 1.3: An isolated single stair is ALWAYS straight even if its raw octant mask is a corner
+        const isolatedVM = new VoxelMesh({ voxelOverlapRule: 'average', enableAmbientOcclusion: false });
+        isolatedVM.addVoxelAtCoords(0, 0, 0, oakColour);
+        isolatedVM.setSubVoxelMaskAtCoords(0, 0, 0, getCanonicalMaskForShape('stair', 'east', 'bottom', 'inner_left'));
+        const isolatedBM = BlockMesh.createFromVoxelMesh(isolatedVM, makeAssignParams('slab-stair'));
+        expect(parseStairState(isolatedBM.getBlockAt(new Vector3(0, 0, 0))!.blockInfo.name)?.shape).toBe('straight');
+
+        // Rule 1.1: Two side-by-side stairs facing the same direction stay straight
+        const sideVM = new VoxelMesh({ voxelOverlapRule: 'average', enableAmbientOcclusion: false });
+        sideVM.addVoxelAtCoords(0, 0, 0, oakColour);
+        sideVM.setSubVoxelMaskAtCoords(0, 0, 0, getCanonicalMaskForShape('stair', 'north', 'bottom', 'straight'));
+        sideVM.addVoxelAtCoords(1, 0, 0, oakColour);
+        sideVM.setSubVoxelMaskAtCoords(1, 0, 0, getCanonicalMaskForShape('stair', 'north', 'bottom', 'straight'));
+        const sideBM = BlockMesh.createFromVoxelMesh(sideVM, makeAssignParams('slab-stair'));
+        expect(parseStairState(sideBM.getBlockAt(new Vector3(0, 0, 0))!.blockInfo.name)?.shape).toBe('straight');
+        expect(parseStairState(sideBM.getBlockAt(new Vector3(1, 0, 0))!.blockInfo.name)?.shape).toBe('straight');
+
+        // Rule 1.2 (inner): Straight north stair at (0,0,0) + inner corner mask at (1,0,0)
+        // resolves to straight at (0,0,0) and inner_left (facing=east) at (1,0,0) — even though
+        // the symmetric mask initially classifies as facing=north, shape=inner_right!
+        const innerVM = new VoxelMesh({ voxelOverlapRule: 'average', enableAmbientOcclusion: false });
+        innerVM.addVoxelAtCoords(0, 0, 0, oakColour);
+        innerVM.setSubVoxelMaskAtCoords(0, 0, 0, getCanonicalMaskForShape('stair', 'north', 'bottom', 'straight'));
+        innerVM.addVoxelAtCoords(1, 0, 0, oakColour);
+        innerVM.setSubVoxelMaskAtCoords(1, 0, 0, getCanonicalMaskForShape('stair', 'east', 'bottom', 'inner_left'));
+        const innerBM = BlockMesh.createFromVoxelMesh(innerVM, makeAssignParams('slab-stair'));
+        const firstInner = parseStairState(innerBM.getBlockAt(new Vector3(0, 0, 0))!.blockInfo.name)!;
+        const secondInner = parseStairState(innerBM.getBlockAt(new Vector3(1, 0, 0))!.blockInfo.name)!;
+        expect(firstInner.facing).toBe('north');
+        expect(firstInner.shape).toBe('straight');
+        expect(secondInner.facing).toBe('east');
+        expect(secondInner.shape).toBe('inner_left');
+
+        // Rule 1.2 (outer): Straight north stair at (0,0,0) + outer corner mask at (1,0,0)
+        // resolves to straight at (0,0,0) and outer_right (facing=west) at (1,0,0)
+        const outerVM = new VoxelMesh({ voxelOverlapRule: 'average', enableAmbientOcclusion: false });
+        outerVM.addVoxelAtCoords(0, 0, 0, oakColour);
+        outerVM.setSubVoxelMaskAtCoords(0, 0, 0, getCanonicalMaskForShape('stair', 'north', 'bottom', 'straight'));
+        outerVM.addVoxelAtCoords(1, 0, 0, oakColour);
+        outerVM.setSubVoxelMaskAtCoords(1, 0, 0, getCanonicalMaskForShape('stair', 'west', 'bottom', 'outer_right'));
+        const outerBM = BlockMesh.createFromVoxelMesh(outerVM, makeAssignParams('slab-stair'));
+        const firstOuter = parseStairState(outerBM.getBlockAt(new Vector3(0, 0, 0))!.blockInfo.name)!;
+        const secondOuter = parseStairState(outerBM.getBlockAt(new Vector3(1, 0, 0))!.blockInfo.name)!;
+        expect(firstOuter.facing).toBe('north');
+        expect(firstOuter.shape).toBe('straight');
+        expect(secondOuter.facing).toBe('west');
+        expect(secondOuter.shape).toBe('outer_right');
+
+        // Rule 1.3: Chaining off an already-turned stair works ONLY when `half` matches
+        const map = new Map<string, { facing: TStairFacing; half: TStairHalf }>([
+            ['0,0,0', { facing: 'north', half: 'bottom' }],
+            ['1,0,0', { facing: 'east', half: 'bottom' }], // inner_left off (0,0,0)
+            ['1,0,1', { facing: 'south', half: 'bottom' }], // chains off turned (1,0,0)
+            ['2,0,0', { facing: 'south', half: 'top' }], // mismatched half — must NOT turn
+        ]);
+        const lookup = (nx: number, ny: number, nz: number) => map.get(`${nx},${ny},${nz}`);
+        expect(resolveMinecraftStairShape(0, 0, 0, 'north', 'bottom', lookup)).toBe('straight');
+        expect(resolveMinecraftStairShape(1, 0, 0, 'east', 'bottom', lookup)).toBe('inner_left');
+        expect(resolveMinecraftStairShape(1, 0, 1, 'south', 'bottom', lookup)).toBe('inner_left');
+        expect(resolveMinecraftStairShape(2, 0, 0, 'south', 'top', lookup)).toBe('straight');
+        // Different half directly adjacent does NOT connect either
+        const diffHalfLookup = (nx: number, ny: number, nz: number) =>
+            (nx === 0 && ny === 0 && nz === 0) ? { facing: 'north' as TStairFacing, half: 'top' as TStairHalf } : undefined;
+        expect(resolveMinecraftStairShape(1, 0, 0, 'east', 'bottom', diffHalfLookup)).toBe('straight');
+    });
+
+    test('Slab/stair flammable and non-flammable palettes strictly filter families and full-block fallbacks', () => {
+        const vm = new VoxelMesh({ voxelOverlapRule: 'average', enableAmbientOcclusion: false });
+        // Stone-like grey full block, cherry-like pink slab, oak-like brown stair, red wool colour
+        vm.addVoxelAtCoords(0, 0, 0, { r: 0.5, g: 0.5, b: 0.5, a: 1.0 });
+        vm.setSubVoxelMaskAtCoords(0, 0, 0, OCTANT_MASK_FULL);
+        vm.addVoxelAtCoords(1, 0, 0, { r: 0.89, g: 0.70, b: 0.68, a: 1.0 });
+        vm.setSubVoxelMaskAtCoords(1, 0, 0, OCTANT_MASK_BOTTOM);
+        vm.addVoxelAtCoords(2, 0, 0, { r: 0.65, g: 0.50, b: 0.30, a: 1.0 });
+        vm.setSubVoxelMaskAtCoords(2, 0, 0, getCanonicalMaskForShape('stair', 'north', 'bottom'));
+        vm.addVoxelAtCoords(3, 0, 0, { r: 0.65, g: 0.15, b: 0.15, a: 1.0 });
+        vm.setSubVoxelMaskAtCoords(3, 0, 0, OCTANT_MASK_TOP);
+
+        // Flammable only (inferred from preset palette without explicit flammabilityFilter)
+        const flamBM = BlockMesh.createFromVoxelMesh(vm, makeAssignParams('slab-stair', {
+            blockPalette: PALETTE_SLAB_STAIR_FLAMMABLE.slice(),
+        }));
+        for (const blk of flamBM.getBlocks()) {
+            expect(isFlammableMinecraftBlock(blk.blockInfo.name)).toBe(true);
+        }
+        // Unlocks newer 26.4.1 flammable cherry slab even though cherry_planks isn't in PALETTE_ALL_RELEASE
+        expect(flamBM.getBlockAt(new Vector3(1, 0, 0))!.blockInfo.name).toBe('minecraft:cherry_slab[type=bottom]');
+
+        // Non-flammable only
+        const nonFlamBM = BlockMesh.createFromVoxelMesh(vm, makeAssignParams('slab-stair', {
+            blockPalette: PALETTE_SLAB_STAIR_NON_FLAMMABLE.slice(),
+        }));
+        for (const blk of nonFlamBM.getBlocks()) {
+            expect(isFlammableMinecraftBlock(blk.blockInfo.name)).toBe(false);
+        }
     });
 });

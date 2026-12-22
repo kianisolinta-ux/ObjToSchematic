@@ -1225,6 +1225,10 @@ export class ExperimentalModeManager {
             'colourful': 'assign.components.preset_colourful',
             'greyscale': 'assign.components.preset_greyscale',
             'schematic-friendly': 'assign.components.preset_schematic_friendly',
+            'flammable': 'assign.components.preset_flammable',
+            'non-flammable': 'assign.components.preset_non_flammable',
+            'slab-stair-flammable': 'assign.components.preset_slab_stair_flammable',
+            'slab-stair-non-flammable': 'assign.components.preset_slab_stair_non_flammable',
         };
         return map[id] ?? ('assign.components.preset_all' as TLocalisedKey);
     }
@@ -1657,9 +1661,14 @@ export class ExperimentalModeManager {
             const algoOpts = ALL_BLOCK_SELECTION_ALGORITHMS.map((id) =>
                 `<option value="${id}" ${s.blockSelectionAlgorithm === id ? 'selected' : ''}>${this._escapeHTML(LOC(this._getBlockAlgoLabelKey(id)))}</option>`,
             ).join('');
-            const presetOpts = ALL_PALETTE_PRESETS.map((id) =>
-                `<option value="${id}" ${s.palettePreset === id ? 'selected' : ''}>${this._escapeHTML(LOC(this._getPalettePresetLabelKey(id)))}</option>`,
-            ).join('');
+            const isSlabStairAlgo = s.blockSelectionAlgorithm === 'slab-stair';
+            const presetOpts = ALL_PALETTE_PRESETS.map((id) => {
+                const disabledAttr = (
+                    (isSlabStairAlgo && (id === 'flammable' || id === 'non-flammable')) ||
+                    (!isSlabStairAlgo && (id === 'slab-stair-flammable' || id === 'slab-stair-non-flammable'))
+                ) ? ' disabled' : '';
+                return `<option value="${id}" ${s.palettePreset === id ? 'selected' : ''}${disabledAttr}>${this._escapeHTML(LOC(this._getPalettePresetLabelKey(id)))}</option>`;
+            }).join('');
             const dithOpts = ALL_DITHERING_MODES.map((id) =>
                 `<option value="${id}" ${s.dithering === id ? 'selected' : ''}>${this._escapeHTML(LOC(this._getDitheringLabelKey(id)))}</option>`,
             ).join('');

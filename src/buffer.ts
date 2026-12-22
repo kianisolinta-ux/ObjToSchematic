@@ -183,6 +183,17 @@ export class ChunkedBufferGenerator {
 
         const newBuffer: TVoxelMeshBuffer = BufferGenerator.createVoxelMeshBuffer(totalBoxes);
         const voxelOcclusionArray = params.enableAmbientOcclusion ? new Float32Array(96) : undefined;
+        const getNeighbourOcclusionWeight = (nx: number, ny: number, nz: number): number => {
+            if (!voxelMesh.isVoxelAtCoords(nx, ny, nz)) {
+                return 0.0;
+            }
+            const nMask = voxelMesh.getSubVoxelMaskAtCoords(nx, ny, nz);
+            if (nMask === undefined || nMask === OCTANT_MASK_FULL) {
+                return 1.0;
+            }
+            // Partial slab/stair neighbours cast a much softer contact shadow than full cubes.
+            return 0.35;
+        };
         let boxCursor = 0;
 
         for (let i = 0; i < numBufferVoxels; ++i) {
@@ -196,8 +207,18 @@ export class ChunkedBufferGenerator {
                 boxes[0].minX === -0.5 && boxes[0].maxX === 0.5 &&
                 boxes[0].minZ === -0.5 && boxes[0].maxZ === 0.5;
 
-            if (voxelOcclusionArray && isFullCube) {
-                OcclusionManager.Get.getOcclusions(voxelOcclusionArray, voxel.position, voxelMesh);
+            if (voxelOcclusionArray) {
+                if (isFullCube) {
+                    OcclusionManager.Get.getWeightedOcclusions(
+                        voxelOcclusionArray,
+                        voxel.position,
+                        getNeighbourOcclusionWeight,
+                    );
+                } else {
+                    // Explicitly clear to 1.0 so partial slab/stair boxes never inherit
+                    // uninitialized 0.0 (pitch black) or stale AO from a previous full cube.
+                    voxelOcclusionArray.fill(1.0);
+                }
             }
 
             for (let b = 0; b < boxes.length; ++b) {
@@ -218,25 +239,14 @@ export class ChunkedBufferGenerator {
                     newBuffer.position.data[target + 1] = voxelPositionArray[1] + ly;
                     newBuffer.position.data[target + 2] = voxelPositionArray[2] + lz;
 
-                    const nx = cube.custom.normal[j + 0];
-                    const ny = cube.custom.normal[j + 1];
-                    const nz = cube.custom.normal[j + 2];
-                    newBuffer.normal.data[target + 0] = nx;
-                    newBuffer.normal.data[target + 1] = ny;
-                    newBuffer.normal.data[target + 2] = nz;
-
-                    const uvTarget = outBox * 48 + vIdx * 2;
-                    if (Math.abs(nx) > 0.5) {
-                        newBuffer.texcoord.data[uvTarget + 0] = lz + 0.5;
-                        newBuffer.texcoord.data[uvTarget + 1] = ly + 0.5;
-                    } else if (Math.abs(ny) > 0.5) {
-                        newBuffer.texcoord.data[uvTarget + 0] = lx + 0.5;
-                        newBuffer.texcoord.data[uvTarget + 1] = lz + 0.5;
-                    } else {
-                        newBuffer.texcoord.data[uvTarget + 0] = lx + 0.5;
-                        newBuffer.texcoord.data[uvTarget + 1] = ly + 0.5;
-                    }
+                    newBuffer.normal.data[target + 0] = cube.custom.normal[j + 0];
+                    newBuffer.normal.data[target + 1] = cube.custom.normal[j + 1];
+                    newBuffer.normal.data[target + 2] = cube.custom.normal[j + 2];
                 }
+
+                // Preserve cube.custom.texcoord verbatim so voxel_fragment.fs interpolates
+                // OcclusionManager's [a, b, c, d] corner weights on the exact matching corners.
+                newBuffer.texcoord.data.set(cube.custom.texcoord, outBox * 48);
 
                 newBuffer.voxelPosition.data[outBox * 72 + 0] = voxelPositionArray[0];
                 newBuffer.voxelPosition.data[outBox * 72 + 1] = voxelPositionArray[1];

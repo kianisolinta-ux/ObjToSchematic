@@ -234,6 +234,7 @@ export namespace AssignParams {
         colourStyle?: TColourStyle,
         colourStyleStrength?: number,
         materialFilter?: TMaterialFilter,
+        flammabilityFilter?: 'all' | 'flammable' | 'non-flammable',
         maxBlockTypes?: number,
         dichromeMonochromeMode?: boolean,
         dichromeMonochromeSettings?: IMonochromeAssignSnapshot,

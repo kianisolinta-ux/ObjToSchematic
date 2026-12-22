@@ -1,4 +1,12 @@
 import { PALETTE_ALL_RELEASE } from '../res/palettes/all';
+import {
+    isFlammableMinecraftBlock,
+    PALETTE_FLAMMABLE,
+    PALETTE_NON_FLAMMABLE,
+    PALETTE_SLAB_STAIR_FLAMMABLE,
+    PALETTE_SLAB_STAIR_NON_FLAMMABLE,
+    TFlammabilityFilter,
+} from '../res/palettes/flammability';
 import { Atlas } from './atlas';
 import { AtlasPalette, EFaceVisibility, TBlockCollection } from './block_assigner';
 import { BlockInfo } from './block_atlas';
@@ -25,11 +33,19 @@ import {
 import { ProgressManager } from './progress';
 import {
     buildSlabStairFamilies,
+    formatStairBlockName,
     getAllOpaqueFullAtlasBlocks,
+    getCanonicalMaskForShape,
     isSlabOrStairBlockName,
+    IStairNeighborInfo,
     OCTANT_MASK_FULL,
+    parseStairState,
+    pickBestMinecraftFacingForStairMask,
+    resolveMinecraftStairShape,
     selectBestSlabStairBlock,
     SLAB_STAIR_ALGORITHM,
+    TStairFacing,
+    TStairHalf,
 } from './slab_stair';
 import { canReplaceInFilterPass, computeEdgeAwareDiffusionFactor, pickBestRetainedBlock, selectRetainedBlockNamesForCap } from './smart_replace';
 import { StatusHandler } from './status';
@@ -631,21 +647,61 @@ export class BlockMesh {
         return { darkBlock: blocks[0], lightBlock: blocks[blocks.length - 1] };
     }
 
+    private static _areExactBlockSetsEqual(a: readonly string[], b: readonly string[]): boolean {
+        if (a.length !== b.length) {
+            return false;
+        }
+        const setB = new Set(b);
+        for (let i = 0; i < a.length; ++i) {
+            if (!setB.has(a[i])) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     private _assignSlabStairBlocks(blockMeshParams: AssignParams.Input) {
         const materialFilter = blockMeshParams.materialFilter ?? 'all';
         const rawPalette = blockMeshParams.blockPalette;
-        // Treat the default full palette (PALETTE_ALL_RELEASE or empty) as "all atlas blocks"
-        // so newer Minecraft 26.4.1 slab/stair families (cherry, bamboo, resin, cinnabar,
-        // sulfur, tuff, calcite, packed ice, pale oak, poplar, snow bricks) are not dropped.
+
+        // Infer flammability filter if the caller passed one of the built-in flammable /
+        // non-flammable palettes without explicitly passing flammabilityFilter.
+        let flammabilityFilter: TFlammabilityFilter = blockMeshParams.flammabilityFilter ?? 'all';
+        if (flammabilityFilter === 'all' && rawPalette.length > 0) {
+            if (
+                BlockMesh._areExactBlockSetsEqual(rawPalette, PALETTE_SLAB_STAIR_FLAMMABLE) ||
+                BlockMesh._areExactBlockSetsEqual(rawPalette, PALETTE_FLAMMABLE)
+            ) {
+                flammabilityFilter = 'flammable';
+            } else if (
+                BlockMesh._areExactBlockSetsEqual(rawPalette, PALETTE_SLAB_STAIR_NON_FLAMMABLE) ||
+                BlockMesh._areExactBlockSetsEqual(rawPalette, PALETTE_NON_FLAMMABLE)
+            ) {
+                flammabilityFilter = 'non-flammable';
+            }
+        }
+
+        // Treat the default full palette (PALETTE_ALL_RELEASE or empty) and the 2 built-in
+        // flammability presets as "all matching atlas blocks" so newer Minecraft 26.4.1
+        // slab/stair families (cherry, bamboo, resin, cinnabar, sulfur, tuff, calcite,
+        // packed ice, pale oak, poplar, snow bricks, wool slabs/stairs) are not dropped.
         const isDefaultFullPalette =
             rawPalette.length === 0 ||
-            rawPalette.length >= PALETTE_ALL_RELEASE.length - 5;
+            rawPalette.length >= PALETTE_ALL_RELEASE.length - 5 ||
+            flammabilityFilter !== 'all';
 
         let allowedNames: string[] | undefined;
         if (isDefaultFullPalette) {
+            let pool = getAllOpaqueFullAtlasBlocks(this._atlas).map((b) => b.name);
+            if (flammabilityFilter === 'flammable') {
+                pool = pool.filter(isFlammableMinecraftBlock);
+            } else if (flammabilityFilter === 'non-flammable') {
+                pool = pool.filter((name) => !isFlammableMinecraftBlock(name));
+            }
             if (materialFilter !== 'all') {
-                const allAtlasNames = getAllOpaqueFullAtlasBlocks(this._atlas).map((b) => b.name);
-                allowedNames = filterBlockNamesByMaterialStyle(allAtlasNames, materialFilter);
+                allowedNames = filterBlockNamesByMaterialStyle(pool, materialFilter);
+            } else if (flammabilityFilter !== 'all') {
+                allowedNames = pool;
             } else {
                 allowedNames = undefined;
             }
@@ -653,9 +709,19 @@ export class BlockMesh {
             allowedNames = filterBlockNamesByMaterialStyle(rawPalette, materialFilter);
         }
 
-        const families = buildSlabStairFamilies(this._atlas, allowedNames);
+        const familiesRaw = buildSlabStairFamilies(this._atlas, allowedNames);
+        const families = flammabilityFilter === 'flammable' ?
+            familiesRaw.filter((f) => isFlammableMinecraftBlock(f.key)) :
+            flammabilityFilter === 'non-flammable' ?
+                familiesRaw.filter((f) => !isFlammableMinecraftBlock(f.key)) :
+                familiesRaw;
         ASSERT(families.length > 0, 'No slab/stair material families are available in the texture atlas');
-        const fallbackFullBlocks = getAllOpaqueFullAtlasBlocks(this._atlas, allowedNames);
+        const fallbackRaw = getAllOpaqueFullAtlasBlocks(this._atlas, allowedNames);
+        const fallbackFullBlocks = flammabilityFilter === 'flammable' ?
+            fallbackRaw.filter((b) => isFlammableMinecraftBlock(b.name)) :
+            flammabilityFilter === 'non-flammable' ?
+                fallbackRaw.filter((b) => !isFlammableMinecraftBlock(b.name)) :
+                fallbackRaw;
         const familyKeySet = new Set<string>(families.map((f) => f.key));
 
         this._assignMeta = {
@@ -685,6 +751,20 @@ export class BlockMesh {
         const taskHandle = ProgressManager.Get.start('Assigning');
         const hasGrading = this._assignMeta.hasColourGrading;
         const contextualAveraging = blockMeshParams.contextualAveraging;
+
+        interface IPlacedStairCell {
+            hash: number;
+            x: number;
+            y: number;
+            z: number;
+            baseId: string;
+            facing: TStairFacing;
+            half: TStairHalf;
+            subMask: number;
+            initialName: string;
+        }
+        const stairCells: IPlacedStairCell[] = [];
+        const stairByHash = new Map<number, IPlacedStairCell>();
 
         for (let i = 0; i < voxels.length; ++i) {
             if ((i & 511) === 0) {
@@ -730,6 +810,99 @@ export class BlockMesh {
                 isFallableBlocked: false,
                 isGrassBlocked: false,
             });
+
+            if (picked.shape.kind === 'stair') {
+                const parsed = parseStairState(picked.blockName);
+                if (parsed) {
+                    const cell: IPlacedStairCell = {
+                        hash,
+                        x: voxel.position.x,
+                        y: voxel.position.y,
+                        z: voxel.position.z,
+                        baseId: parsed.baseId,
+                        facing: parsed.facing,
+                        half: parsed.half,
+                        subMask,
+                        initialName: picked.blockName,
+                    };
+                    stairCells.push(cell);
+                    stairByHash.set(VoxelMesh.hashCoords(voxel.position.x, voxel.position.y, voxel.position.z), cell);
+                }
+            }
+        }
+
+        // Pass 2: Enforce real Minecraft Java Edition stair auto-connecting rules.
+        // Every corner mask (inner/outer) is symmetric between two (facing, shape) pairs;
+        // try all 4 facings on cells whose current Minecraft-resolved shape does not yet
+        // match their raw 8-bit octant mask, then finalize every stair's exact legal shape
+        // so isolated stairs stay straight, same-facing side rows stay straight, and corners
+        // chain accurately off straight or already-turned same-half neighbors.
+        if (stairCells.length > 0) {
+            const getStairAt = (nx: number, ny: number, nz: number): IStairNeighborInfo | undefined =>
+                stairByHash.get(VoxelMesh.hashCoords(nx, ny, nz));
+
+            for (let pass = 0; pass < 2; ++pass) {
+                let changedFacing = false;
+                for (let i = 0; i < stairCells.length; ++i) {
+                    const cell = stairCells[i];
+                    const currentShape = resolveMinecraftStairShape(
+                        cell.x,
+                        cell.y,
+                        cell.z,
+                        cell.facing,
+                        cell.half,
+                        getStairAt,
+                    );
+                    const currentMask = getCanonicalMaskForShape('stair', cell.facing, cell.half, currentShape);
+                    if (currentMask === (cell.subMask & 0xff)) {
+                        continue;
+                    }
+                    const best = pickBestMinecraftFacingForStairMask(
+                        cell.subMask,
+                        cell.x,
+                        cell.y,
+                        cell.z,
+                        cell.half,
+                        cell.facing,
+                        getStairAt,
+                    );
+                    if (best.facing !== cell.facing) {
+                        cell.facing = best.facing;
+                        changedFacing = true;
+                    }
+                }
+                if (!changedFacing) {
+                    break;
+                }
+            }
+
+            let anyNameChanged = false;
+            for (let i = 0; i < stairCells.length; ++i) {
+                const cell = stairCells[i];
+                const finalShape = resolveMinecraftStairShape(
+                    cell.x,
+                    cell.y,
+                    cell.z,
+                    cell.facing,
+                    cell.half,
+                    getStairAt,
+                );
+                const finalName = formatStairBlockName(cell.baseId, cell.facing, cell.half, finalShape);
+                if (finalName !== cell.initialName) {
+                    const placed = this._blocks.get(cell.hash);
+                    if (placed) {
+                        placed.blockInfo.name = finalName;
+                        anyNameChanged = true;
+                    }
+                }
+            }
+
+            if (anyNameChanged) {
+                this._blocksUsed.clear();
+                this._blocks.forEach((placed) => {
+                    this._blocksUsed.add(placed.blockInfo.name);
+                });
+            }
         }
 
         ProgressManager.Get.end(taskHandle);

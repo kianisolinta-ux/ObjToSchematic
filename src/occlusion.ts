@@ -5,6 +5,7 @@ import { VoxelMesh } from './voxel_mesh';
 
 export class OcclusionManager {
     private _occlusionNeighboursIndices!: number[]; // Ew
+    private _occlusionNeighbourOffsets!: Array<[number, number, number]>;
     private _occlusions: number[];
     private _localNeighbourhoodCache: number[];
     private _occlusionsSetup: boolean;
@@ -75,6 +76,45 @@ export class OcclusionManager {
         return;
     }
 
+    /**
+     * Computes ambient occlusion using a caller-supplied per-neighbour occlusion weight
+     * in [0, 1] (e.g. 1.0 for full blocks, softer weight for half-height slabs/stairs).
+     */
+    public getWeightedOcclusions(
+        buffer: Float32Array,
+        centre: Vector3,
+        getWeight: (x: number, y: number, z: number) => number,
+    ): void {
+        const cx = centre.x;
+        const cy = centre.y;
+        const cz = centre.z;
+        const overrideCorner = AppConfig.Get.AMBIENT_OCCLUSION_OVERRIDE_CORNER;
+
+        for (let f = 0; f < 6; ++f) {
+            for (let v = 0; v < 4; ++v) {
+                const off0 = this._occlusionNeighbourOffsets[this._getOcclusionMapIndex(f, v, 0)];
+                const off1 = this._occlusionNeighbourOffsets[this._getOcclusionMapIndex(f, v, 1)];
+                const w0 = getWeight(cx + off0[0], cy + off0[1], cz + off0[2]);
+                const w1 = getWeight(cx + off1[0], cy + off1[1], cz + off1[2]);
+                let occ = w0 + w1;
+                if (w0 >= 0.99 && w1 >= 0.99 && overrideCorner) {
+                    occ += 1.0;
+                } else {
+                    const off2 = this._occlusionNeighbourOffsets[this._getOcclusionMapIndex(f, v, 2)];
+                    occ += getWeight(cx + off2[0], cy + off2[1], cz + off2[2]);
+                }
+                const occlusionValue = Math.max(0.4, 1.0 - 0.2 * occ);
+                const baseIndex = f * 16 + v;
+                this._occlusions[baseIndex + 0] = occlusionValue;
+                this._occlusions[baseIndex + 4] = occlusionValue;
+                this._occlusions[baseIndex + 8] = occlusionValue;
+                this._occlusions[baseIndex + 12] = occlusionValue;
+            }
+        }
+
+        buffer.set(this._occlusions, 0);
+    }
+
     public static getNeighbourIndex(neighbour: Vector3) {
         return 9 * (neighbour.x + 1) + 3 * (neighbour.y + 1) + (neighbour.z + 1);
     }
@@ -135,11 +175,14 @@ export class OcclusionManager {
         ];
 
         this._occlusionNeighboursIndices = [];
+        this._occlusionNeighbourOffsets = [];
         for (let i = 0; i < 6; ++i) {
             for (let j = 0; j < 4; ++j) {
                 for (let k = 0; k < 3; ++k) {
                     const index = this._getOcclusionMapIndex(i, j, k);
-                    this._occlusionNeighboursIndices[index] = OcclusionManager.getNeighbourIndex(occlusionNeighbours[i][j][k]);
+                    const off = occlusionNeighbours[i][j][k];
+                    this._occlusionNeighboursIndices[index] = OcclusionManager.getNeighbourIndex(off);
+                    this._occlusionNeighbourOffsets[index] = [off.x, off.y, off.z];
                 }
             }
         }

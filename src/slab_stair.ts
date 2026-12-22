@@ -9,6 +9,7 @@ export const SLAB_STAIR_ALGORITHM = 'slab-stair' as const;
 
 export type TStairFacing = 'north' | 'south' | 'east' | 'west';
 export type TStairHalf = 'bottom' | 'top';
+export type TStairShape = 'straight' | 'inner_left' | 'inner_right' | 'outer_left' | 'outer_right';
 
 export type TSubVoxelShapeKind = 'full' | 'slab_bottom' | 'slab_top' | 'stair';
 
@@ -16,6 +17,7 @@ export interface ISubVoxelShapeClassification {
     kind: TSubVoxelShapeKind;
     facing?: TStairFacing;
     half?: TStairHalf;
+    stairShape?: TStairShape;
     canonicalMask: number;
     iou: number;
 }
@@ -70,28 +72,126 @@ export const OCTANT_MASK_SOUTH = 0b11110000; // 0xF0 (+Z)
 export const OCTANT_MASK_WEST = 0b01010101; // 0x55 (-X)
 export const OCTANT_MASK_EAST = 0b10101010; // 0xAA (+X)
 
+export const STAIR_FACINGS: ReadonlyArray<TStairFacing> = ['north', 'east', 'south', 'west'];
+export const STAIR_HALVES: ReadonlyArray<TStairHalf> = ['bottom', 'top'];
+export const STAIR_SHAPES: ReadonlyArray<TStairShape> = [
+    'straight',
+    'inner_left',
+    'inner_right',
+    'outer_left',
+    'outer_right',
+];
+
+export function ccwDir(facing: TStairFacing): TStairFacing {
+    switch (facing) {
+        case 'north': return 'west';
+        case 'west': return 'south';
+        case 'south': return 'east';
+        case 'east': return 'north';
+    }
+}
+
+export function cwDir(facing: TStairFacing): TStairFacing {
+    switch (facing) {
+        case 'north': return 'east';
+        case 'east': return 'south';
+        case 'south': return 'west';
+        case 'west': return 'north';
+    }
+}
+
+export function oppDir(facing: TStairFacing): TStairFacing {
+    switch (facing) {
+        case 'north': return 'south';
+        case 'south': return 'north';
+        case 'east': return 'west';
+        case 'west': return 'east';
+    }
+}
+
+export function dirOffset(facing: TStairFacing): readonly [number, number] {
+    switch (facing) {
+        case 'north': return [0, -1];
+        case 'south': return [0, 1];
+        case 'east': return [1, 0];
+        case 'west': return [-1, 0];
+    }
+}
+
+export function dirMask(facing: TStairFacing): number {
+    switch (facing) {
+        case 'north': return OCTANT_MASK_NORTH;
+        case 'south': return OCTANT_MASK_SOUTH;
+        case 'east': return OCTANT_MASK_EAST;
+        case 'west': return OCTANT_MASK_WEST;
+    }
+}
+
+export function isPerpendicularFacing(a: TStairFacing, b: TStairFacing): boolean {
+    return a !== b && a !== oppDir(b);
+}
+
+function computeStairMask(facing: TStairFacing, half: TStairHalf, stairShape: TStairShape): number {
+    const base = half === 'top' ? OCTANT_MASK_TOP : OCTANT_MASK_BOTTOM;
+    const step = half === 'top' ? OCTANT_MASK_BOTTOM : OCTANT_MASK_TOP;
+    const fMask = dirMask(facing);
+    switch (stairShape) {
+        case 'outer_left':
+            return base | (step & fMask & dirMask(ccwDir(facing)));
+        case 'outer_right':
+            return base | (step & fMask & dirMask(cwDir(facing)));
+        case 'inner_left':
+            return base | (step & (fMask | dirMask(ccwDir(facing))));
+        case 'inner_right':
+            return base | (step & (fMask | dirMask(cwDir(facing))));
+        case 'straight':
+        default:
+            return base | (step & fMask);
+    }
+}
+
 interface IShapeCandidate {
     kind: TSubVoxelShapeKind;
     facing?: TStairFacing;
     half?: TStairHalf;
+    stairShape?: TStairShape;
     mask: number;
     priority: number;
 }
 
 // In Minecraft, stair `facing` points toward the full-height (back/ascending) side.
-const SHAPE_CANDIDATES: ReadonlyArray<IShapeCandidate> = [
-    { kind: 'full', mask: OCTANT_MASK_FULL, priority: 3 },
-    { kind: 'slab_bottom', mask: OCTANT_MASK_BOTTOM, priority: 2 },
-    { kind: 'slab_top', mask: OCTANT_MASK_TOP, priority: 2 },
-    { kind: 'stair', half: 'bottom', facing: 'east', mask: OCTANT_MASK_BOTTOM | (OCTANT_MASK_TOP & OCTANT_MASK_EAST), priority: 1 },
-    { kind: 'stair', half: 'bottom', facing: 'west', mask: OCTANT_MASK_BOTTOM | (OCTANT_MASK_TOP & OCTANT_MASK_WEST), priority: 1 },
-    { kind: 'stair', half: 'bottom', facing: 'south', mask: OCTANT_MASK_BOTTOM | (OCTANT_MASK_TOP & OCTANT_MASK_SOUTH), priority: 1 },
-    { kind: 'stair', half: 'bottom', facing: 'north', mask: OCTANT_MASK_BOTTOM | (OCTANT_MASK_TOP & OCTANT_MASK_NORTH), priority: 1 },
-    { kind: 'stair', half: 'top', facing: 'east', mask: OCTANT_MASK_TOP | (OCTANT_MASK_BOTTOM & OCTANT_MASK_EAST), priority: 1 },
-    { kind: 'stair', half: 'top', facing: 'west', mask: OCTANT_MASK_TOP | (OCTANT_MASK_BOTTOM & OCTANT_MASK_WEST), priority: 1 },
-    { kind: 'stair', half: 'top', facing: 'south', mask: OCTANT_MASK_TOP | (OCTANT_MASK_BOTTOM & OCTANT_MASK_SOUTH), priority: 1 },
-    { kind: 'stair', half: 'top', facing: 'north', mask: OCTANT_MASK_TOP | (OCTANT_MASK_BOTTOM & OCTANT_MASK_NORTH), priority: 1 },
-];
+// Includes full (1), bottom/top slabs (2), and all 40 stair states (4 facings × 2 halves × 5 shapes).
+const SHAPE_CANDIDATES: ReadonlyArray<IShapeCandidate> = (() => {
+    const list: IShapeCandidate[] = [
+        { kind: 'full', mask: OCTANT_MASK_FULL, priority: 4 },
+        { kind: 'slab_bottom', mask: OCTANT_MASK_BOTTOM, priority: 3 },
+        { kind: 'slab_top', mask: OCTANT_MASK_TOP, priority: 3 },
+    ];
+    for (const half of STAIR_HALVES) {
+        for (const facing of STAIR_FACINGS) {
+            for (const stairShape of STAIR_SHAPES) {
+                list.push({
+                    kind: 'stair',
+                    facing,
+                    half,
+                    stairShape,
+                    mask: computeStairMask(facing, half, stairShape),
+                    priority: stairShape === 'straight' ? 2 : 1,
+                });
+            }
+        }
+    }
+    return list;
+})();
+
+const STAIR_MASK_LOOKUP = new Map<string, number>();
+for (const half of STAIR_HALVES) {
+    for (const facing of STAIR_FACINGS) {
+        for (const stairShape of STAIR_SHAPES) {
+            STAIR_MASK_LOOKUP.set(`${facing}:${half}:${stairShape}`, computeStairMask(facing, half, stairShape));
+        }
+    }
+}
 
 const POPCOUNT_8 = new Uint8Array(256);
 for (let i = 0; i < 256; ++i) {
@@ -153,7 +253,17 @@ export function parseSlabState(blockName: string): { baseId: string; type: 'bott
     return { baseId, type };
 }
 
-export function parseStairState(blockName: string): { baseId: string; facing: TStairFacing; half: TStairHalf; shape: string } | null {
+export function isValidStairShape(value: string | undefined): value is TStairShape {
+    return (
+        value === 'straight' ||
+        value === 'inner_left' ||
+        value === 'inner_right' ||
+        value === 'outer_left' ||
+        value === 'outer_right'
+    );
+}
+
+export function parseStairState(blockName: string): { baseId: string; facing: TStairFacing; half: TStairHalf; shape: TStairShape } | null {
     const { baseId, props } = parseBlockStateProperties(blockName);
     if (!isStairBlockId(baseId) && !baseId.endsWith('_stairs')) {
         return null;
@@ -163,7 +273,7 @@ export function parseStairState(blockName: string): { baseId: string; facing: TS
         rawFacing === 'north' || rawFacing === 'south' || rawFacing === 'east' || rawFacing === 'west'
     ) ? rawFacing : 'north';
     const half: TStairHalf = props.half === 'top' ? 'top' : 'bottom';
-    const shape = props.shape || 'straight';
+    const shape: TStairShape = isValidStairShape(props.shape) ? props.shape : 'straight';
     return { baseId, facing, half, shape };
 }
 
@@ -173,18 +283,120 @@ export function formatSlabBlockName(slabId: string, type: 'bottom' | 'top'): str
     return `${ns}[type=${type}]`;
 }
 
-export function formatStairBlockName(stairId: string, facing: TStairFacing, half: TStairHalf): string {
+export function formatStairBlockName(
+    stairId: string,
+    facing: TStairFacing,
+    half: TStairHalf,
+    shape: TStairShape = 'straight',
+): string {
     const base = stripBlockStateProperties(stairId);
     const ns = base.includes(':') ? base : `minecraft:${base}`;
-    return `${ns}[facing=${facing},half=${half},shape=straight]`;
+    return `${ns}[facing=${facing},half=${half},shape=${shape}]`;
 }
 
-export function getCanonicalMaskForShape(kind: TSubVoxelShapeKind, facing?: TStairFacing, half?: TStairHalf): number {
+export function getCanonicalMaskForShape(
+    kind: TSubVoxelShapeKind,
+    facing?: TStairFacing,
+    half?: TStairHalf,
+    stairShape: TStairShape = 'straight',
+): number {
     if (kind === 'full') return OCTANT_MASK_FULL;
     if (kind === 'slab_bottom') return OCTANT_MASK_BOTTOM;
     if (kind === 'slab_top') return OCTANT_MASK_TOP;
-    const match = SHAPE_CANDIDATES.find((c) => c.kind === 'stair' && c.facing === facing && c.half === half);
-    return match ? match.mask : OCTANT_MASK_FULL;
+    if (!facing || !half) return OCTANT_MASK_FULL;
+    return STAIR_MASK_LOOKUP.get(`${facing}:${half}:${stairShape}`) ?? OCTANT_MASK_FULL;
+}
+
+export interface IStairNeighborInfo {
+    facing: TStairFacing;
+    half: TStairHalf;
+}
+
+/**
+ * Computes the exact stair `shape` rendered by Minecraft Java Edition's
+ * `StairBlock.getStairsShape(state, world, pos)` given neighboring stair states:
+ * - Side-by-side stairs facing the same direction remain `straight`.
+ * - An isolated/first stair with no perpendicular same-half neighbor is ALWAYS `straight`.
+ * - A perpendicular same-half neighbor behind (`pos + dir(facing)`) produces `outer_left` / `outer_right`
+ *   (1 upper quadrant, 3 lower) unless locked by a same-facing/same-half neighbor on the opposite side.
+ * - A perpendicular same-half neighbor in front (`pos - dir(facing)`) produces `inner_left` / `inner_right`
+ *   (3 upper quadrants, 1 lower) unless locked by a same-facing/same-half neighbor along that direction.
+ * - Works identically off straight OR already-turned neighbor stairs as long as `half` matches.
+ */
+export function resolveMinecraftStairShape(
+    x: number,
+    y: number,
+    z: number,
+    facing: TStairFacing,
+    half: TStairHalf,
+    getStairAt: (nx: number, ny: number, nz: number) => IStairNeighborInfo | undefined,
+): TStairShape {
+    const canTakeShape = (dir: TStairFacing): boolean => {
+        const [dx, dz] = dirOffset(dir);
+        const side = getStairAt(x + dx, y, z + dz);
+        return !side || side.facing !== facing || side.half !== half;
+    };
+
+    const [bx, bz] = dirOffset(facing);
+    const back = getStairAt(x + bx, y, z + bz);
+    if (back && back.half === half && isPerpendicularFacing(back.facing, facing) && canTakeShape(oppDir(back.facing))) {
+        return back.facing === ccwDir(facing) ? 'outer_left' : 'outer_right';
+    }
+
+    const [fx, fz] = dirOffset(oppDir(facing));
+    const front = getStairAt(x + fx, y, z + fz);
+    if (front && front.half === half && isPerpendicularFacing(front.facing, facing) && canTakeShape(front.facing)) {
+        return front.facing === ccwDir(facing) ? 'inner_left' : 'inner_right';
+    }
+
+    return 'straight';
+}
+
+/**
+ * Picks the stair `facing` (with matching `half`) whose real Minecraft-resolved `shape`
+ * achieves the highest IoU against the cell's raw 8-bit sub-voxel octant mask.
+ */
+export function pickBestMinecraftFacingForStairMask(
+    rawMask: number,
+    x: number,
+    y: number,
+    z: number,
+    half: TStairHalf,
+    preferredFacing: TStairFacing,
+    getStairAt: (nx: number, ny: number, nz: number) => IStairNeighborInfo | undefined,
+): { facing: TStairFacing; shape: TStairShape; iou: number } {
+    const mask = rawMask & 0xff;
+    let bestFacing: TStairFacing = preferredFacing;
+    let bestShape: TStairShape = resolveMinecraftStairShape(x, y, z, preferredFacing, half, getStairAt);
+    const bestMask = getCanonicalMaskForShape('stair', bestFacing, half, bestShape);
+    const bestInter = POPCOUNT_8[mask & bestMask];
+    const bestUnion = POPCOUNT_8[mask | bestMask];
+    let bestIou = bestUnion > 0 ? bestInter / bestUnion : 0;
+    let bestHamming = POPCOUNT_8[mask ^ bestMask];
+
+    for (let i = 0; i < STAIR_FACINGS.length; ++i) {
+        const candFacing = STAIR_FACINGS[i];
+        if (candFacing === preferredFacing) {
+            continue;
+        }
+        const candShape = resolveMinecraftStairShape(x, y, z, candFacing, half, getStairAt);
+        const candMask = getCanonicalMaskForShape('stair', candFacing, half, candShape);
+        const inter = POPCOUNT_8[mask & candMask];
+        const union = POPCOUNT_8[mask | candMask];
+        const iou = union > 0 ? inter / union : 0;
+        const hamming = POPCOUNT_8[mask ^ candMask];
+        if (
+            iou > bestIou + 1e-6 ||
+            (Math.abs(iou - bestIou) <= 1e-6 && hamming < bestHamming)
+        ) {
+            bestFacing = candFacing;
+            bestShape = candShape;
+            bestIou = iou;
+            bestHamming = hamming;
+        }
+    }
+
+    return { facing: bestFacing, shape: bestShape, iou: bestIou };
 }
 
 /**
@@ -237,14 +449,45 @@ export function classifySubVoxelShape(
         kind: best.kind,
         facing: best.facing,
         half: best.half,
+        stairShape: best.stairShape,
         canonicalMask: best.mask,
         iou: bestIou,
     };
 }
 
+function makeHalfStepBox(facing: TStairFacing, stepMinY: number, stepMaxY: number): IRenderBox {
+    switch (facing) {
+        case 'east':
+            return { minX: 0.0, minY: stepMinY, minZ: -0.5, maxX: 0.5, maxY: stepMaxY, maxZ: 0.5 };
+        case 'west':
+            return { minX: -0.5, minY: stepMinY, minZ: -0.5, maxX: 0.0, maxY: stepMaxY, maxZ: 0.5 };
+        case 'south':
+            return { minX: -0.5, minY: stepMinY, minZ: 0.0, maxX: 0.5, maxY: stepMaxY, maxZ: 0.5 };
+        case 'north':
+        default:
+            return { minX: -0.5, minY: stepMinY, minZ: -0.5, maxX: 0.5, maxY: stepMaxY, maxZ: 0.0 };
+    }
+}
+
+function makeQuarterStepBox(
+    dirA: TStairFacing,
+    dirB: TStairFacing,
+    stepMinY: number,
+    stepMaxY: number,
+): IRenderBox {
+    const minX = (dirA === 'east' || dirB === 'east') ? 0.0 : -0.5;
+    const maxX = (dirA === 'west' || dirB === 'west') ? 0.0 : 0.5;
+    const minZ = (dirA === 'south' || dirB === 'south') ? 0.0 : -0.5;
+    const maxZ = (dirA === 'north' || dirB === 'north') ? 0.0 : 0.5;
+    return { minX, minY: stepMinY, minZ, maxX, maxY: stepMaxY, maxZ };
+}
+
 /**
  * Returns the local unit-cell render boxes (centred at 0, spanning [-0.5, +0.5])
  * for a classified sub-voxel shape. Shared by both voxel-mesh and block-mesh rendering.
+ * - Straight stairs: 2 boxes (6/8 volume)
+ * - Outer corner stairs: 2 boxes (5/8 volume: 1 upper quadrant, 3 lower)
+ * - Inner corner stairs: 3 non-overlapping boxes (7/8 volume: 3 upper quadrants, 1 lower)
  */
 export function getRenderBoxesForShape(shape: ISubVoxelShapeClassification): ReadonlyArray<IRenderBox> {
     if (shape.kind === 'slab_bottom') {
@@ -258,26 +501,32 @@ export function getRenderBoxesForShape(shape: ISubVoxelShapeClassification): Rea
         const baseBox: IRenderBox = isTop ?
             { minX: -0.5, minY: 0.0, minZ: -0.5, maxX: 0.5, maxY: 0.5, maxZ: 0.5 } :
             { minX: -0.5, minY: -0.5, minZ: -0.5, maxX: 0.5, maxY: 0.0, maxZ: 0.5 };
-
         const stepMinY = isTop ? -0.5 : 0.0;
         const stepMaxY = isTop ? 0.0 : 0.5;
-        let stepBox: IRenderBox;
-        switch (shape.facing) {
-            case 'east':
-                stepBox = { minX: 0.0, minY: stepMinY, minZ: -0.5, maxX: 0.5, maxY: stepMaxY, maxZ: 0.5 };
-                break;
-            case 'west':
-                stepBox = { minX: -0.5, minY: stepMinY, minZ: -0.5, maxX: 0.0, maxY: stepMaxY, maxZ: 0.5 };
-                break;
-            case 'south':
-                stepBox = { minX: -0.5, minY: stepMinY, minZ: 0.0, maxX: 0.5, maxY: stepMaxY, maxZ: 0.5 };
-                break;
-            case 'north':
-            default:
-                stepBox = { minX: -0.5, minY: stepMinY, minZ: -0.5, maxX: 0.5, maxY: stepMaxY, maxZ: 0.0 };
-                break;
+        const facing: TStairFacing = shape.facing ?? 'north';
+        const stairShape: TStairShape = shape.stairShape ?? 'straight';
+
+        if (stairShape === 'outer_left') {
+            return [baseBox, makeQuarterStepBox(facing, ccwDir(facing), stepMinY, stepMaxY)];
         }
-        return [baseBox, stepBox];
+        if (stairShape === 'outer_right') {
+            return [baseBox, makeQuarterStepBox(facing, cwDir(facing), stepMinY, stepMaxY)];
+        }
+        if (stairShape === 'inner_left') {
+            return [
+                baseBox,
+                makeHalfStepBox(facing, stepMinY, stepMaxY),
+                makeQuarterStepBox(oppDir(facing), ccwDir(facing), stepMinY, stepMaxY),
+            ];
+        }
+        if (stairShape === 'inner_right') {
+            return [
+                baseBox,
+                makeHalfStepBox(facing, stepMinY, stepMaxY),
+                makeQuarterStepBox(oppDir(facing), cwDir(facing), stepMinY, stepMaxY),
+            ];
+        }
+        return [baseBox, makeHalfStepBox(facing, stepMinY, stepMaxY)];
     }
 
     return [{ minX: -0.5, minY: -0.5, minZ: -0.5, maxX: 0.5, maxY: 0.5, maxZ: 0.5 }];
@@ -285,7 +534,8 @@ export function getRenderBoxesForShape(shape: ISubVoxelShapeClassification): Rea
 
 /**
  * Returns the local unit-cell render boxes (centred at 0, spanning [-0.5, +0.5])
- * for a full block, slab, or straight stair. Shared by WebGL buffer generation and tests.
+ * for a full block, slab, or any stair shape (straight, inner/outer corner).
+ * Shared by WebGL buffer generation and tests.
  */
 export function getBlockRenderBoxes(blockName: string): ReadonlyArray<IRenderBox> {
     const slab = parseSlabState(blockName);
@@ -305,7 +555,8 @@ export function getBlockRenderBoxes(blockName: string): ReadonlyArray<IRenderBox
             kind: 'stair',
             facing: stair.facing,
             half: stair.half,
-            canonicalMask: getCanonicalMaskForShape('stair', stair.facing, stair.half),
+            stairShape: stair.shape,
+            canonicalMask: getCanonicalMaskForShape('stair', stair.facing, stair.half, stair.shape),
             iou: 1,
         });
     }
@@ -714,7 +965,12 @@ export function selectBestSlabStairBlock(
 
             if (pickedKind === 'stair') {
                 bestShape = desiredShape;
-                bestBlockName = formatStairBlockName(fam.stairId!, desiredShape.facing ?? 'north', desiredShape.half ?? 'bottom');
+                bestBlockName = formatStairBlockName(
+                    fam.stairId!,
+                    desiredShape.facing ?? 'north',
+                    desiredShape.half ?? 'bottom',
+                    desiredShape.stairShape ?? 'straight',
+                );
             } else if (pickedKind === 'slab_top' || pickedKind === 'slab_bottom') {
                 const slabType = pickedKind === 'slab_top' ? 'top' : 'bottom';
                 bestShape = pickedKind === kind ? desiredShape : {

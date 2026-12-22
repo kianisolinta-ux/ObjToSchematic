@@ -3,17 +3,21 @@ import { LOC } from '../../localiser';
 import { Palette } from '../../palette';
 import {
     BUILTIN_PALETTE_PRESETS,
+    coercePresetForAlgorithm,
     CUSTOM_PRESET_PREFIX,
     deleteCustomPreset,
     detectMatchingPresetId,
     getBuiltinPresetBlocks,
+    getPresetFlammabilityFilter,
     ICustomPalettePreset,
+    isPresetCompatibleWithAlgorithm,
     loadActivePaletteState,
     loadCustomPresets,
     MANUAL_SELECTION_PRESET_ID,
     saveActivePaletteState,
     saveCustomPreset,
     TBuiltinPalettePresetId,
+    TFlammabilityFilter,
 } from '../../palette_presets';
 import { AppUtil } from '../../util';
 import { ASSERT } from '../../util/error_util';
@@ -37,12 +41,14 @@ export class PaletteComponent extends ConfigComponent<Palette, HTMLDivElement> {
     private _activePresetId: string;
     private _isBatchUpdating: boolean;
     private _isSaveRowOpen: boolean;
+    private _isSlabStairMode: boolean;
 
     public constructor() {
         super();
 
         this._isBatchUpdating = false;
         this._isSaveRowOpen = false;
+        this._isSlabStairMode = false;
         this._customPresets = loadCustomPresets(PALETTE_ALL_RELEASE);
 
         const savedState = loadActivePaletteState(PALETTE_ALL_RELEASE);
@@ -163,7 +169,39 @@ export class PaletteComponent extends ConfigComponent<Palette, HTMLDivElement> {
                 return LOC('assign.components.preset_greyscale');
             case 'schematic-friendly':
                 return LOC('assign.components.preset_schematic_friendly');
+            case 'flammable':
+                return LOC('assign.components.preset_flammable');
+            case 'non-flammable':
+                return LOC('assign.components.preset_non_flammable');
+            case 'slab-stair-flammable':
+                return LOC('assign.components.preset_slab_stair_flammable');
+            case 'slab-stair-non-flammable':
+                return LOC('assign.components.preset_slab_stair_non_flammable');
         }
+    }
+
+    public getActivePresetId(): string {
+        return this._activePresetId;
+    }
+
+    public getFlammabilityFilter(): TFlammabilityFilter {
+        return getPresetFlammabilityFilter(this._activePresetId);
+    }
+
+    public setSlabStairMode(isSlabStair: boolean): void {
+        if (this._isSlabStairMode === isSlabStair) {
+            return;
+        }
+        this._isSlabStairMode = isSlabStair;
+        const coercedId = coercePresetForAlgorithm(this._activePresetId, isSlabStair);
+        if (coercedId !== this._activePresetId) {
+            const blocks = getBuiltinPresetBlocks(coercedId as TBuiltinPalettePresetId, PALETTE_ALL_RELEASE);
+            if (blocks.length > 0) {
+                this._applyBlocks(blocks, coercedId, true);
+                return;
+            }
+        }
+        this._refreshPresetSelect();
     }
 
     private _isCustomPresetActive(): boolean {
@@ -175,8 +213,10 @@ export class PaletteComponent extends ConfigComponent<Palette, HTMLDivElement> {
         let html = '';
 
         for (const preset of BUILTIN_PALETTE_PRESETS) {
+            const compatible = isPresetCompatibleWithAlgorithm(preset.id, this._isSlabStairMode);
             const selectedAttr = this._activePresetId === preset.id ? ' selected' : '';
-            html += `<option value="${preset.id}"${selectedAttr}>${this._escapeHTML(this._getBuiltinPresetLabel(preset.id))}</option>`;
+            const disabledAttr = !compatible ? ' disabled' : '';
+            html += `<option value="${preset.id}"${selectedAttr}${disabledAttr}>${this._escapeHTML(this._getBuiltinPresetLabel(preset.id))}</option>`;
         }
 
         for (const customPreset of this._customPresets) {
@@ -318,10 +358,11 @@ export class PaletteComponent extends ConfigComponent<Palette, HTMLDivElement> {
     private _onSelectPreset(presetId: string): void {
         const builtin = BUILTIN_PALETTE_PRESETS.find((p) => p.id === presetId);
         if (builtin) {
-            const blocks = getBuiltinPresetBlocks(builtin.id, PALETTE_ALL_RELEASE);
-            this._applyBlocks(blocks, builtin.id, true);
+            const effectiveId = coercePresetForAlgorithm(builtin.id, this._isSlabStairMode) as TBuiltinPalettePresetId;
+            const blocks = getBuiltinPresetBlocks(effectiveId, PALETTE_ALL_RELEASE);
+            this._applyBlocks(blocks, effectiveId, true);
             AppConsole.info(LOC('assign.preset_loaded', {
-                name: this._getBuiltinPresetLabel(builtin.id),
+                name: this._getBuiltinPresetLabel(effectiveId),
                 count: blocks.length,
             }));
             return;

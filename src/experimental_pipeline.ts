@@ -26,7 +26,13 @@ import {
     loadCustomMonochromePatterns,
     samplePatternThresholdNormalized,
 } from './monochrome_patterns';
-import { getBuiltinPresetBlocks, normalizeBlockName } from './palette_presets';
+import {
+    coercePresetForAlgorithm,
+    getBuiltinPresetBlocks,
+    getPresetFlammabilityFilter,
+    normalizeBlockName,
+    TBuiltinPalettePresetId,
+} from './palette_presets';
 import {
     clampDelightBrightness,
     computeVoxelOutwardNormalFromCardinals,
@@ -179,7 +185,11 @@ function resolveBlockPaletteForAssign(settings: IAssignBlocksNodeSettings): stri
         const light = normalizeBlockName(settings.dichromeLightBlock) || 'minecraft:white_concrete';
         return dark === light ? [dark, 'minecraft:white_concrete'] : [dark, light];
     }
-    const presetBlocks = getBuiltinPresetBlocks(settings.palettePreset);
+    const coercedPreset = coercePresetForAlgorithm(
+        settings.palettePreset,
+        settings.blockSelectionAlgorithm === 'slab-stair',
+    ) as TBuiltinPalettePresetId;
+    const presetBlocks = getBuiltinPresetBlocks(coercedPreset);
     if (settings.blockSelectionAlgorithm === 'polychrome' && presetBlocks.length < 2) {
         return ['minecraft:black_concrete', 'minecraft:stone', 'minecraft:white_concrete'];
     }
@@ -232,6 +242,9 @@ export function executeAssignBlocksNode(
         colourStyle: settings.colourStyle,
         colourStyleStrength: settings.colourStyleStrength,
         materialFilter: settings.materialFilter,
+        flammabilityFilter: getPresetFlammabilityFilter(
+            coercePresetForAlgorithm(settings.palettePreset, isSlabStair),
+        ),
         maxBlockTypes: settings.maxBlockTypes,
     };
 

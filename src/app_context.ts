@@ -920,6 +920,9 @@ export class AppContext {
                     colourStyle: components.colourStyle.getValue(),
                     colourStyleStrength: components.colourStyleStrength.getValue(),
                     materialFilter: components.materialFilter.getValue(),
+                    flammabilityFilter: isMultiBlockWeighted ?
+                        'all' :
+                        components.blockPalette.getFlammabilityFilter(),
                     maxBlockTypes: components.maxBlockTypes.getValue(),
                 },
             });
