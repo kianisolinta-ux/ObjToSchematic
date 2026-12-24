@@ -148,12 +148,77 @@ export class BlockMesh {
             'minecraft:fern': 'minecraft:green_concrete',
             'minecraft:large_fern': 'minecraft:green_concrete',
             'minecraft:sugar_cane': 'minecraft:lime_concrete',
+            'minecraft:bamboo': 'minecraft:lime_concrete',
+            'minecraft:bamboo_sapling': 'minecraft:lime_concrete',
+            'minecraft:cactus': 'minecraft:green_concrete',
+            'minecraft:wheat': 'minecraft:yellow_wool',
+            'minecraft:carrots': 'minecraft:lime_concrete',
+            'minecraft:potatoes': 'minecraft:lime_concrete',
+            'minecraft:beetroots': 'minecraft:green_concrete',
+            'minecraft:sweet_berry_bush': 'minecraft:green_concrete',
             'minecraft:vine': 'minecraft:green_concrete',
             'minecraft:lily_pad': 'minecraft:green_concrete',
             'minecraft:kelp': 'minecraft:green_concrete',
             'minecraft:kelp_plant': 'minecraft:green_concrete',
             'minecraft:seagrass': 'minecraft:green_concrete',
             'minecraft:tall_seagrass': 'minecraft:green_concrete',
+            'minecraft:chest': 'minecraft:oak_planks',
+            'minecraft:trapped_chest': 'minecraft:oak_planks',
+            'minecraft:ender_chest': 'minecraft:obsidian',
+            'minecraft:furnace': 'minecraft:stone_bricks',
+            'minecraft:hopper': 'minecraft:iron_block',
+            'minecraft:spawner': 'minecraft:iron_block',
+            'minecraft:torch': 'minecraft:glowstone',
+            'minecraft:wall_torch': 'minecraft:glowstone',
+            'minecraft:lantern': 'minecraft:glowstone',
+            'minecraft:soul_lantern': 'minecraft:cyan_concrete',
+            'minecraft:redstone_wire': 'minecraft:red_concrete',
+            'minecraft:poppy': 'minecraft:red_wool',
+            'minecraft:dandelion': 'minecraft:yellow_wool',
+        };
+
+        const SHAPE_SUFFIXES = [
+            '_wall_hanging_sign',
+            '_hanging_sign',
+            '_pressure_plate',
+            '_fence_gate',
+            '_wall_sign',
+            '_trapdoor',
+            '_button',
+            '_stairs',
+            '_fence',
+            '_slab',
+            '_wall',
+            '_door',
+            '_sign',
+            '_bed',
+        ];
+
+        const tryResolveProxy = (baseName: string): BlockInfo | undefined => {
+            const direct = VISUAL_FALLBACKS[baseName];
+            if (direct) {
+                return atlasBlocks.get(direct);
+            }
+            if (baseName.endsWith('_leaves')) {
+                return atlasBlocks.get('minecraft:green_concrete');
+            }
+            if (baseName.endsWith('_bed')) {
+                const wool = baseName.replace(/_bed$/, '_wool');
+                return atlasBlocks.get(wool) ?? atlasBlocks.get('minecraft:red_wool');
+            }
+            for (let s = 0; s < SHAPE_SUFFIXES.length; ++s) {
+                const suffix = SHAPE_SUFFIXES[s];
+                if (baseName.endsWith(suffix)) {
+                    const stem = baseName.slice(0, -suffix.length);
+                    return (
+                        atlasBlocks.get(stem) ??
+                        atlasBlocks.get(`${stem}_planks`) ??
+                        atlasBlocks.get(`${stem}s`) ??
+                        atlasBlocks.get(`${stem}_block`)
+                    );
+                }
+            }
+            return undefined;
         };
 
         const resolveBlockInfo = (rawName: string): BlockInfo => {
@@ -177,8 +242,7 @@ export class BlockMesh {
                     faces: baseInfo.faces,
                 };
             }
-            const proxyName = VISUAL_FALLBACKS[baseName] ?? (baseName.endsWith('_leaves') ? 'minecraft:green_concrete' : undefined);
-            const proxyInfo = proxyName ? atlasBlocks.get(proxyName) : undefined;
+            const proxyInfo = tryResolveProxy(baseName);
             if (proxyInfo) {
                 return {
                     name: nsFull,

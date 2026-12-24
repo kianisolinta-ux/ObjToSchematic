@@ -59,8 +59,9 @@ abstract class ChunkMapScreenBase extends Screen {
     private final Screen parent;
     private final Set<Long> selectedKeys = new HashSet<>();
     private final Map<Long, RegionTile> regionTiles = new HashMap<>();
-    private final ByteBuffer uploadScratch = ByteBuffer.allocateDirect(REGION_PX * REGION_PX * 4);
+    private final Set<Long> pendingDirtyRegions = new HashSet<>();
     private int lastSyncedRevision = -1;
+    private static final int MAX_TILE_UPLOADS_PER_FRAME = 2;
 
     private double centerChunkX = 0;
     private double centerChunkZ = 0;
@@ -241,15 +242,19 @@ abstract class ChunkMapScreenBase extends Screen {
 
         // Header bar
         g.fill(0, 0, this.width, HEADER_HEIGHT, 0xFF1B222C);
-        int totalChunks = ChunkCaptureManager.get().getChunkCount();
-        String recTag = ChunkCaptureManager.get().isRecording() ? "§a[REC]" : "§7[IDLE]";
+        ChunkCaptureManager mgr = ChunkCaptureManager.get();
+        int totalChunks = mgr.getChunkCount();
+        int totalBe = mgr.getBlockEntityCount();
+        int totalEnt = mgr.getEntityCount();
+        String recTag = mgr.isRecording() ? "§a[REC]" : "§7[IDLE]";
         g.text(
                 this.font,
-                "OTS Chunk Map  " + recTag + "  §fChunks: " + totalChunks + "  §cSelected: " + this.selectedKeys.size(),
+                "OTS Map " + recTag + " §fCh:" + totalChunks + " §eBE:" + totalBe + " §bEnt:" + totalEnt
+                        + " §cSel:" + this.selectedKeys.size(),
                 10, 10, 0xFFFFFFFF
         );
 
-        String infoRight = this.bannerText.isEmpty() ? ChunkCaptureManager.get().getLastStatusMessage() : this.bannerText;
+        String infoRight = this.bannerText.isEmpty() ? mgr.getLastStatusMessage() : this.bannerText;
         if (!infoRight.isEmpty()) {
             int w = this.font.width(infoRight);
             g.text(this.font, infoRight, Math.max(10, this.width - w - 10), 10, 0xFF9FB1C8);
@@ -258,14 +263,20 @@ abstract class ChunkMapScreenBase extends Screen {
         // Footer bar background
         g.fill(0, mapBottom(), this.width, this.height, 0xFF1B222C);
 
-        // Hover tooltip
+        // Hover tooltip with BE/Entity counts
         if (isInsideMap(mouseX, mouseY)) {
             int hcx = (int) Math.floor(screenToChunkX(mouseX));
             int hcz = (int) Math.floor(screenToChunkZ(mouseY));
-            boolean exists = ChunkCaptureManager.get().getSession().chunks.containsKey(ChunkPos.pack(hcx, hcz));
-            String tip = String.format("Chunk (%d, %d) | X:%d..%d Z:%d..%d%s",
-                    hcx, hcz, hcx * 16, hcx * 16 + 15, hcz * 16, hcz * 16 + 15,
-                    exists ? " [saved]" : " [empty]");
+            OtsChunksFormat.SavedChunk hovered = mgr.getSession().chunks.get(ChunkPos.pack(hcx, hcz));
+            String tip;
+            if (hovered != null) {
+                tip = String.format("Chunk (%d, %d) | X:%d..%d Z:%d..%d | BE:%d Ent:%d [saved]",
+                        hcx, hcz, hcx * 16, hcx * 16 + 15, hcz * 16, hcz * 16 + 15,
+                        hovered.blockEntities.size(), hovered.entities.size());
+            } else {
+                tip = String.format("Chunk (%d, %d) | X:%d..%d Z:%d..%d [empty]",
+                        hcx, hcz, hcx * 16, hcx * 16 + 15, hcz * 16, hcz * 16 + 15);
+            }
             g.text(this.font, tip, 10, mapBottom() - 12, 0xFFD6E2F0);
         }
 
@@ -278,7 +289,7 @@ abstract class ChunkMapScreenBase extends Screen {
     }
 
     private void renderGrid(GuiGraphicsExtractor g) {
-        if (this.pixelsPerChunk < 6.0) {
+        if (this.pixelsPerChunk < 8.0) {
             return;
         }
         int minCx = (int) Math.floor(screenToChunkX(0)) - 1;
@@ -298,34 +309,66 @@ abstract class ChunkMapScreenBase extends Screen {
         }
     }
 
+    private boolean isRegionVisible(int rx, int rz) {
+        double regionScreenSize = REGION_CHUNKS * this.pixelsPerChunk;
+        double sxD = chunkToScreenX(rx * REGION_CHUNKS);
+        double syD = chunkToScreenY(rz * REGION_CHUNKS);
+        return !(sxD + regionScreenSize < 0 || sxD > this.width || syD + regionScreenSize < mapTop() || syD > mapBottom());
+    }
+
     private void syncRegionTextures() {
         ChunkCaptureManager mgr = ChunkCaptureManager.get();
         int rev = mgr.getMapRevision();
         boolean allDirty = mgr.consumeAllRegionsDirty();
         if (allDirty || this.lastSyncedRevision == -1) {
             clearRegionTiles();
-            for (Long rKey : mgr.getRegionKeys()) {
-                rebuildRegionTile(rKey, mgr.getChunksInRegion(rKey));
+            this.pendingDirtyRegions.clear();
+            this.pendingDirtyRegions.addAll(mgr.getRegionKeys());
+            this.lastSyncedRevision = rev;
+        } else if (rev != this.lastSyncedRevision) {
+            Set<Long> sharedDirty = mgr.getDirtyRegionKeys();
+            java.util.Iterator<Long> it = sharedDirty.iterator();
+            while (it.hasNext()) {
+                Long k = it.next();
+                this.pendingDirtyRegions.add(k);
+                it.remove();
             }
             this.lastSyncedRevision = rev;
+        }
+
+        if (this.pendingDirtyRegions.isEmpty()) {
             return;
         }
-        if (rev == this.lastSyncedRevision) {
-            return;
-        }
-        List<Long> dirty = mgr.drainDirtyRegionKeys();
-        for (Long rKey : dirty) {
+
+        // Upload up to MAX_TILE_UPLOADS_PER_FRAME dirty tiles, prioritizing visible regions first
+        int uploads = 0;
+        List<Long> processed = null;
+        for (Long rKey : this.pendingDirtyRegions) {
+            int rx = ChunkCaptureManager.unpackRegionX(rKey);
+            int rz = ChunkCaptureManager.unpackRegionZ(rKey);
             List<OtsChunksFormat.SavedChunk> list = mgr.getChunksInRegion(rKey);
             if (list.isEmpty()) {
                 RegionTile removed = this.regionTiles.remove(rKey);
                 if (removed != null) {
                     removed.close();
                 }
-            } else {
-                rebuildRegionTile(rKey, list);
+                if (processed == null) processed = new java.util.ArrayList<>();
+                processed.add(rKey);
+                continue;
+            }
+            if (!isRegionVisible(rx, rz) && this.regionTiles.containsKey(rKey)) {
+                continue;
+            }
+            rebuildRegionTile(rKey, list);
+            if (processed == null) processed = new java.util.ArrayList<>();
+            processed.add(rKey);
+            if (++uploads >= MAX_TILE_UPLOADS_PER_FRAME) {
+                break;
             }
         }
-        this.lastSyncedRevision = rev;
+        if (processed != null) {
+            this.pendingDirtyRegions.removeAll(processed);
+        }
     }
 
     private void rebuildRegionTile(long regionKey, List<OtsChunksFormat.SavedChunk> chunks) {
@@ -334,12 +377,8 @@ abstract class ChunkMapScreenBase extends Screen {
         int baseChunkX = rx * REGION_CHUNKS;
         int baseChunkZ = rz * REGION_CHUNKS;
 
-        // Clear buffer to transparent RGBA (0,0,0,0) so missing chunks show the background grid
-        ByteBuffer buf = this.uploadScratch;
-        buf.clear();
-        for (int i = 0; i < REGION_PX * REGION_PX * 4; i += 8) {
-            buf.putLong(i, 0L);
-        }
+        // Fresh direct buffer per dirty tile upload avoids cross-tile overwrite on async RenderPearl/Vulkan backends
+        ByteBuffer buf = ByteBuffer.allocateDirect(REGION_PX * REGION_PX * 4);
 
         for (OtsChunksFormat.SavedChunk chunk : chunks) {
             int localCx = chunk.chunkX - baseChunkX;

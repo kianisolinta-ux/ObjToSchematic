@@ -1,7 +1,7 @@
 import zlib from 'zlib';
 
 export const OTSCHUNKS_MAGIC = 'OTSCHK01';
-export const OTSCHUNKS_FORMAT_VERSION = 1;
+export const OTSCHUNKS_FORMAT_VERSION = 2;
 export const OTSCHUNKS_PREVIEW_BYTES = 16 * 16 * 3; // 768 bytes RGB (z*16 + x)*3
 export const OTSCHUNKS_SECTION_VOLUME = 16 * 16 * 16; // 4096
 
@@ -12,6 +12,26 @@ export interface IOtsChunkSection {
     indices: Uint16Array;
 }
 
+export interface IOtsSavedBlockEntity {
+    x: number;
+    y: number;
+    z: number;
+    id: string;
+    /** Raw uncompressed binary NBT CompoundTag bytes written by NbtIo.write(). */
+    nbt: Uint8Array;
+}
+
+export interface IOtsSavedEntity {
+    id: string;
+    x: number;
+    y: number;
+    z: number;
+    yRot: number;
+    xRot: number;
+    /** Raw uncompressed binary NBT CompoundTag bytes written by NbtIo.write(). */
+    nbt: Uint8Array;
+}
+
 export interface IOtsChunkData {
     chunkX: number;
     chunkZ: number;
@@ -20,6 +40,10 @@ export interface IOtsChunkData {
     /** Blockstate palette; index 0 is always air. */
     palette: string[];
     sections: IOtsChunkSection[];
+    /** Full block entity NBT records (present in v2+; empty array for v1). */
+    blockEntities?: IOtsSavedBlockEntity[];
+    /** Full entity/mob NBT records (present in v2+; empty array for v1). */
+    entities?: IOtsSavedEntity[];
 }
 
 export interface IOtsChunksArchive {
@@ -35,11 +59,10 @@ export type OtsChunksLoadMode = 'surface' | 'full';
 
 export interface IOtsChunksParseOptions {
     /**
-     * - `'surface'` (default): builds a 2D heightmap across all chunks and extracts the
-     *   visible top-down island/terrain surface and real cliffs/buildings/trees while
-     *   dropping sealed underground caves, ores, and bedrock.
-     * - `'full'`: extracts all solid blocks (respecting `cullHiddenInterior`), ordered
-     *   closest-to-center and top-section-first.
+     * - `'full'` (default): extracts ALL solid blocks from bedrock (minY) to maxY
+     *   (respecting `cullHiddenInterior`), ordered closest-to-center and top-section-first.
+     * - `'surface'`: builds a 2D heightmap across all chunks and extracts the
+     *   visible top-down island/terrain surface while dropping sealed deep caves/bedrock.
      */
     loadMode?: OtsChunksLoadMode;
     /**
@@ -50,7 +73,7 @@ export interface IOtsChunksParseOptions {
     cullHiddenInterior?: boolean;
     /** When true (default), shifts X/Z around the archive center and Y so minimum Y starts at 0. */
     normalizeOrigin?: boolean;
-    /** Optional safety cap on emitted block records (default: 1_500_000). */
+    /** Optional safety cap on emitted block records (default: 2_000_000). */
     maxRecords?: number;
 }
 
@@ -66,6 +89,8 @@ export interface IOtsChunksParseResult {
     records: IOtsChunkBlockRecord[];
     originOffset: { x: number; y: number; z: number };
     totalSolidBlocks: number;
+    totalBlockEntities: number;
+    totalEntities: number;
     truncated: boolean;
 }
 
@@ -170,6 +195,18 @@ export function parseOtsChunksBuffer(input: Uint8Array): IOtsChunksArchive {
         offset += 4;
         return v;
     };
+    const readF32 = () => {
+        requireBytes(4);
+        const v = view.getFloat32(offset, true);
+        offset += 4;
+        return v;
+    };
+    const readF64 = () => {
+        requireBytes(8);
+        const v = view.getFloat64(offset, true);
+        offset += 8;
+        return v;
+    };
     const readString = () => {
         const len = readU16();
         requireBytes(len);
@@ -186,7 +223,7 @@ export function parseOtsChunksBuffer(input: Uint8Array): IOtsChunksArchive {
     }
 
     const version = readU32();
-    if (version !== OTSCHUNKS_FORMAT_VERSION) {
+    if (version !== 1 && version !== OTSCHUNKS_FORMAT_VERSION) {
         throw new Error(`Unsupported .otschunks format version: ${version}`);
     }
 
@@ -239,7 +276,45 @@ export function parseOtsChunksBuffer(input: Uint8Array): IOtsChunksArchive {
             sections[s] = { sectionY, indices };
         }
 
-        chunks[c] = { chunkX, chunkZ, previewRgb, palette, sections };
+        let blockEntities: IOtsSavedBlockEntity[] = [];
+        let entities: IOtsSavedEntity[] = [];
+        if (version >= 2) {
+            const beCount = readU32();
+            if (beCount > 0) {
+                blockEntities = new Array(beCount);
+                for (let i = 0; i < beCount; ++i) {
+                    const x = readI32();
+                    const y = readI32();
+                    const z = readI32();
+                    const id = readString();
+                    const nbtLen = readU32();
+                    requireBytes(nbtLen);
+                    const nbt = nbtLen > 0 ? bytes.slice(offset, offset + nbtLen) : new Uint8Array(0);
+                    offset += nbtLen;
+                    blockEntities[i] = { x, y, z, id, nbt };
+                }
+            }
+
+            const entCount = readU32();
+            if (entCount > 0) {
+                entities = new Array(entCount);
+                for (let i = 0; i < entCount; ++i) {
+                    const id = readString();
+                    const x = readF64();
+                    const y = readF64();
+                    const z = readF64();
+                    const yRot = readF32();
+                    const xRot = readF32();
+                    const nbtLen = readU32();
+                    requireBytes(nbtLen);
+                    const nbt = nbtLen > 0 ? bytes.slice(offset, offset + nbtLen) : new Uint8Array(0);
+                    offset += nbtLen;
+                    entities[i] = { id, x, y, z, yRot, xRot, nbt };
+                }
+            }
+        }
+
+        chunks[c] = { chunkX, chunkZ, previewRgb, palette, sections, blockEntities, entities };
     }
 
     return { version, dimension, mcVersion, minY, maxY, chunks };
@@ -264,6 +339,16 @@ export function encodeOtsChunksBuffer(archive: IOtsChunksArchive, compress: bool
     const pushU32 = (v: number) => {
         const b = new Uint8Array(4);
         new DataView(b.buffer).setUint32(0, v >>> 0, true);
+        parts.push(b);
+    };
+    const pushF32 = (v: number) => {
+        const b = new Uint8Array(4);
+        new DataView(b.buffer).setFloat32(0, v, true);
+        parts.push(b);
+    };
+    const pushF64 = (v: number) => {
+        const b = new Uint8Array(8);
+        new DataView(b.buffer).setFloat64(0, v, true);
         parts.push(b);
     };
     const pushString = (s: string) => {
@@ -316,6 +401,36 @@ export function encodeOtsChunksBuffer(archive: IOtsChunksArchive, compress: bool
                 parts.push(out);
             }
         }
+
+        const blockEntities = chunk.blockEntities ?? [];
+        pushU32(blockEntities.length);
+        for (let i = 0; i < blockEntities.length; ++i) {
+            const be = blockEntities[i];
+            pushI32(be.x);
+            pushI32(be.y);
+            pushI32(be.z);
+            pushString(be.id);
+            pushU32(be.nbt.byteLength);
+            if (be.nbt.byteLength > 0) {
+                parts.push(be.nbt);
+            }
+        }
+
+        const entities = chunk.entities ?? [];
+        pushU32(entities.length);
+        for (let i = 0; i < entities.length; ++i) {
+            const ent = entities[i];
+            pushString(ent.id);
+            pushF64(ent.x);
+            pushF64(ent.y);
+            pushF64(ent.z);
+            pushF32(ent.yRot);
+            pushF32(ent.xRot);
+            pushU32(ent.nbt.byteLength);
+            if (ent.nbt.byteLength > 0) {
+                parts.push(ent.nbt);
+            }
+        }
     }
 
     let totalLen = 0;
@@ -356,10 +471,10 @@ export function parseOtsChunksToBlockRecords(
     options?: IOtsChunksParseOptions,
 ): IOtsChunksParseResult {
     const archive = parseOtsChunksBuffer(input);
-    const loadMode: OtsChunksLoadMode = options?.loadMode ?? 'surface';
+    const loadMode: OtsChunksLoadMode = options?.loadMode ?? 'full';
     const cullHidden = options?.cullHiddenInterior ?? true;
     const normalizeOrigin = options?.normalizeOrigin ?? true;
-    const maxRecords = options?.maxRecords ?? 1_500_000;
+    const maxRecords = options?.maxRecords ?? 2_000_000;
 
     interface IIndexedChunk {
         data: IOtsChunkData;
@@ -619,11 +734,20 @@ export function parseOtsChunksToBlockRecords(
         }
     }
 
+    let totalBlockEntities = 0;
+    let totalEntities = 0;
+    for (let c = 0; c < archive.chunks.length; ++c) {
+        totalBlockEntities += archive.chunks[c].blockEntities?.length ?? 0;
+        totalEntities += archive.chunks[c].entities?.length ?? 0;
+    }
+
     return {
         archive,
         records: rawRecords,
         originOffset,
         totalSolidBlocks,
+        totalBlockEntities,
+        totalEntities,
         truncated,
     };
 }

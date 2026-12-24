@@ -11,8 +11,11 @@ import net.minecraft.resources.Identifier;
 
 /**
  * Fabric client entrypoint registering two keybinds:
- * - , (RU: б): Toggle capturing loaded chunks around the player into capture.otschunks
- * - . (EN: . / RU: ю): Open interactive top-down map to select, delete, and save chunks
+ * - ь (physical M): Toggle capturing full loaded chunks (blocks, block entities, entities/mobs)
+ * - ю (physical .): Open interactive top-down map to select, delete, and save chunks
+ *
+ * Key IDs use `_v2` so Minecraft applies the new defaults immediately even if an older
+ * options.txt still stores the previous K/M bindings.
  */
 public final class OtsChunkCaptureClient implements ClientModInitializer {
     private static final KeyMapping.Category CATEGORY =
@@ -21,17 +24,25 @@ public final class OtsChunkCaptureClient implements ClientModInitializer {
     private static KeyMapping toggleRecordKey;
     private static KeyMapping openMapKey;
 
+    public static String getToggleRecordKeyLabel() {
+        return toggleRecordKey != null ? toggleRecordKey.getTranslatedKeyMessage().getString() : "M (ь)";
+    }
+
+    public static String getOpenMapKeyLabel() {
+        return openMapKey != null ? openMapKey.getTranslatedKeyMessage().getString() : ". (ю)";
+    }
+
     @Override
     public void onInitializeClient() {
         toggleRecordKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-                "key.otschunkcapture.toggle_record",
+                "key.otschunkcapture.toggle_record_v2",
                 InputConstants.Type.KEYBOARD,
-                InputConstants.KEY_COMMA,
+                InputConstants.KEY_M,
                 CATEGORY
         ));
 
         openMapKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
-                "key.otschunkcapture.open_map",
+                "key.otschunkcapture.open_map_v2",
                 InputConstants.Type.KEYBOARD,
                 InputConstants.KEY_PERIOD,
                 CATEGORY

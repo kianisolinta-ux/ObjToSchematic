@@ -45,6 +45,12 @@ test('encodeOtsChunksBuffer and parseOtsChunksBuffer round-trip gzipped and raw 
         previewRgb: makePreview(10, 120, 45),
         palette: ['minecraft:air', 'minecraft:stone', 'minecraft:oak_stairs[facing=north,half=bottom,shape=straight]'],
         sections: [{ sectionY: -1, indices: new Uint16Array(OTSCHUNKS_SECTION_VOLUME) }],
+        blockEntities: [
+            { x: -46, y: 64, z: 114, id: 'minecraft:chest', nbt: new Uint8Array([0x0a, 0x00, 0x00, 0x00]) },
+        ],
+        entities: [
+            { id: 'minecraft:villager', x: -45.5, y: 64.0, z: 115.25, yRot: 90.0, xRot: -5.5, nbt: new Uint8Array([0x0a, 0x00, 0x00, 0x01, 0x00]) },
+        ],
     };
     chunkA.sections[0].indices[idx(0, 15, 0)] = 1;
     chunkA.sections[0].indices[idx(1, 15, 0)] = 2;
@@ -58,7 +64,7 @@ test('encodeOtsChunksBuffer and parseOtsChunksBuffer round-trip gzipped and raw 
     };
 
     const archive: IOtsChunksArchive = {
-        version: 1,
+        version: 2,
         dimension: 'minecraft:overworld',
         mcVersion: '26.4.1',
         minY: -64,
@@ -69,7 +75,7 @@ test('encodeOtsChunksBuffer and parseOtsChunksBuffer round-trip gzipped and raw 
     for (const compress of [true, false]) {
         const encoded = encodeOtsChunksBuffer(archive, compress);
         const decoded = parseOtsChunksBuffer(encoded);
-        assert.equal(decoded.version, 1);
+        assert.equal(decoded.version, 2);
         assert.equal(decoded.dimension, 'minecraft:overworld');
         assert.equal(decoded.mcVersion, '26.4.1');
         assert.equal(decoded.minY, -64);
@@ -84,10 +90,20 @@ test('encodeOtsChunksBuffer and parseOtsChunksBuffer round-trip gzipped and raw 
         assert.equal(decoded.chunks[0].previewRgb[0], 10);
         assert.equal(decoded.chunks[0].previewRgb[1], 120);
         assert.equal(decoded.chunks[0].previewRgb[2], 45);
+        assert.equal(decoded.chunks[0].blockEntities?.length, 1);
+        assert.equal(decoded.chunks[0].blockEntities?.[0].id, 'minecraft:chest');
+        assert.deepEqual(decoded.chunks[0].blockEntities?.[0].nbt, new Uint8Array([0x0a, 0x00, 0x00, 0x00]));
+        assert.equal(decoded.chunks[0].entities?.length, 1);
+        assert.equal(decoded.chunks[0].entities?.[0].id, 'minecraft:villager');
+        assert.equal(decoded.chunks[0].entities?.[0].x, -45.5);
+        assert.equal(decoded.chunks[0].entities?.[0].yRot, 90.0);
+        assert.deepEqual(decoded.chunks[0].entities?.[0].nbt, new Uint8Array([0x0a, 0x00, 0x00, 0x01, 0x00]));
 
         assert.equal(decoded.chunks[1].chunkX, -2);
         assert.equal(decoded.chunks[1].palette.length, 261);
         assert.equal(decoded.chunks[1].sections[0].indices[idx(2, 3, 4)], 259);
+        assert.equal(decoded.chunks[1].blockEntities?.length, 0);
+        assert.equal(decoded.chunks[1].entities?.length, 0);
     }
 });
 

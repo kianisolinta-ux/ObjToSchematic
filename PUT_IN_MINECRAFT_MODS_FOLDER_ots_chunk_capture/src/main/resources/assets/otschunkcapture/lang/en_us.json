@@ -1,7 +1,7 @@
 {
   "key.category.otschunkcapture.main": "OTS Chunk Capture",
-  "key.otschunkcapture.toggle_record": "Toggle Chunk Recording",
-  "key.otschunkcapture.open_map": "Open Captured Chunk Map",
+  "key.otschunkcapture.toggle_record_v2": "Toggle Chunk Recording (M / RU: ь)",
+  "key.otschunkcapture.open_map_v2": "Open Captured Chunk Map (. / RU: ю)",
   "screen.otschunkcapture.map_title": "OTS Captured Chunks Map",
   "button.otschunkcapture.delete_selected": "Delete Selected",
   "button.otschunkcapture.select_all": "Select All",

@@ -4840,10 +4840,10 @@ export class ExperimentalModeManager {
             } else if (node.type === 'load-chunks') {
                 const buffer = await file.arrayBuffer();
                 const parsed = parseOtsChunksToBlockRecords(new Uint8Array(buffer), {
-                    loadMode: 'surface',
+                    loadMode: 'full',
                     cullHiddenInterior: true,
                     normalizeOrigin: true,
-                    maxRecords: 1_500_000,
+                    maxRecords: 2_000_000,
                 });
                 if (parsed.records.length === 0) {
                     throw new Error('Chunk archive contains no visible blocks');
@@ -4851,10 +4851,14 @@ export class ExperimentalModeManager {
                 const blockMesh = BlockMesh.createFromBlockRecords(parsed.records, 'mc-26.4.1');
                 const chunkCount = parsed.archive.chunks.length;
                 const truncNote = parsed.truncated ? ' (capped)' : '';
+                const extraParts: string[] = [];
+                if (parsed.totalBlockEntities > 0) extraParts.push(`${parsed.totalBlockEntities} BE`);
+                if (parsed.totalEntities > 0) extraParts.push(`${parsed.totalEntities} ent`);
+                const extraNote = extraParts.length > 0 ? ` · ${extraParts.join(' · ')}` : '';
                 this._runtimeByNodeId.set(nodeId, {
                     kind: 'blocks',
                     filename: file.name,
-                    summary: `${chunkCount} ch · ${parsed.records.length} ${LOC('experimental.stat_blocks')}${truncNote}`,
+                    summary: `${chunkCount} ch · ${parsed.records.length} ${LOC('experimental.stat_blocks')}${extraNote}${truncNote}`,
                     version: this._nextRuntimeVersion++,
                     data: blockMesh,
                 });
