@@ -66,13 +66,13 @@ public final class OtsChunksFormat {
         }
 
         public long key() {
-            return ChunkPos.asLong(this.chunkX, this.chunkZ);
+            return ChunkPos.pack(this.chunkX, this.chunkZ);
         }
     }
 
     public static final class SessionData {
         public String dimension = "minecraft:overworld";
-        public String mcVersion = "1.21.4";
+        public String mcVersion = "26.4.1";
         public int minY = -64;
         public int maxY = 320;
         public final Map<Long, SavedChunk> chunks = new LinkedHashMap<>();
@@ -90,7 +90,7 @@ public final class OtsChunksFormat {
             out.write(MAGIC.getBytes(StandardCharsets.US_ASCII));
             writeIntLE(out, FORMAT_VERSION);
             writeStringLE(out, data.dimension != null ? data.dimension : "minecraft:overworld");
-            writeStringLE(out, data.mcVersion != null ? data.mcVersion : "1.21.4");
+            writeStringLE(out, data.mcVersion != null ? data.mcVersion : "26.4.1");
             writeIntLE(out, data.minY);
             writeIntLE(out, data.maxY);
             writeIntLE(out, data.chunks.size());

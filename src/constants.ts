@@ -25,7 +25,7 @@ export namespace AppConstants {
         export const OCCLUSION = ComponentSize.OCCLUSION * COMPONENT_PER_SIZE_OFFSET;
     }
 
-    export const DATA_VERSION = 3105; // 1.19
+    export const DATA_VERSION = 5141; // 26.4.1
 }
 
 export class AppRuntimeConstants {

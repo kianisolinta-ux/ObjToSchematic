@@ -1,5 +1,5 @@
 {
-  "category.otschunkcapture": "OTS Chunk Capture",
+  "key.category.otschunkcapture.main": "OTS Chunk Capture",
   "key.otschunkcapture.toggle_record": "Toggle Chunk Recording",
   "key.otschunkcapture.open_map": "Open Captured Chunk Map",
   "screen.otschunkcapture.map_title": "OTS Captured Chunks Map",

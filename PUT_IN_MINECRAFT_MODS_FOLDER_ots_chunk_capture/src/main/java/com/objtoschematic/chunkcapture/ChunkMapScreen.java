@@ -4,12 +4,14 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Set;
 
-import org.lwjgl.glfw.GLFW;
+import com.mojang.blaze3d.platform.InputConstants;
 
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.gui.GuiGraphics;
+import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.Button;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.input.KeyEvent;
+import net.minecraft.client.input.MouseButtonEvent;
 import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.ChunkPos;
 
@@ -56,8 +58,8 @@ public final class ChunkMapScreen extends Screen {
     private void centerOnPlayerOrArchive() {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player != null) {
-            this.centerChunkX = mc.player.chunkPosition().x + 0.5;
-            this.centerChunkZ = mc.player.chunkPosition().z + 0.5;
+            this.centerChunkX = mc.player.chunkPosition().x() + 0.5;
+            this.centerChunkZ = mc.player.chunkPosition().z() + 0.5;
             return;
         }
         Map<Long, OtsChunksFormat.SavedChunk> chunks = ChunkCaptureManager.get().getSession().chunks;
@@ -185,7 +187,10 @@ public final class ChunkMapScreen extends Screen {
     }
 
     @Override
-    public void render(GuiGraphics g, int mouseX, int mouseY, float partialTick) {
+    public void extractRenderState(GuiGraphicsExtractor g) {
+        int mouseX = g.mouseX();
+        int mouseY = g.mouseY();
+
         // Dark background
         g.fill(0, 0, this.width, this.height, 0xFF14181F);
         g.fill(mapLeft(), mapTop(), this.width, mapBottom(), 0xFF0D1117);
@@ -202,7 +207,7 @@ public final class ChunkMapScreen extends Screen {
             int x1 = (int) Math.max(this.boxStartX, this.boxCurX);
             int y1 = (int) Math.max(this.boxStartY, this.boxCurY);
             g.fill(x0, y0, x1, y1, 0x44FF4D4F);
-            g.renderOutline(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0), 0xFFFF4D4F);
+            g.outline(x0, y0, Math.max(1, x1 - x0), Math.max(1, y1 - y0), 0xFFFF4D4F);
         }
         g.disableScissor();
 
@@ -210,7 +215,7 @@ public final class ChunkMapScreen extends Screen {
         g.fill(0, 0, this.width, HEADER_HEIGHT, 0xFF1B222C);
         int totalChunks = ChunkCaptureManager.get().getChunkCount();
         String recTag = ChunkCaptureManager.get().isRecording() ? "§a[REC]" : "§7[IDLE]";
-        g.drawString(
+        g.text(
                 this.font,
                 "OTS Chunk Map  " + recTag + "  §fChunks: " + totalChunks + "  §cSelected: " + this.selectedKeys.size(),
                 10, 10, 0xFFFFFFFF
@@ -219,7 +224,7 @@ public final class ChunkMapScreen extends Screen {
         String infoRight = this.bannerText.isEmpty() ? ChunkCaptureManager.get().getLastStatusMessage() : this.bannerText;
         if (!infoRight.isEmpty()) {
             int w = this.font.width(infoRight);
-            g.drawString(this.font, infoRight, Math.max(10, this.width - w - 10), 10, 0xFF9FB1C8);
+            g.text(this.font, infoRight, Math.max(10, this.width - w - 10), 10, 0xFF9FB1C8);
         }
 
         // Footer bar background
@@ -229,11 +234,11 @@ public final class ChunkMapScreen extends Screen {
         if (isInsideMap(mouseX, mouseY)) {
             int hcx = (int) Math.floor(screenToChunkX(mouseX));
             int hcz = (int) Math.floor(screenToChunkZ(mouseY));
-            boolean exists = ChunkCaptureManager.get().getSession().chunks.containsKey(ChunkPos.asLong(hcx, hcz));
+            boolean exists = ChunkCaptureManager.get().getSession().chunks.containsKey(ChunkPos.pack(hcx, hcz));
             String tip = String.format("Chunk (%d, %d) | X:%d..%d Z:%d..%d%s",
                     hcx, hcz, hcx * 16, hcx * 16 + 15, hcz * 16, hcz * 16 + 15,
                     exists ? " [saved]" : " [empty]");
-            g.drawString(this.font, tip, 10, mapBottom() - 12, 0xFFD6E2F0);
+            g.text(this.font, tip, 10, mapBottom() - 12, 0xFFD6E2F0);
         }
 
         if (this.deleteButton != null) {
@@ -243,10 +248,10 @@ public final class ChunkMapScreen extends Screen {
             this.recordButton.setMessage(getRecordButtonLabel());
         }
 
-        super.render(g, mouseX, mouseY, partialTick);
+        super.extractRenderState(g);
     }
 
-    private void renderGrid(GuiGraphics g) {
+    private void renderGrid(GuiGraphicsExtractor g) {
         if (this.pixelsPerChunk < 6.0) {
             return;
         }
@@ -267,7 +272,7 @@ public final class ChunkMapScreen extends Screen {
         }
     }
 
-    private void renderChunks(GuiGraphics g) {
+    private void renderChunks(GuiGraphicsExtractor g) {
         Map<Long, OtsChunksFormat.SavedChunk> chunks = ChunkCaptureManager.get().getSession().chunks;
         int sizePx = Math.max(1, (int) Math.ceil(this.pixelsPerChunk));
         boolean drawDetail = this.pixelsPerChunk >= 16.0;
@@ -313,12 +318,12 @@ public final class ChunkMapScreen extends Screen {
 
             if (this.selectedKeys.contains(chunk.key())) {
                 g.fill(sx, sy, ex, ey, 0x77FF3344);
-                g.renderOutline(sx, sy, Math.max(1, ex - sx), Math.max(1, ey - sy), 0xFFFF5566);
+                g.outline(sx, sy, Math.max(1, ex - sx), Math.max(1, ey - sy), 0xFFFF5566);
             }
         }
     }
 
-    private void renderPlayerMarker(GuiGraphics g) {
+    private void renderPlayerMarker(GuiGraphicsExtractor g) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.player == null) {
             return;
@@ -330,20 +335,22 @@ public final class ChunkMapScreen extends Screen {
     }
 
     @Override
-    public boolean mouseClicked(double mouseX, double mouseY, int button) {
-        if (super.mouseClicked(mouseX, mouseY, button)) {
+    public boolean mouseClicked(MouseButtonEvent event, boolean isDoubleClick) {
+        if (super.mouseClicked(event, isDoubleClick)) {
             return true;
         }
+        double mouseX = event.x();
+        double mouseY = event.y();
         if (!isInsideMap(mouseX, mouseY)) {
             return false;
         }
-        if (button == GLFW.GLFW_MOUSE_BUTTON_RIGHT || button == GLFW.GLFW_MOUSE_BUTTON_MIDDLE) {
+        if (event.isRightMouse() || event.isMiddleMouse()) {
             this.panning = true;
             this.lastPanX = mouseX;
             this.lastPanY = mouseY;
             return true;
         }
-        if (button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+        if (event.isLeftMouse()) {
             this.boxSelecting = true;
             this.boxStartX = mouseX;
             this.boxStartY = mouseY;
@@ -355,7 +362,9 @@ public final class ChunkMapScreen extends Screen {
     }
 
     @Override
-    public boolean mouseDragged(double mouseX, double mouseY, int button, double dragX, double dragY) {
+    public boolean mouseDragged(MouseButtonEvent event, double dragX, double dragY) {
+        double mouseX = event.x();
+        double mouseY = event.y();
         if (this.panning) {
             double dx = mouseX - this.lastPanX;
             double dy = mouseY - this.lastPanY;
@@ -370,23 +379,25 @@ public final class ChunkMapScreen extends Screen {
             this.boxCurY = mouseY;
             return true;
         }
-        return super.mouseDragged(mouseX, mouseY, button, dragX, dragY);
+        return super.mouseDragged(event, dragX, dragY);
     }
 
     @Override
-    public boolean mouseReleased(double mouseX, double mouseY, int button) {
-        if (this.panning && (button == GLFW.GLFW_MOUSE_BUTTON_RIGHT || button == GLFW.GLFW_MOUSE_BUTTON_MIDDLE)) {
+    public boolean mouseReleased(MouseButtonEvent event) {
+        double mouseX = event.x();
+        double mouseY = event.y();
+        if (this.panning && (event.isRightMouse() || event.isMiddleMouse())) {
             this.panning = false;
             return true;
         }
-        if (this.boxSelecting && button == GLFW.GLFW_MOUSE_BUTTON_LEFT) {
+        if (this.boxSelecting && event.isLeftMouse()) {
             this.boxSelecting = false;
             double dist = Math.hypot(mouseX - this.boxStartX, mouseY - this.boxStartY);
             Map<Long, OtsChunksFormat.SavedChunk> chunks = ChunkCaptureManager.get().getSession().chunks;
             if (dist < 5.0) {
                 int cx = (int) Math.floor(screenToChunkX(mouseX));
                 int cz = (int) Math.floor(screenToChunkZ(mouseY));
-                long key = ChunkPos.asLong(cx, cz);
+                long key = ChunkPos.pack(cx, cz);
                 if (chunks.containsKey(key)) {
                     if (!this.selectedKeys.add(key)) {
                         this.selectedKeys.remove(key);
@@ -405,7 +416,7 @@ public final class ChunkMapScreen extends Screen {
             }
             return true;
         }
-        return super.mouseReleased(mouseX, mouseY, button);
+        return super.mouseReleased(event);
     }
 
     @Override
@@ -423,16 +434,17 @@ public final class ChunkMapScreen extends Screen {
     }
 
     @Override
-    public boolean keyPressed(int keyCode, int scanCode, int modifiers) {
-        if (keyCode == GLFW.GLFW_KEY_DELETE || keyCode == GLFW.GLFW_KEY_BACKSPACE) {
+    public boolean keyPressed(KeyEvent event) {
+        int keyCode = event.key();
+        if (keyCode == InputConstants.KEY_DELETE || keyCode == InputConstants.KEY_BACKSPACE) {
             deleteSelected();
             return true;
         }
-        return super.keyPressed(keyCode, scanCode, modifiers);
+        return super.keyPressed(event);
     }
 
     @Override
     public void onClose() {
-        Minecraft.getInstance().setScreen(this.parent);
+        Minecraft.getInstance().gui.setScreen(this.parent);
     }
 }

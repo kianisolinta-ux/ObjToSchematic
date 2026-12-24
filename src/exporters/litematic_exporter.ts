@@ -301,7 +301,8 @@ export class Litematic extends IExporter {
                     },
                 },
                 MinecraftDataVersion: { type: TagType.Int, value: AppConstants.DATA_VERSION },
-                Version: { type: TagType.Int, value: 5 },
+                SubVersion: { type: TagType.Int, value: 1 },
+                Version: { type: TagType.Int, value: 7 },
             },
         };
 

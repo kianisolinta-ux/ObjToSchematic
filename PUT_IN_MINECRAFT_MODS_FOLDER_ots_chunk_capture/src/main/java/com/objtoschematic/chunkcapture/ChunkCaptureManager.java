@@ -10,7 +10,7 @@ import java.util.List;
 import java.util.Map;
 
 import net.minecraft.SharedConstants;
-import net.minecraft.Util;
+import net.minecraft.util.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
@@ -99,14 +99,14 @@ public final class ChunkCaptureManager {
             notifyActionBar(client, "§c[OTS] Запись остановлена. Всего чанков: " + this.session.chunks.size());
         } else {
             if (client.level != null) {
-                String dim = client.level.dimension().location().toString();
+                String dim = client.level.dimension().identifier().toString();
                 if (!this.session.chunks.isEmpty() && !dim.equals(this.session.dimension)) {
                     // Keep session dimension consistent if empty, otherwise update metadata when empty
                     notifyActionBar(client, "§e[OTS] Внимание: в файле чанки из " + this.session.dimension);
                 } else {
                     this.session.dimension = dim;
                 }
-                this.session.mcVersion = SharedConstants.getCurrentVersion().getName();
+                this.session.mcVersion = SharedConstants.getCurrentVersion().name();
                 this.session.minY = client.level.getMinY();
                 this.session.maxY = client.level.getMaxY();
             }
@@ -152,8 +152,8 @@ public final class ChunkCaptureManager {
         if (level == null || client.player == null) {
             return 0;
         }
-        int playerChunkX = client.player.chunkPosition().x;
-        int playerChunkZ = client.player.chunkPosition().z;
+        int playerChunkX = client.player.chunkPosition().x();
+        int playerChunkZ = client.player.chunkPosition().z();
         int radius = Math.max(1, client.options.renderDistance().get());
 
         int added = 0;
@@ -161,7 +161,7 @@ public final class ChunkCaptureManager {
             for (int dz = -radius; dz <= radius; ++dz) {
                 int cx = playerChunkX + dx;
                 int cz = playerChunkZ + dz;
-                long key = ChunkPos.asLong(cx, cz);
+                long key = ChunkPos.pack(cx, cz);
                 if (this.session.chunks.containsKey(key)) {
                     continue;
                 }
@@ -180,8 +180,8 @@ public final class ChunkCaptureManager {
     }
 
     private static OtsChunksFormat.SavedChunk captureChunk(ClientLevel level, LevelChunk chunk) {
-        int cx = chunk.getPos().x;
-        int cz = chunk.getPos().z;
+        int cx = chunk.getPos().x();
+        int cz = chunk.getPos().z();
         int baseX = cx * 16;
         int baseZ = cz * 16;
 
@@ -345,8 +345,17 @@ public final class ChunkCaptureManager {
 
     public void openFolder() {
         try {
-            Files.createDirectories(getStorageDir());
-            Util.getPlatform().openFile(getStorageDir().toFile());
+            Path dir = getStorageDir();
+            Files.createDirectories(dir);
+            String target = dir.toAbsolutePath().toString();
+            Util.OS os = Util.getPlatform();
+            if (os == Util.OS.WINDOWS) {
+                new ProcessBuilder("explorer.exe", target).start();
+            } else if (os == Util.OS.OSX) {
+                new ProcessBuilder("open", target).start();
+            } else {
+                new ProcessBuilder("xdg-open", target).start();
+            }
         } catch (IOException e) {
             this.lastStatusMessage = "Open folder failed: " + e.getMessage();
         }
@@ -354,7 +363,7 @@ public final class ChunkCaptureManager {
 
     private static void notifyActionBar(Minecraft client, String text) {
         if (client.player != null) {
-            client.player.displayClientMessage(Component.literal(text), true);
+            client.player.sendOverlayMessage(Component.literal(text));
         }
     }
 

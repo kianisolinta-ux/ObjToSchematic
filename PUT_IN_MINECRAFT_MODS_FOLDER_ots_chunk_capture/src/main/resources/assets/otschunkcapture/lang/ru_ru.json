@@ -1,5 +1,5 @@
 {
-  "category.otschunkcapture": "OTS Chunk Capture",
+  "key.category.otschunkcapture.main": "OTS Chunk Capture",
   "key.otschunkcapture.toggle_record": "Вкл/Выкл запись чанков",
   "key.otschunkcapture.open_map": "Открыть карту чанков",
   "screen.otschunkcapture.map_title": "Карта сохранённых чанков OTS",

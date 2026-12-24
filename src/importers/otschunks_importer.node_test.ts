@@ -60,7 +60,7 @@ test('encodeOtsChunksBuffer and parseOtsChunksBuffer round-trip gzipped and raw 
     const archive: IOtsChunksArchive = {
         version: 1,
         dimension: 'minecraft:overworld',
-        mcVersion: '1.21.4',
+        mcVersion: '26.4.1',
         minY: -64,
         maxY: 320,
         chunks: [chunkA, chunkB],
@@ -71,7 +71,7 @@ test('encodeOtsChunksBuffer and parseOtsChunksBuffer round-trip gzipped and raw 
         const decoded = parseOtsChunksBuffer(encoded);
         assert.equal(decoded.version, 1);
         assert.equal(decoded.dimension, 'minecraft:overworld');
-        assert.equal(decoded.mcVersion, '1.21.4');
+        assert.equal(decoded.mcVersion, '26.4.1');
         assert.equal(decoded.minY, -64);
         assert.equal(decoded.maxY, 320);
         assert.equal(decoded.chunks.length, 2);
@@ -115,7 +115,7 @@ test('parseOtsChunksToBlockRecords culls hidden interior across chunk boundaries
     const encoded = encodeOtsChunksBuffer({
         version: 1,
         dimension: 'minecraft:overworld',
-        mcVersion: '1.21.4',
+        mcVersion: '26.4.1',
         minY: 0,
         maxY: 16,
         chunks: [chunk0, chunk1],
@@ -165,7 +165,7 @@ test('parseOtsChunksToBlockRecords normalizes origin to archive XZ center and Y=
     const encoded = encodeOtsChunksBuffer({
         version: 1,
         dimension: 'minecraft:overworld',
-        mcVersion: '1.21.4',
+        mcVersion: '26.4.1',
         minY: -64,
         maxY: 320,
         chunks: [chunk],
