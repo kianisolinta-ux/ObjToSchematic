@@ -122,6 +122,7 @@ test('parseOtsChunksToBlockRecords culls hidden interior across chunk boundaries
     });
 
     const culled = parseOtsChunksToBlockRecords(encoded, {
+        loadMode: 'full',
         cullHiddenInterior: true,
         normalizeOrigin: false,
     });
@@ -146,10 +147,88 @@ test('parseOtsChunksToBlockRecords culls hidden interior across chunk boundaries
 
     // Without culling, all solid blocks are returned
     const unculled = parseOtsChunksToBlockRecords(encoded, {
+        loadMode: 'full',
         cullHiddenInterior: false,
         normalizeOrigin: false,
     });
     assert.equal(unculled.records.length, OTSCHUNKS_SECTION_VOLUME * 2);
+});
+
+test('parseOtsChunksToBlockRecords surface mode drops sealed caves/bedrock/border walls and keeps island surface & cliffs', () => {
+    const chunk: IOtsChunkData = {
+        chunkX: 0,
+        chunkZ: 0,
+        previewRgb: makePreview(80, 160, 80),
+        palette: ['minecraft:air', 'minecraft:bedrock', 'minecraft:stone', 'minecraft:amethyst_block', 'minecraft:grass_block', 'minecraft:oak_leaves'],
+        sections: [
+            makeSolidSection(-4, 1), // bedrock at y=-64..-49
+            { sectionY: 3, indices: new Uint16Array(OTSCHUNKS_SECTION_VOLUME) }, // y=48..63
+            { sectionY: 4, indices: new Uint16Array(OTSCHUNKS_SECTION_VOLUME) }, // y=64..79
+        ],
+    };
+    const secLow = chunk.sections[1];
+    const secTop = chunk.sections[2];
+
+    // Fill underground stone y=48..63 with a sealed cave + amethyst geode at y=52
+    secLow.indices.fill(2);
+    secLow.indices[idx(8, 4, 8)] = 0; // cave air pocket at y=52
+    secLow.indices[idx(7, 4, 8)] = 3; // amethyst geode wall
+
+    // Build grass plateau at y=64 for x=0..7, dropping down to y=60 for x=8..15 (a cliff at x=7/8)
+    for (let z = 0; z < 16; ++z) {
+        for (let x = 0; x < 16; ++x) {
+            if (x <= 7) {
+                secTop.indices[idx(x, 0, z)] = 4; // grass at y=64
+            } else {
+                // Carve down to y=60 (stone top at y=60 = localY 12 in section 3)
+                for (let ly = 13; ly < 16; ++ly) {
+                    secLow.indices[idx(x, ly, z)] = 0;
+                }
+                secLow.indices[idx(x, 12, z)] = 4;
+            }
+        }
+    }
+    // Add tree leaf canopy above plateau at (3, 68, 3)
+    secTop.indices[idx(3, 4, 3)] = 5;
+
+    const encoded = encodeOtsChunksBuffer({
+        version: 1,
+        dimension: 'minecraft:overworld',
+        mcVersion: '26.3',
+        minY: -64,
+        maxY: 320,
+        chunks: [chunk],
+    });
+
+    const surface = parseOtsChunksToBlockRecords(encoded, {
+        loadMode: 'surface',
+        cullHiddenInterior: true,
+        normalizeOrigin: false,
+    });
+    const byCoord = new Map(surface.records.map((r) => [`${r.x},${r.y},${r.z}`, r.blockName]));
+
+    // Surface grass, tree leaves, lower terrace, and cliff wall between x=7 and x=8 must be kept
+    assert.equal(byCoord.get('3,64,3'), 'minecraft:grass_block');
+    assert.equal(byCoord.get('3,68,3'), 'minecraft:oak_leaves');
+    assert.equal(byCoord.get('10,60,3'), 'minecraft:grass_block');
+    assert.equal(byCoord.get('7,62,3'), 'minecraft:stone');
+
+    // Deep bedrock, underground cave geode, AND outer capture-rectangle border walls must be dropped
+    assert.equal(byCoord.has('8,-64,8'), false);
+    assert.equal(byCoord.has('0,-64,0'), false);
+    assert.equal(byCoord.has('7,52,8'), false);
+    assert.equal(byCoord.has('0,50,8'), false);
+
+    // Even in 'full' mode with a tiny maxRecords cap, top sections must be kept before bedrock
+    const cappedFull = parseOtsChunksToBlockRecords(encoded, {
+        loadMode: 'full',
+        cullHiddenInterior: true,
+        normalizeOrigin: false,
+        maxRecords: 20,
+    });
+    assert.equal(cappedFull.truncated, true);
+    assert.equal(cappedFull.records.length, 20);
+    assert.equal(cappedFull.records.every((r) => r.y >= 60), true);
 });
 
 test('parseOtsChunksToBlockRecords normalizes origin to archive XZ center and Y=0 base', () => {

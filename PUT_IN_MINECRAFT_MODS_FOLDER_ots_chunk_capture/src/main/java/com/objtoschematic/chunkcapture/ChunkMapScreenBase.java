@@ -1,10 +1,22 @@
 package com.objtoschematic.chunkcapture;
 
+import java.nio.ByteBuffer;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
 import java.util.Set;
 
 import com.mojang.blaze3d.platform.InputConstants;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.renderpearl.api.GpuFormat;
+import com.mojang.renderpearl.api.commands.CommandEncoder;
+import com.mojang.renderpearl.api.device.GpuDevice;
+import com.mojang.renderpearl.api.textures.FilterMode;
+import com.mojang.renderpearl.api.textures.GpuSampler;
+import com.mojang.renderpearl.api.textures.GpuTexture;
+import com.mojang.renderpearl.api.textures.GpuTextureView;
+import com.mojang.renderpearl.util.UncheckedAutoCloseable;
 
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
@@ -22,9 +34,33 @@ import net.minecraft.world.level.ChunkPos;
 abstract class ChunkMapScreenBase extends Screen {
     private static final int HEADER_HEIGHT = 28;
     private static final int FOOTER_HEIGHT = 54;
+    private static final int REGION_CHUNKS = ChunkCaptureManager.REGION_CHUNKS; // 16
+    private static final int REGION_PX = REGION_CHUNKS * 16; // 256x256 px per tile
+
+    private static final class RegionTile {
+        final int rx;
+        final int rz;
+        final GpuTexture texture;
+        final GpuTextureView view;
+
+        RegionTile(int rx, int rz, GpuTexture texture, GpuTextureView view) {
+            this.rx = rx;
+            this.rz = rz;
+            this.texture = texture;
+            this.view = view;
+        }
+
+        void close() {
+            UncheckedAutoCloseable.safeClose(this.view);
+            UncheckedAutoCloseable.safeClose(this.texture);
+        }
+    }
 
     private final Screen parent;
     private final Set<Long> selectedKeys = new HashSet<>();
+    private final Map<Long, RegionTile> regionTiles = new HashMap<>();
+    private final ByteBuffer uploadScratch = ByteBuffer.allocateDirect(REGION_PX * REGION_PX * 4);
+    private int lastSyncedRevision = -1;
 
     private double centerChunkX = 0;
     private double centerChunkZ = 0;
@@ -262,52 +298,145 @@ abstract class ChunkMapScreenBase extends Screen {
         }
     }
 
-    private void renderChunks(GuiGraphicsExtractor g) {
-        Map<Long, OtsChunksFormat.SavedChunk> chunks = ChunkCaptureManager.get().getSession().chunks;
-        int sizePx = Math.max(1, (int) Math.ceil(this.pixelsPerChunk));
-        boolean drawDetail = this.pixelsPerChunk >= 16.0;
-        int step = this.pixelsPerChunk >= 32.0 ? 1 : this.pixelsPerChunk >= 16.0 ? 2 : 4;
+    private void syncRegionTextures() {
+        ChunkCaptureManager mgr = ChunkCaptureManager.get();
+        int rev = mgr.getMapRevision();
+        boolean allDirty = mgr.consumeAllRegionsDirty();
+        if (allDirty || this.lastSyncedRevision == -1) {
+            clearRegionTiles();
+            for (Long rKey : mgr.getRegionKeys()) {
+                rebuildRegionTile(rKey, mgr.getChunksInRegion(rKey));
+            }
+            this.lastSyncedRevision = rev;
+            return;
+        }
+        if (rev == this.lastSyncedRevision) {
+            return;
+        }
+        List<Long> dirty = mgr.drainDirtyRegionKeys();
+        for (Long rKey : dirty) {
+            List<OtsChunksFormat.SavedChunk> list = mgr.getChunksInRegion(rKey);
+            if (list.isEmpty()) {
+                RegionTile removed = this.regionTiles.remove(rKey);
+                if (removed != null) {
+                    removed.close();
+                }
+            } else {
+                rebuildRegionTile(rKey, list);
+            }
+        }
+        this.lastSyncedRevision = rev;
+    }
 
-        for (OtsChunksFormat.SavedChunk chunk : chunks.values()) {
-            double sxD = chunkToScreenX(chunk.chunkX);
-            double syD = chunkToScreenY(chunk.chunkZ);
-            if (sxD + sizePx < 0 || sxD > this.width || syD + sizePx < mapTop() || syD > mapBottom()) {
+    private void rebuildRegionTile(long regionKey, List<OtsChunksFormat.SavedChunk> chunks) {
+        int rx = ChunkCaptureManager.unpackRegionX(regionKey);
+        int rz = ChunkCaptureManager.unpackRegionZ(regionKey);
+        int baseChunkX = rx * REGION_CHUNKS;
+        int baseChunkZ = rz * REGION_CHUNKS;
+
+        // Clear buffer to transparent RGBA (0,0,0,0) so missing chunks show the background grid
+        ByteBuffer buf = this.uploadScratch;
+        buf.clear();
+        for (int i = 0; i < REGION_PX * REGION_PX * 4; i += 8) {
+            buf.putLong(i, 0L);
+        }
+
+        for (OtsChunksFormat.SavedChunk chunk : chunks) {
+            int localCx = chunk.chunkX - baseChunkX;
+            int localCz = chunk.chunkZ - baseChunkZ;
+            if (localCx < 0 || localCx >= REGION_CHUNKS || localCz < 0 || localCz >= REGION_CHUNKS) {
+                continue;
+            }
+            int dstX0 = localCx * 16;
+            int dstY0 = localCz * 16;
+            byte[] src = chunk.previewRgb;
+            for (int lz = 0; lz < 16; ++lz) {
+                int dstRowOff = ((dstY0 + lz) * REGION_PX + dstX0) * 4;
+                int srcRowOff = lz * 48;
+                for (int lx = 0; lx < 16; ++lx) {
+                    int sOff = srcRowOff + lx * 3;
+                    int dOff = dstRowOff + lx * 4;
+                    buf.put(dOff, src[sOff]);
+                    buf.put(dOff + 1, src[sOff + 1]);
+                    buf.put(dOff + 2, src[sOff + 2]);
+                    buf.put(dOff + 3, (byte) 0xFF);
+                }
+            }
+        }
+        buf.position(0);
+        buf.limit(REGION_PX * REGION_PX * 4);
+
+        GpuDevice device = RenderSystem.getDevice();
+        RegionTile tile = this.regionTiles.get(regionKey);
+        if (tile == null || tile.texture.isClosed() || tile.view.isClosed()) {
+            if (tile != null) {
+                tile.close();
+            }
+            GpuTexture tex = device.createTexture(
+                    "ots_map_region_" + rx + "_" + rz,
+                    GpuTexture.USAGE_COPY_DST | GpuTexture.USAGE_TEXTURE_BINDING,
+                    GpuFormat.RGBA8_UNORM,
+                    REGION_PX,
+                    REGION_PX,
+                    1,
+                    1
+            );
+            GpuTextureView view = device.createTextureView(tex);
+            tile = new RegionTile(rx, rz, tex, view);
+            this.regionTiles.put(regionKey, tile);
+        }
+
+        CommandEncoder encoder = device.createCommandEncoder();
+        encoder.writeToTexture(tile.texture, buf, 0, 0, 0, 0, REGION_PX, REGION_PX);
+    }
+
+    private void clearRegionTiles() {
+        for (RegionTile tile : this.regionTiles.values()) {
+            tile.close();
+        }
+        this.regionTiles.clear();
+    }
+
+    private void renderChunks(GuiGraphicsExtractor g) {
+        syncRegionTextures();
+        if (this.regionTiles.isEmpty()) {
+            return;
+        }
+        GpuSampler sampler = RenderSystem.getSamplerCache().getClampToEdge(FilterMode.NEAREST);
+        double regionScreenSize = REGION_CHUNKS * this.pixelsPerChunk;
+
+        for (RegionTile tile : this.regionTiles.values()) {
+            double sxD = chunkToScreenX(tile.rx * REGION_CHUNKS);
+            double syD = chunkToScreenY(tile.rz * REGION_CHUNKS);
+            if (sxD + regionScreenSize < 0 || sxD > this.width || syD + regionScreenSize < mapTop() || syD > mapBottom()) {
                 continue;
             }
             int sx = (int) Math.floor(sxD);
             int sy = (int) Math.floor(syD);
-            int ex = (int) Math.ceil(sxD + this.pixelsPerChunk);
-            int ey = (int) Math.ceil(syD + this.pixelsPerChunk);
+            int ex = (int) Math.ceil(sxD + regionScreenSize);
+            int ey = (int) Math.ceil(syD + regionScreenSize);
+            g.blit(tile.view, sampler, sx, sy, ex, ey, 0.0f, 1.0f, 0.0f, 1.0f);
+        }
 
-            if (drawDetail) {
-                for (int lz = 0; lz < 16; lz += step) {
-                    int py0 = sy + (int) Math.floor((lz / 16.0) * (ey - sy));
-                    int py1 = sy + (int) Math.ceil(((lz + step) / 16.0) * (ey - sy));
-                    for (int lx = 0; lx < 16; lx += step) {
-                        int px0 = sx + (int) Math.floor((lx / 16.0) * (ex - sx));
-                        int px1 = sx + (int) Math.ceil(((lx + step) / 16.0) * (ex - sx));
-                        int off = (lz * 16 + lx) * 3;
-                        int r = chunk.previewRgb[off] & 0xFF;
-                        int gr = chunk.previewRgb[off + 1] & 0xFF;
-                        int b = chunk.previewRgb[off + 2] & 0xFF;
-                        g.fill(px0, py0, px1, py1, 0xFF000000 | (r << 16) | (gr << 8) | b);
-                    }
+        if (!this.selectedKeys.isEmpty()) {
+            int sizePx = Math.max(1, (int) Math.ceil(this.pixelsPerChunk));
+            boolean drawOutline = this.pixelsPerChunk >= 6.0;
+            for (Long key : this.selectedKeys) {
+                int cx = ChunkPos.getX(key);
+                int cz = ChunkPos.getZ(key);
+                double sxD = chunkToScreenX(cx);
+                double syD = chunkToScreenY(cz);
+                if (sxD + sizePx < 0 || sxD > this.width || syD + sizePx < mapTop() || syD > mapBottom()) {
+                    continue;
                 }
-            } else {
-                int rSum = 0, gSum = 0, bSum = 0, count = 0;
-                for (int i = 0; i < OtsChunksFormat.PREVIEW_BYTES; i += 12) {
-                    rSum += chunk.previewRgb[i] & 0xFF;
-                    gSum += chunk.previewRgb[i + 1] & 0xFF;
-                    bSum += chunk.previewRgb[i + 2] & 0xFF;
-                    ++count;
-                }
-                int avg = 0xFF000000 | ((rSum / count) << 16) | ((gSum / count) << 8) | (bSum / count);
-                g.fill(sx, sy, ex, ey, avg);
-            }
-
-            if (this.selectedKeys.contains(chunk.key())) {
+                int sx = (int) Math.floor(sxD);
+                int sy = (int) Math.floor(syD);
+                int ex = (int) Math.ceil(sxD + this.pixelsPerChunk);
+                int ey = (int) Math.ceil(syD + this.pixelsPerChunk);
                 g.fill(sx, sy, ex, ey, 0x77FF3344);
-                g.outline(sx, sy, Math.max(1, ex - sx), Math.max(1, ey - sy), 0xFFFF5566);
+                if (drawOutline) {
+                    g.outline(sx, sy, Math.max(1, ex - sx), Math.max(1, ey - sy), 0xFFFF5566);
+                }
             }
         }
     }
@@ -435,7 +564,14 @@ abstract class ChunkMapScreenBase extends Screen {
     }
 
     @Override
+    public void removed() {
+        clearRegionTiles();
+        super.removed();
+    }
+
+    @Override
     public void onClose() {
+        clearRegionTiles();
         Minecraft.getInstance().gui.setScreen(this.parent);
     }
 }

@@ -134,6 +134,28 @@ export class BlockMesh {
         ) as BlockInfo;
         ASSERT(fallbackInfo !== undefined, 'Texture atlas contains no blocks');
 
+        const VISUAL_FALLBACKS: Record<string, string> = {
+            'minecraft:grass_block': 'minecraft:moss_block',
+            'minecraft:water': 'minecraft:light_blue_stained_glass',
+            'minecraft:bubble_column': 'minecraft:light_blue_stained_glass',
+            'minecraft:lava': 'minecraft:orange_concrete',
+            'minecraft:snow': 'minecraft:snow_block',
+            'minecraft:dirt_path': 'minecraft:coarse_dirt',
+            'minecraft:farmland': 'minecraft:dirt',
+            'minecraft:cherry_leaves': 'minecraft:pink_wool',
+            'minecraft:short_grass': 'minecraft:moss_block',
+            'minecraft:tall_grass': 'minecraft:moss_block',
+            'minecraft:fern': 'minecraft:green_concrete',
+            'minecraft:large_fern': 'minecraft:green_concrete',
+            'minecraft:sugar_cane': 'minecraft:lime_concrete',
+            'minecraft:vine': 'minecraft:green_concrete',
+            'minecraft:lily_pad': 'minecraft:green_concrete',
+            'minecraft:kelp': 'minecraft:green_concrete',
+            'minecraft:kelp_plant': 'minecraft:green_concrete',
+            'minecraft:seagrass': 'minecraft:green_concrete',
+            'minecraft:tall_seagrass': 'minecraft:green_concrete',
+        };
+
         const resolveBlockInfo = (rawName: string): BlockInfo => {
             const trimmed = rawName.trim();
             const nsFull = AppUtil.Text.namespaceBlock(trimmed);
@@ -146,16 +168,23 @@ export class BlockMesh {
                 };
             }
             const bracketIdx = nsFull.indexOf('[');
-            if (bracketIdx !== -1) {
-                const baseName = nsFull.substring(0, bracketIdx);
-                const baseInfo = atlasBlocks.get(baseName);
-                if (baseInfo) {
-                    return {
-                        name: nsFull,
-                        colour: baseInfo.colour,
-                        faces: baseInfo.faces,
-                    };
-                }
+            const baseName = bracketIdx !== -1 ? nsFull.substring(0, bracketIdx) : nsFull;
+            const baseInfo = atlasBlocks.get(baseName);
+            if (baseInfo) {
+                return {
+                    name: nsFull,
+                    colour: baseInfo.colour,
+                    faces: baseInfo.faces,
+                };
+            }
+            const proxyName = VISUAL_FALLBACKS[baseName] ?? (baseName.endsWith('_leaves') ? 'minecraft:green_concrete' : undefined);
+            const proxyInfo = proxyName ? atlasBlocks.get(proxyName) : undefined;
+            if (proxyInfo) {
+                return {
+                    name: nsFull,
+                    colour: proxyInfo.colour,
+                    faces: proxyInfo.faces,
+                };
             }
             return {
                 name: nsFull,

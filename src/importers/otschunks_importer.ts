@@ -31,7 +31,17 @@ export interface IOtsChunksArchive {
     chunks: IOtsChunkData[];
 }
 
+export type OtsChunksLoadMode = 'surface' | 'full';
+
 export interface IOtsChunksParseOptions {
+    /**
+     * - `'surface'` (default): builds a 2D heightmap across all chunks and extracts the
+     *   visible top-down island/terrain surface and real cliffs/buildings/trees while
+     *   dropping sealed underground caves, ores, and bedrock.
+     * - `'full'`: extracts all solid blocks (respecting `cullHiddenInterior`), ordered
+     *   closest-to-center and top-section-first.
+     */
+    loadMode?: OtsChunksLoadMode;
     /**
      * When true (default), skips fully enclosed solid interior blocks whose 6 orthogonal
      * neighbors are all solid opaque blocks across the loaded chunks, dramatically speeding
@@ -40,7 +50,7 @@ export interface IOtsChunksParseOptions {
     cullHiddenInterior?: boolean;
     /** When true (default), shifts X/Z around the archive center and Y so minimum Y starts at 0. */
     normalizeOrigin?: boolean;
-    /** Optional safety cap on emitted block records (default: 400_000). */
+    /** Optional safety cap on emitted block records (default: 1_500_000). */
     maxRecords?: number;
 }
 
@@ -326,24 +336,39 @@ export function encodeOtsChunksBuffer(archive: IOtsChunksArchive, compress: bool
     return new Uint8Array(gz.buffer, gz.byteOffset, gz.byteLength);
 }
 
+const NO_COLUMN_HEIGHT = -2147483648;
+
+function isSurfaceHeightBlockName(name: string): boolean {
+    if (isAirBlockName(name)) {
+        return false;
+    }
+    const shortId = name.split('[')[0].replace(/^minecraft:/, '');
+    return shortId === 'water' || shortId === 'lava' || shortId === 'ice' || isOpaqueCullerBlockName(name);
+}
+
 /**
  * Parses an `.otschunks` buffer and extracts renderable block records with optional
- * 6-neighbor hidden-interior culling and origin normalization for the 3D viewer.
+ * surface-shell extraction, 6-neighbor hidden-interior culling, and origin normalization
+ * for the 3D viewer.
  */
 export function parseOtsChunksToBlockRecords(
     input: Uint8Array,
     options?: IOtsChunksParseOptions,
 ): IOtsChunksParseResult {
     const archive = parseOtsChunksBuffer(input);
+    const loadMode: OtsChunksLoadMode = options?.loadMode ?? 'surface';
     const cullHidden = options?.cullHiddenInterior ?? true;
     const normalizeOrigin = options?.normalizeOrigin ?? true;
-    const maxRecords = options?.maxRecords ?? 400_000;
+    const maxRecords = options?.maxRecords ?? 1_500_000;
 
     interface IIndexedChunk {
         data: IOtsChunkData;
         sectionMap: Map<number, IOtsChunkSection>;
+        sortedSections: IOtsChunkSection[];
         opaqueFlags: Uint8Array;
         airFlags: Uint8Array;
+        heightFlags: Uint8Array;
+        topHeight: Int32Array | null;
     }
 
     const chunkMap = new Map<string, IIndexedChunk>();
@@ -363,19 +388,86 @@ export function parseOtsChunksToBlockRecords(
         for (let s = 0; s < ch.sections.length; ++s) {
             sectionMap.set(ch.sections[s].sectionY, ch.sections[s]);
         }
+        // Sort sections top-down so surface blocks are always emitted before underground/bedrock
+        const sortedSections = ch.sections.slice().sort((a, b) => b.sectionY - a.sectionY);
         const opaqueFlags = new Uint8Array(ch.palette.length);
         const airFlags = new Uint8Array(ch.palette.length);
+        const heightFlags = new Uint8Array(ch.palette.length);
         for (let p = 0; p < ch.palette.length; ++p) {
-            airFlags[p] = isAirBlockName(ch.palette[p]) ? 1 : 0;
-            opaqueFlags[p] = isOpaqueCullerBlockName(ch.palette[p]) ? 1 : 0;
+            const name = ch.palette[p];
+            airFlags[p] = isAirBlockName(name) ? 1 : 0;
+            opaqueFlags[p] = isOpaqueCullerBlockName(name) ? 1 : 0;
+            heightFlags[p] = isSurfaceHeightBlockName(name) ? 1 : 0;
         }
         chunkMap.set(chunkKey(ch.chunkX, ch.chunkZ), {
             data: ch,
             sectionMap,
+            sortedSections,
             opaqueFlags,
             airFlags,
+            heightFlags,
+            topHeight: null,
         });
     }
+
+    const centerChunkX = Number.isFinite(minChunkX) ? (minChunkX + maxChunkX) * 0.5 : 0;
+    const centerChunkZ = Number.isFinite(minChunkZ) ? (minChunkZ + maxChunkZ) * 0.5 : 0;
+    const orderedChunks = Array.from(chunkMap.values()).sort((a, b) => {
+        const da = (a.data.chunkX - centerChunkX) ** 2 + (a.data.chunkZ - centerChunkZ) ** 2;
+        const db = (b.data.chunkX - centerChunkX) ** 2 + (b.data.chunkZ - centerChunkZ) ** 2;
+        return da - db;
+    });
+
+    if (loadMode === 'surface') {
+        // Pass 1: compute top visible surface height per (x, z) column across all chunks
+        for (let c = 0; c < orderedChunks.length; ++c) {
+            const entry = orderedChunks[c];
+            const topHeight = new Int32Array(256);
+            topHeight.fill(NO_COLUMN_HEIGHT);
+            let remaining = 256;
+
+            for (let s = 0; s < entry.sortedSections.length && remaining > 0; ++s) {
+                const sec = entry.sortedSections[s];
+                const baseY = sec.sectionY * 16;
+                const indices = sec.indices;
+                for (let ly = 15; ly >= 0 && remaining > 0; --ly) {
+                    const wy = baseY + ly;
+                    const yOff = ly << 8;
+                    for (let lz = 0; lz < 16; ++lz) {
+                        const rowOff = lz << 4;
+                        const yzOff = yOff | rowOff;
+                        for (let lx = 0; lx < 16; ++lx) {
+                            const colIdx = rowOff | lx;
+                            if (topHeight[colIdx] !== NO_COLUMN_HEIGHT) {
+                                continue;
+                            }
+                            const palIdx = indices[yzOff | lx];
+                            if (palIdx < entry.heightFlags.length && entry.heightFlags[palIdx] === 1) {
+                                topHeight[colIdx] = wy;
+                                --remaining;
+                            }
+                        }
+                    }
+                }
+            }
+            entry.topHeight = topHeight;
+        }
+    }
+
+    const getTopHeightOrFallback = (wx: number, wz: number, fallbackY: number): number => {
+        const cx = Math.floor(wx / 16);
+        const cz = Math.floor(wz / 16);
+        const entry = chunkMap.get(chunkKey(cx, cz));
+        if (!entry || !entry.topHeight) {
+            // Outside captured rectangle: treat as same height so we don't expose giant
+            // vertical cross-sections of underground stone/caves/ores around the border.
+            return fallbackY;
+        }
+        const lx = ((wx % 16) + 16) % 16;
+        const lz = ((wz % 16) + 16) % 16;
+        const h = entry.topHeight[(lz << 4) | lx];
+        return h === NO_COLUMN_HEIGHT ? fallbackY : h;
+    };
 
     const isOpaqueAtWorld = (wx: number, wy: number, wz: number): boolean => {
         const cx = Math.floor(wx / 16);
@@ -401,28 +493,72 @@ export function parseOtsChunksToBlockRecords(
     let minWorldY = Infinity;
     let truncated = false;
 
-    chunkMap.forEach((entry) => {
+    for (let c = 0; c < orderedChunks.length; ++c) {
+        const entry = orderedChunks[c];
         const ch = entry.data;
         const baseX = ch.chunkX * 16;
         const baseZ = ch.chunkZ * 16;
 
-        for (let s = 0; s < ch.sections.length; ++s) {
-            const sec = ch.sections[s];
+        // Precompute per-column minimum neighbor top height in surface mode so cliffs,
+        // riverbanks, buildings, and tree trunks remain intact while deep caves drop out.
+        let minNeighborTop: Int32Array | null = null;
+        if (loadMode === 'surface' && entry.topHeight) {
+            const topHeight = entry.topHeight;
+            minNeighborTop = new Int32Array(256);
+            for (let lz = 0; lz < 16; ++lz) {
+                const wz = baseZ + lz;
+                const rowOff = lz << 4;
+                for (let lx = 0; lx < 16; ++lx) {
+                    const wx = baseX + lx;
+                    const colIdx = rowOff | lx;
+                    const curTop = topHeight[colIdx];
+                    if (curTop === NO_COLUMN_HEIGHT) {
+                        minNeighborTop[colIdx] = NO_COLUMN_HEIGHT;
+                        continue;
+                    }
+                    const hE = lx < 15 ? topHeight[colIdx + 1] : getTopHeightOrFallback(wx + 1, wz, curTop);
+                    const hW = lx > 0 ? topHeight[colIdx - 1] : getTopHeightOrFallback(wx - 1, wz, curTop);
+                    const hS = lz < 15 ? topHeight[colIdx + 16] : getTopHeightOrFallback(wx, wz + 1, curTop);
+                    const hN = lz > 0 ? topHeight[colIdx - 16] : getTopHeightOrFallback(wx, wz - 1, curTop);
+                    const nE = hE === NO_COLUMN_HEIGHT ? curTop : hE;
+                    const nW = hW === NO_COLUMN_HEIGHT ? curTop : hW;
+                    const nS = hS === NO_COLUMN_HEIGHT ? curTop : hS;
+                    const nN = hN === NO_COLUMN_HEIGHT ? curTop : hN;
+                    minNeighborTop[colIdx] = Math.min(curTop, nE, nW, nS, nN) - 1;
+                }
+            }
+        }
+
+        for (let s = 0; s < entry.sortedSections.length; ++s) {
+            const sec = entry.sortedSections[s];
             const baseY = sec.sectionY * 16;
             const indices = sec.indices;
 
-            for (let ly = 0; ly < 16; ++ly) {
+            for (let ly = 15; ly >= 0; --ly) {
                 const wy = baseY + ly;
                 const yOff = ly << 8;
                 for (let lz = 0; lz < 16; ++lz) {
                     const wz = baseZ + lz;
-                    const yzOff = yOff | (lz << 4);
+                    const rowOff = lz << 4;
+                    const yzOff = yOff | rowOff;
                     for (let lx = 0; lx < 16; ++lx) {
                         const palIdx = indices[yzOff | lx];
                         if (palIdx >= ch.palette.length || entry.airFlags[palIdx] === 1) {
                             continue;
                         }
                         ++totalSolidBlocks;
+
+                        if (loadMode === 'surface' && minNeighborTop && entry.topHeight) {
+                            const colIdx = rowOff | lx;
+                            const colTop = entry.topHeight[colIdx];
+                            const colMin = minNeighborTop[colIdx];
+                            // Keep blocks above top height (grass/trees/fences/roofs) and exposed cliff walls;
+                            // drop sealed underground caves, ores, geodes, and bedrock.
+                            if (colTop !== NO_COLUMN_HEIGHT && wy < colMin) {
+                                continue;
+                            }
+                        }
+
                         const wx = baseX + lx;
                         if (cullHidden && entry.opaqueFlags[palIdx] === 1) {
                             const insideLocal = lx > 0 && lx < 15 && ly > 0 && ly < 15 && lz > 0 && lz < 15;
@@ -467,7 +603,7 @@ export function parseOtsChunksToBlockRecords(
                 }
             }
         }
-    });
+    }
 
     const originOffset = (normalizeOrigin && rawRecords.length > 0 && Number.isFinite(minChunkX)) ? {
         x: Math.floor(((minChunkX + maxChunkX + 1) * 16) / 2),

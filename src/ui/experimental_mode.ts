@@ -4840,8 +4840,10 @@ export class ExperimentalModeManager {
             } else if (node.type === 'load-chunks') {
                 const buffer = await file.arrayBuffer();
                 const parsed = parseOtsChunksToBlockRecords(new Uint8Array(buffer), {
+                    loadMode: 'surface',
                     cullHiddenInterior: true,
                     normalizeOrigin: true,
+                    maxRecords: 1_500_000,
                 });
                 if (parsed.records.length === 0) {
                     throw new Error('Chunk archive contains no visible blocks');

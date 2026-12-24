@@ -5,17 +5,27 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import net.minecraft.SharedConstants;
-import net.minecraft.util.Util;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.ClientLevel;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
+import net.minecraft.util.Util;
 import net.minecraft.world.level.ChunkPos;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.block.state.properties.Property;
@@ -25,27 +35,64 @@ import net.minecraft.world.level.levelgen.Heightmap;
 
 /**
  * Manages live capture of loaded client chunks into one single .otschunks archive,
- * including automatic periodic saving, chunk deletion, and top-down RGB preview generation.
+ * with lag-free per-tick capture budgeting, cross-chunk BlockState caching, dirty
+ * region tracking for the GPU map, and off-thread gzipped disk persistence.
  */
 public final class ChunkCaptureManager {
     private static final ChunkCaptureManager INSTANCE = new ChunkCaptureManager();
-    private static final int SCAN_INTERVAL_TICKS = 10;
-    private static final int AUTOSAVE_INTERVAL_TICKS = 200;
-    private static final int AUTOSAVE_DIRTY_THRESHOLD = 100;
+    public static final int REGION_CHUNKS = 16;
+
+    private static final int MAX_CHUNKS_PER_TICK = 2;
+    private static final int AUTOSAVE_INTERVAL_TICKS = 300; // 15 seconds
+    private static final int AUTOSAVE_DIRTY_THRESHOLD = 160;
+    private static final int STATUS_NOTIFY_INTERVAL_TICKS = 20;
+
+    private final ExecutorService saveExecutor = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "ots-chunk-saver");
+        t.setDaemon(true);
+        t.setPriority(Thread.NORM_PRIORITY - 1);
+        return t;
+    });
+    private final AtomicBoolean saveInFlight = new AtomicBoolean(false);
+    private final AtomicBoolean saveRequestedWhileBusy = new AtomicBoolean(false);
+    private volatile Future<?> lastSaveFuture = null;
 
     private OtsChunksFormat.SessionData session = new OtsChunksFormat.SessionData();
+    private final Map<BlockState, String> blockStateNameCache = new HashMap<>(4096);
+    private final Set<Long> dirtyRegionKeys = new HashSet<>();
+    private final Map<Long, List<OtsChunksFormat.SavedChunk>> chunksByRegion = new HashMap<>();
+    private int mapRevision = 1;
+    private boolean allRegionsDirty = true;
+
+    private int cachedSpiralRadius = -1;
+    private int[][] cachedSpiralOffsets = new int[0][0];
+
     private boolean loadedFromDisk = false;
     private boolean recording = false;
-    private boolean dirty = false;
-    private int dirtySinceSave = 0;
+    private volatile boolean dirty = false;
+    private volatile int dirtySinceSave = 0;
     private int tickCounter = 0;
     private int lastSaveTick = 0;
-    private String lastStatusMessage = "";
+    private int pendingActionBarAdded = 0;
+    private int lastNotifyTick = 0;
+    private volatile String lastStatusMessage = "";
 
     private ChunkCaptureManager() {}
 
     public static ChunkCaptureManager get() {
         return INSTANCE;
+    }
+
+    public static long packRegionKey(int rx, int rz) {
+        return ChunkPos.pack(rx, rz);
+    }
+
+    public static int unpackRegionX(long key) {
+        return ChunkPos.getX(key);
+    }
+
+    public static int unpackRegionZ(long key) {
+        return ChunkPos.getZ(key);
     }
 
     public Path getStorageDir() {
@@ -65,12 +112,66 @@ public final class ChunkCaptureManager {
         if (Files.exists(file)) {
             try {
                 this.session = OtsChunksFormat.load(file);
+                rebuildRegionIndex();
                 this.lastStatusMessage = "Loaded " + this.session.chunks.size() + " chunks from " + file.getFileName();
             } catch (IOException e) {
                 this.session = new OtsChunksFormat.SessionData();
+                rebuildRegionIndex();
                 this.lastStatusMessage = "Load failed: " + e.getMessage();
             }
         }
+    }
+
+    private void rebuildRegionIndex() {
+        this.chunksByRegion.clear();
+        for (OtsChunksFormat.SavedChunk ch : this.session.chunks.values()) {
+            long rKey = packRegionKey(Math.floorDiv(ch.chunkX, REGION_CHUNKS), Math.floorDiv(ch.chunkZ, REGION_CHUNKS));
+            this.chunksByRegion.computeIfAbsent(rKey, ignored -> new ArrayList<>()).add(ch);
+        }
+        this.dirtyRegionKeys.clear();
+        this.allRegionsDirty = true;
+        ++this.mapRevision;
+    }
+
+    public int getMapRevision() {
+        ensureLoaded();
+        return this.mapRevision;
+    }
+
+    public boolean consumeAllRegionsDirty() {
+        if (this.allRegionsDirty) {
+            this.allRegionsDirty = false;
+            this.dirtyRegionKeys.clear();
+            return true;
+        }
+        return false;
+    }
+
+    public List<Long> drainDirtyRegionKeys() {
+        if (this.dirtyRegionKeys.isEmpty()) {
+            return List.of();
+        }
+        List<Long> out = new ArrayList<>(this.dirtyRegionKeys);
+        this.dirtyRegionKeys.clear();
+        return out;
+    }
+
+    public Set<Long> getRegionKeys() {
+        ensureLoaded();
+        return this.chunksByRegion.keySet();
+    }
+
+    public List<OtsChunksFormat.SavedChunk> getChunksInRegion(long regionKey) {
+        ensureLoaded();
+        return this.chunksByRegion.getOrDefault(regionKey, List.of());
+    }
+
+    private void addChunkToIndexes(OtsChunksFormat.SavedChunk saved) {
+        this.session.chunks.put(saved.key(), saved);
+        long rKey = packRegionKey(Math.floorDiv(saved.chunkX, REGION_CHUNKS), Math.floorDiv(saved.chunkZ, REGION_CHUNKS));
+        this.chunksByRegion.computeIfAbsent(rKey, ignored -> new ArrayList<>()).add(saved);
+        this.dirtyRegionKeys.add(rKey);
+        ++this.mapRevision;
     }
 
     public boolean isRecording() {
@@ -95,13 +196,13 @@ public final class ChunkCaptureManager {
         ensureLoaded();
         if (this.recording) {
             this.recording = false;
-            saveNow(client);
+            this.pendingActionBarAdded = 0;
+            saveAsync(client, true);
             notifyActionBar(client, "§c[OTS] Запись остановлена. Всего чанков: " + this.session.chunks.size());
         } else {
             if (client.level != null) {
                 String dim = client.level.dimension().identifier().toString();
                 if (!this.session.chunks.isEmpty() && !dim.equals(this.session.dimension)) {
-                    // Keep session dimension consistent if empty, otherwise update metadata when empty
                     notifyActionBar(client, "§e[OTS] Внимание: в файле чанки из " + this.session.dimension);
                 } else {
                     this.session.dimension = dim;
@@ -111,7 +212,10 @@ public final class ChunkCaptureManager {
                 this.session.maxY = client.level.getMaxY();
             }
             this.recording = true;
-            scanLoadedChunksAroundPlayer(client);
+            this.pendingActionBarAdded = 0;
+            this.lastNotifyTick = this.tickCounter;
+            int added = captureChunksBudgeted(client, MAX_CHUNKS_PER_TICK);
+            this.pendingActionBarAdded += added;
             notifyActionBar(client, "§a[OTS] Запись чанков ВКЛ (сохранено: " + this.session.chunks.size() + ")");
         }
     }
@@ -124,66 +228,98 @@ public final class ChunkCaptureManager {
             return;
         }
         ++this.tickCounter;
-        if (this.tickCounter % SCAN_INTERVAL_TICKS == 0) {
-            int added = scanLoadedChunksAroundPlayer(client);
-            if (added > 0) {
-                notifyActionBar(client, "§a[OTS] Запись: " + this.session.chunks.size() + " чанков (+" + added + ")");
-            }
+
+        // Capture a tiny constant budget per tick (closest chunks first) so FPS stays completely smooth
+        int added = captureChunksBudgeted(client, MAX_CHUNKS_PER_TICK);
+        if (added > 0) {
+            this.pendingActionBarAdded += added;
         }
-        if (this.dirty && (
+        if (this.pendingActionBarAdded > 0 && (this.tickCounter - this.lastNotifyTick) >= STATUS_NOTIFY_INTERVAL_TICKS) {
+            notifyActionBar(client, "§a[OTS] Запись: " + this.session.chunks.size() + " чанков (+" + this.pendingActionBarAdded + ")");
+            this.pendingActionBarAdded = 0;
+            this.lastNotifyTick = this.tickCounter;
+        }
+
+        if (this.dirty && !this.saveInFlight.get() && (
                 this.dirtySinceSave >= AUTOSAVE_DIRTY_THRESHOLD ||
                 (this.tickCounter - this.lastSaveTick) >= AUTOSAVE_INTERVAL_TICKS
         )) {
-            saveNow(client);
+            saveAsync(client, false);
         }
     }
 
     public void onDisconnect(Minecraft client) {
         if (this.recording) {
             this.recording = false;
+            this.pendingActionBarAdded = 0;
         }
-        if (this.dirty) {
-            saveNow(client);
+        if (this.dirty || this.saveInFlight.get()) {
+            saveAsync(client, true);
+            Future<?> f = this.lastSaveFuture;
+            if (f != null) {
+                try {
+                    f.get(5, TimeUnit.SECONDS);
+                } catch (InterruptedException ignored) {
+                    Thread.currentThread().interrupt();
+                } catch (ExecutionException | TimeoutException ignored) {
+                }
+            }
         }
     }
 
-    private int scanLoadedChunksAroundPlayer(Minecraft client) {
+    private int[][] getSpiralOffsets(int radius) {
+        if (this.cachedSpiralRadius == radius) {
+            return this.cachedSpiralOffsets;
+        }
+        List<int[]> list = new ArrayList<>((2 * radius + 1) * (2 * radius + 1));
+        for (int dx = -radius; dx <= radius; ++dx) {
+            for (int dz = -radius; dz <= radius; ++dz) {
+                list.add(new int[]{dx, dz});
+            }
+        }
+        list.sort(Comparator.comparingInt(a -> a[0] * a[0] + a[1] * a[1]));
+        this.cachedSpiralOffsets = list.toArray(new int[0][]);
+        this.cachedSpiralRadius = radius;
+        return this.cachedSpiralOffsets;
+    }
+
+    private int captureChunksBudgeted(Minecraft client, int budget) {
         ClientLevel level = client.level;
-        if (level == null || client.player == null) {
+        if (level == null || client.player == null || budget <= 0) {
             return 0;
         }
         int playerChunkX = client.player.chunkPosition().x();
         int playerChunkZ = client.player.chunkPosition().z();
         int radius = Math.max(1, client.options.renderDistance().get());
+        int[][] offsets = getSpiralOffsets(radius);
 
         int added = 0;
-        for (int dx = -radius; dx <= radius; ++dx) {
-            for (int dz = -radius; dz <= radius; ++dz) {
-                int cx = playerChunkX + dx;
-                int cz = playerChunkZ + dz;
-                long key = ChunkPos.pack(cx, cz);
-                if (this.session.chunks.containsKey(key)) {
-                    continue;
-                }
-                LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
-                if (chunk == null) {
-                    continue;
-                }
-                OtsChunksFormat.SavedChunk saved = captureChunk(level, chunk);
-                this.session.chunks.put(key, saved);
-                ++added;
-                ++this.dirtySinceSave;
-                this.dirty = true;
+        for (int i = 0; i < offsets.length && added < budget; ++i) {
+            int cx = playerChunkX + offsets[i][0];
+            int cz = playerChunkZ + offsets[i][1];
+            long key = ChunkPos.pack(cx, cz);
+            if (this.session.chunks.containsKey(key)) {
+                continue;
             }
+            LevelChunk chunk = level.getChunkSource().getChunkNow(cx, cz);
+            if (chunk == null) {
+                continue;
+            }
+            OtsChunksFormat.SavedChunk saved = captureChunk(level, chunk);
+            addChunkToIndexes(saved);
+            ++added;
+            ++this.dirtySinceSave;
+            this.dirty = true;
         }
         return added;
     }
 
-    private static OtsChunksFormat.SavedChunk captureChunk(ClientLevel level, LevelChunk chunk) {
+    private OtsChunksFormat.SavedChunk captureChunk(ClientLevel level, LevelChunk chunk) {
         int cx = chunk.getPos().x();
         int cz = chunk.getPos().z();
         int baseX = cx * 16;
         int baseZ = cz * 16;
+        int minY = level.getMinY();
 
         // Build top-down 16x16 RGB preview with subtle height shading
         byte[] preview = new byte[OtsChunksFormat.PREVIEW_BYTES];
@@ -192,14 +328,13 @@ public final class ChunkCaptureManager {
         for (int lz = 0; lz < 16; ++lz) {
             for (int lx = 0; lx < 16; ++lx) {
                 int topY = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, lx, lz);
-                if (topY < level.getMinY()) {
-                    topY = level.getMinY();
+                if (topY < minY) {
+                    topY = minY;
                 }
-                heights[lz * 16 + lx] = topY;
                 mpos.set(baseX + lx, topY, baseZ + lz);
                 BlockState state = chunk.getBlockState(mpos);
                 int searchY = topY;
-                while (state.isAir() && searchY > level.getMinY()) {
+                while (state.isAir() && searchY > minY) {
                     --searchY;
                     mpos.set(baseX + lx, searchY, baseZ + lz);
                     state = chunk.getBlockState(mpos);
@@ -225,9 +360,9 @@ public final class ChunkCaptureManager {
             }
         }
 
-        // Build per-chunk deduplicated blockstate palette and non-empty 16x16x16 sections
+        // Build per-chunk deduplicated blockstate palette using the global BlockState->String cache
         List<String> palette = new ArrayList<>();
-        Map<BlockState, Integer> stateToIndex = new HashMap<>();
+        Map<BlockState, Integer> stateToIndex = new HashMap<>(64);
         palette.add("minecraft:air");
 
         List<OtsChunksFormat.SavedSection> savedSections = new ArrayList<>();
@@ -257,7 +392,7 @@ public final class ChunkCaptureManager {
                             if (nextIdx >= 65536) {
                                 existing = 0;
                             } else {
-                                palette.add(formatBlockState(state));
+                                palette.add(getCachedBlockStateName(state));
                                 stateToIndex.put(state, nextIdx);
                                 existing = nextIdx;
                             }
@@ -272,6 +407,16 @@ public final class ChunkCaptureManager {
         }
 
         return new OtsChunksFormat.SavedChunk(cx, cz, preview, palette, savedSections);
+    }
+
+    private String getCachedBlockStateName(BlockState state) {
+        String cached = this.blockStateNameCache.get(state);
+        if (cached != null) {
+            return cached;
+        }
+        String formatted = formatBlockState(state);
+        this.blockStateNameCache.put(state, formatted);
+        return formatted;
     }
 
     private static String formatBlockState(BlockState state) {
@@ -304,14 +449,25 @@ public final class ChunkCaptureManager {
         ensureLoaded();
         int removed = 0;
         for (Long key : keys) {
-            if (this.session.chunks.remove(key) != null) {
+            OtsChunksFormat.SavedChunk prev = this.session.chunks.remove(key);
+            if (prev != null) {
                 ++removed;
+                long rKey = packRegionKey(Math.floorDiv(prev.chunkX, REGION_CHUNKS), Math.floorDiv(prev.chunkZ, REGION_CHUNKS));
+                List<OtsChunksFormat.SavedChunk> list = this.chunksByRegion.get(rKey);
+                if (list != null) {
+                    list.remove(prev);
+                    if (list.isEmpty()) {
+                        this.chunksByRegion.remove(rKey);
+                    }
+                }
+                this.dirtyRegionKeys.add(rKey);
             }
         }
         if (removed > 0) {
+            ++this.mapRevision;
             this.dirty = true;
             this.dirtySinceSave += removed;
-            saveNow(Minecraft.getInstance());
+            saveAsync(Minecraft.getInstance(), true);
         }
         return removed;
     }
@@ -319,28 +475,64 @@ public final class ChunkCaptureManager {
     public void clearAll() {
         ensureLoaded();
         this.session.chunks.clear();
+        rebuildRegionIndex();
         this.dirty = true;
-        saveNow(Minecraft.getInstance());
+        saveAsync(Minecraft.getInstance(), true);
+    }
+
+    /**
+     * Snapshots current session chunks on the caller (main) thread and writes gzipped
+     * `.otschunks` completely off-thread so gameplay never freezes during autosaves.
+     */
+    public void saveAsync(Minecraft client, boolean forceFollowUp) {
+        ensureLoaded();
+        if (!this.saveInFlight.compareAndSet(false, true)) {
+            if (forceFollowUp) {
+                this.saveRequestedWhileBusy.set(true);
+            }
+            return;
+        }
+        dispatchSnapshotSave(client);
+    }
+
+    private void dispatchSnapshotSave(Minecraft client) {
+        final OtsChunksFormat.SessionData snapshot = new OtsChunksFormat.SessionData();
+        snapshot.dimension = this.session.dimension;
+        snapshot.mcVersion = this.session.mcVersion;
+        snapshot.minY = this.session.minY;
+        snapshot.maxY = this.session.maxY;
+        snapshot.chunks.putAll(this.session.chunks);
+
+        final int chunkCount = snapshot.chunks.size();
+        final Path file = getArchiveFile();
+        this.dirty = false;
+        this.dirtySinceSave = 0;
+        this.lastSaveTick = this.tickCounter;
+        this.lastStatusMessage = "Saving " + chunkCount + " ch...";
+
+        this.lastSaveFuture = this.saveExecutor.submit(() -> {
+            try {
+                OtsChunksFormat.save(file, snapshot);
+                long sizeKb = Math.max(1L, Files.size(file) / 1024L);
+                this.lastStatusMessage = "Saved " + chunkCount + " ch (" + sizeKb + " KB) → capture.otschunks";
+            } catch (IOException e) {
+                this.dirty = true;
+                this.lastStatusMessage = "Save error: " + e.getMessage();
+                if (client != null) {
+                    client.execute(() -> notifyActionBar(client, "§c[OTS] Ошибка сохранения: " + e.getMessage()));
+                }
+            } finally {
+                this.saveInFlight.set(false);
+                if (this.saveRequestedWhileBusy.compareAndSet(true, false) && client != null) {
+                    client.execute(() -> saveAsync(client, false));
+                }
+            }
+        });
     }
 
     public boolean saveNow(Minecraft client) {
-        ensureLoaded();
-        Path file = getArchiveFile();
-        try {
-            OtsChunksFormat.save(file, this.session);
-            this.dirty = false;
-            this.dirtySinceSave = 0;
-            this.lastSaveTick = this.tickCounter;
-            long sizeKb = Math.max(1L, Files.size(file) / 1024L);
-            this.lastStatusMessage = "Saved " + this.session.chunks.size() + " ch (" + sizeKb + " KB) → capture.otschunks";
-            return true;
-        } catch (IOException e) {
-            this.lastStatusMessage = "Save error: " + e.getMessage();
-            if (client != null) {
-                notifyActionBar(client, "§c[OTS] Ошибка сохранения: " + e.getMessage());
-            }
-            return false;
-        }
+        saveAsync(client, true);
+        return true;
     }
 
     public void openFolder() {

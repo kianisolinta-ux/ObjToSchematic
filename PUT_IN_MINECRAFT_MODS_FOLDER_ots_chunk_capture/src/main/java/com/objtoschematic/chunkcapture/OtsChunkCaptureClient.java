@@ -11,8 +11,8 @@ import net.minecraft.resources.Identifier;
 
 /**
  * Fabric client entrypoint registering two keybinds:
- * - K: Toggle capturing loaded chunks around the player into capture.otschunks
- * - M: Open interactive top-down map to select, delete, and save chunks
+ * - , (RU: б): Toggle capturing loaded chunks around the player into capture.otschunks
+ * - . (EN: . / RU: ю): Open interactive top-down map to select, delete, and save chunks
  */
 public final class OtsChunkCaptureClient implements ClientModInitializer {
     private static final KeyMapping.Category CATEGORY =
@@ -26,14 +26,14 @@ public final class OtsChunkCaptureClient implements ClientModInitializer {
         toggleRecordKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.otschunkcapture.toggle_record",
                 InputConstants.Type.KEYBOARD,
-                InputConstants.KEY_K,
+                InputConstants.KEY_COMMA,
                 CATEGORY
         ));
 
         openMapKey = KeyMappingHelper.registerKeyMapping(new KeyMapping(
                 "key.otschunkcapture.open_map",
                 InputConstants.Type.KEYBOARD,
-                InputConstants.KEY_M,
+                InputConstants.KEY_PERIOD,
                 CATEGORY
         ));
 

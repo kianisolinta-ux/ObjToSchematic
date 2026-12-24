@@ -72,7 +72,6 @@ function ensureAtlasImageLoaded(): void {
     }
     _atlasLoadStarted = true;
     const img = new Image();
-    img.crossOrigin = 'anonymous';
     img.onload = () => {
         _atlasImage = img;
         _atlasReady = true;

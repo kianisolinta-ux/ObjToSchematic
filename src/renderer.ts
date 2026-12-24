@@ -483,7 +483,6 @@ export class Renderer {
         this._atlasTexture = twgl.createTexture(this._gl, {
             src: textureSrc,
             mag: this._gl.NEAREST,
-            crossOrigin: 'anonymous',
         }, (err) => {
             if (err) {
                 LOG_ERROR(`Atlas texture load error: ${err}`);
@@ -509,7 +508,6 @@ export class Renderer {
             min: this._gl.NEAREST,
             wrapS: this._gl.CLAMP_TO_EDGE,
             wrapT: this._gl.CLAMP_TO_EDGE,
-            crossOrigin: 'anonymous',
         }, (err) => {
             if (err) {
                 LOG_ERROR(`Torch texture load error: ${err}`);
@@ -1259,7 +1257,6 @@ export class Renderer {
                 this._atlasTexture = twgl.createTexture(this._gl, {
                     src: textureSrc,
                     mag: this._gl.NEAREST,
-                    crossOrigin: 'anonymous',
                 }, (err) => {
                     if (err) {
                         LOG_ERROR(`Atlas texture load error: ${err}`);
