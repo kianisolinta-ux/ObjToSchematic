@@ -10,6 +10,7 @@ import { exportMeshToGlb } from './exporters/glb_exporter';
 import { ImporterFactor } from './importers/importers';
 import { LOC, Localiser } from './localiser';
 import { Mesh } from './mesh';
+import { countUnsupportedBlocksForVersion, getMinecraftDataVersion, resolveMinecraftVersion } from './minecraft_versions';
 import { ProgressManager, TTaskHandle } from './progress';
 import { StatusHandler } from './status';
 import { AppError, ASSERT } from './util/error_util';
@@ -536,8 +537,28 @@ export class WorkerClient {
     public export(params: ExportParams.Input): ExportParams.Output {
         ASSERT(this._loadedBlockMesh !== undefined);
 
+        const targetVersion = resolveMinecraftVersion(params.minecraftVersion);
+        const dataVersion = getMinecraftDataVersion(targetVersion);
+        if (targetVersion === '26.3' && (params.exporter === 'litematic' || params.exporter === 'schem' || params.exporter === 'nbt')) {
+            const unsupported = countUnsupportedBlocksForVersion(
+                this._loadedBlockMesh.getBlocks().map((b) => b.blockInfo.name),
+                targetVersion,
+            );
+            if (unsupported.count > 0) {
+                StatusHandler.warning(LOC('export.unsupported_mc_version_blocks', {
+                    count: unsupported.count,
+                    unique: unsupported.unique.length,
+                    version: targetVersion,
+                }));
+            }
+        }
+
         const exporter: IExporter = ExporterFactory.GetExporter(params.exporter);
-        const options = params.exporter === 'litematic' ? params.litematicOptions : undefined;
+        const options = params.exporter === 'litematic' ?
+            { ...params.litematicOptions, minecraftVersion: targetVersion, dataVersion } :
+            (params.exporter === 'schem' || params.exporter === 'nbt') ?
+                { minecraftVersion: targetVersion, dataVersion } :
+                undefined;
         const files = exporter.export(this._loadedBlockMesh, options);
 
         return {

@@ -7,6 +7,7 @@ set "GRADLE_URL=https://services.gradle.org/distributions/gradle-9.9.4-bin.zip"
 set "TOOLS_DIR=%~dp0tools"
 set "JDK_DIR="
 set "GRADLE_BAT="
+set "TARGET_MC=%~1"
 
 echo Checking "tools" folder for Java 25 and Gradle 9...
 if exist "%TOOLS_DIR%" (
@@ -52,11 +53,26 @@ echo Found JAVA_HOME:  %JAVA_HOME%
 echo Found GRADLE_BAT: %GRADLE_BAT%
 echo.
 
-call "%GRADLE_BAT%" build
-if errorlevel 1 (
-    pause
-    exit /b 1
+if defined TARGET_MC (
+    echo Building for Minecraft %TARGET_MC%...
+    call "%GRADLE_BAT%" build -Pmc=%TARGET_MC%
+    if errorlevel 1 (
+        pause
+        exit /b 1
+    )
+) else (
+    echo Building for Minecraft 26.4.1 and 26.3...
+    call "%GRADLE_BAT%" build -Pmc=26.4.1
+    if errorlevel 1 (
+        pause
+        exit /b 1
+    )
+    call "%GRADLE_BAT%" build -Pmc=26.3
+    if errorlevel 1 (
+        pause
+        exit /b 1
+    )
 )
 echo.
-echo Done! Copy the JAR (without -sources) from build\libs\ into your Minecraft 26.4.1 mods\ folder.
+echo Done! Copy the matching JAR (without -sources) from build\libs\ into your Minecraft mods\ folder.
 pause

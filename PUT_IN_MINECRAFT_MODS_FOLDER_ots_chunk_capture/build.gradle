@@ -3,11 +3,42 @@ plugins {
     id 'maven-publish'
 }
 
-version = project.mod_version
+def targetMc = (project.findProperty('mc') ?: project.minecraft_version).toString()
+
+def mcConfigs = [
+    '26.4.1': [
+        mcVersion   : '26.4.1',
+        fabricApi   : '0.170.1+26.4.1',
+        mcRange     : '>=26.4 <26.5',
+        adapterDir  : 'src/mc26_4_1/java',
+    ],
+    '26.3': [
+        mcVersion   : '26.3',
+        fabricApi   : '0.170.0+26.3',
+        mcRange     : '>=26.3 <26.4',
+        adapterDir  : 'src/mc26_3/java',
+    ],
+]
+
+if (!mcConfigs.containsKey(targetMc)) {
+    throw new GradleException("Unsupported -Pmc=${targetMc}. Supported: ${mcConfigs.keySet().join(', ')}")
+}
+
+def cfg = mcConfigs[targetMc]
+
+version = "${project.mod_version}+mc${cfg.mcVersion}"
 group = project.maven_group
 
 base {
     archivesName = project.archives_base_name
+}
+
+sourceSets {
+    main {
+        java {
+            srcDirs = ['src/main/java', cfg.adapterDir]
+        }
+    }
 }
 
 repositories {
@@ -15,15 +46,16 @@ repositories {
 }
 
 dependencies {
-    minecraft "com.mojang:minecraft:${project.minecraft_version}"
+    minecraft "com.mojang:minecraft:${cfg.mcVersion}"
     implementation "net.fabricmc:fabric-loader:${project.loader_version}"
-    implementation "net.fabricmc.fabric-api:fabric-api:${project.fabric_version}"
+    implementation "net.fabricmc.fabric-api:fabric-api:${cfg.fabricApi}"
 }
 
 processResources {
     inputs.property "version", project.version
+    inputs.property "minecraft_range", cfg.mcRange
     filesMatching("fabric.mod.json") {
-        expand "version": project.version
+        expand "version": project.version, "minecraft_range": cfg.mcRange
     }
 }
 

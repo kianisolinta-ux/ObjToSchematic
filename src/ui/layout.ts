@@ -487,6 +487,7 @@ export class UI {
             components: {
                 'textureAtlas': new ComboboxComponent<string>()
                     .addItem({ displayLocKey: 'assign.components.vanilla', payload: 'mc-26.4.1' })
+                    .addItem({ displayLocKey: 'assign.components.vanilla_26_3', payload: 'mc-26.3' })
                     .setLabel('assign.components.texture_atlas')
                     .setShouldObeyGroupEnables(false),
                 'blockPalette': new PaletteComponent()
@@ -892,8 +893,20 @@ export class UI {
                         },
                     ])
                     .setLabel('export.components.exporter'),
+                'minecraftVersion': new ComboboxComponent<'26.4.1' | '26.3'>()
+                    .addItems([
+                        {
+                            displayLocKey: 'export.components.mc_26_4_1',
+                            payload: '26.4.1',
+                        },
+                        {
+                            displayLocKey: 'export.components.mc_26_3',
+                            payload: '26.3',
+                        },
+                    ])
+                    .setLabel('export.components.minecraft_version'),
             },
-            componentOrder: ['structureName', 'export'],
+            componentOrder: ['structureName', 'minecraftVersion', 'export'],
             execButton: new ButtonComponent()
                 .setLabel(LOC('export.button'))
                 .setOnClick(() => {

@@ -1,3 +1,4 @@
+import { DEFAULT_MINECRAFT_VERSION, getMinecraftDataVersion } from './minecraft_versions';
 
 export namespace AppConstants {
     export const FACES_PER_VOXEL = 6;
@@ -25,7 +26,7 @@ export namespace AppConstants {
         export const OCCLUSION = ComponentSize.OCCLUSION * COMPONENT_PER_SIZE_OFFSET;
     }
 
-    export const DATA_VERSION = 5141; // 26.4.1
+    export const DATA_VERSION = getMinecraftDataVersion(DEFAULT_MINECRAFT_VERSION); // 5141 (26.4.1)
 }
 
 export class AppRuntimeConstants {

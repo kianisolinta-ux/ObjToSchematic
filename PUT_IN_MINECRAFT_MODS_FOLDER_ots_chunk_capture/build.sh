@@ -5,6 +5,7 @@ cd "$(dirname "$0")"
 TOOLS_DIR="$(pwd)/tools"
 JDK_URL="https://github.com/adoptium/temurin25-binaries/releases/download/jdk-25.0.5.1%2B2/OpenJDK25U-jdk_x64_linux_hotspot_25.0.5.1_2.tar.gz"
 GRADLE_URL="https://services.gradle.org/distributions/gradle-9.9.4-bin.zip"
+TARGET_MC="${1:-}"
 
 JDK_DIR="$(find "$TOOLS_DIR" -maxdepth 1 -type d -name 'jdk-25*' 2>/dev/null | head -n 1 || true)"
 GRADLE_BIN="$(find "$TOOLS_DIR" -maxdepth 3 -path '*/gradle-9*/bin/gradle' 2>/dev/null | head -n 1 || true)"
@@ -38,5 +39,10 @@ if [ -n "$JDK_DIR" ]; then
   export PATH="$JAVA_HOME/bin:$PATH"
 fi
 
-"$GRADLE_BIN" build
-echo "Done! Copy the JAR (without -sources) from build/libs/ into your Minecraft 26.4.1 mods/ folder."
+if [ -n "$TARGET_MC" ]; then
+  "$GRADLE_BIN" build -Pmc="$TARGET_MC"
+else
+  "$GRADLE_BIN" build -Pmc=26.4.1
+  "$GRADLE_BIN" build -Pmc=26.3
+fi
+echo "Done! Copy the matching JAR (without -sources) from build/libs/ into your Minecraft mods/ folder."

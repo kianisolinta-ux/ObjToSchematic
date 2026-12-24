@@ -16,14 +16,10 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.world.level.ChunkPos;
 
 /**
- * Interactive top-down map of all captured chunks stored in the single .otschunks archive.
- * - Left-click: toggle selection of a chunk
- * - Left-drag: rectangle multi-select chunks
- * - Right-drag / Middle-drag: pan map
- * - Mouse wheel: zoom in/out
- * - Delete / Backspace: delete selected chunks and persist to the single file
+ * Shared interactive top-down map screen logic for both Minecraft 26.3 and 26.4.1.
+ * Version-specific subclasses adapt only the Screen.extractRenderState signature.
  */
-public final class ChunkMapScreen extends Screen {
+abstract class ChunkMapScreenBase extends Screen {
     private static final int HEADER_HEIGHT = 28;
     private static final int FOOTER_HEIGHT = 54;
 
@@ -48,7 +44,7 @@ public final class ChunkMapScreen extends Screen {
     private Button recordButton;
     private String bannerText = "";
 
-    public ChunkMapScreen(Screen parent) {
+    ChunkMapScreenBase(Screen parent) {
         super(Component.translatable("screen.otschunkcapture.map_title"));
         this.parent = parent;
         ChunkCaptureManager.get().ensureLoaded();
@@ -186,11 +182,7 @@ public final class ChunkMapScreen extends Screen {
         return this.centerChunkZ + (sy - mapMidY) / this.pixelsPerChunk;
     }
 
-    @Override
-    public void extractRenderState(GuiGraphicsExtractor g) {
-        int mouseX = g.mouseX();
-        int mouseY = g.mouseY();
-
+    protected void renderMapContent(GuiGraphicsExtractor g, int mouseX, int mouseY) {
         // Dark background
         g.fill(0, 0, this.width, this.height, 0xFF14181F);
         g.fill(mapLeft(), mapTop(), this.width, mapBottom(), 0xFF0D1117);
@@ -247,8 +239,6 @@ public final class ChunkMapScreen extends Screen {
         if (this.recordButton != null) {
             this.recordButton.setMessage(getRecordButtonLabel());
         }
-
-        super.extractRenderState(g);
     }
 
     private void renderGrid(GuiGraphicsExtractor g) {
@@ -304,7 +294,6 @@ public final class ChunkMapScreen extends Screen {
                     }
                 }
             } else {
-                // Average color for zoomed-out view
                 int rSum = 0, gSum = 0, bSum = 0, count = 0;
                 for (int i = 0; i < OtsChunksFormat.PREVIEW_BYTES; i += 12) {
                     rSum += chunk.previewRgb[i] & 0xFF;
@@ -344,13 +333,14 @@ public final class ChunkMapScreen extends Screen {
         if (!isInsideMap(mouseX, mouseY)) {
             return false;
         }
-        if (event.isRightMouse() || event.isMiddleMouse()) {
+        int button = event.button();
+        if (button == InputConstants.MOUSE_BUTTON_RIGHT || button == InputConstants.MOUSE_BUTTON_MIDDLE) {
             this.panning = true;
             this.lastPanX = mouseX;
             this.lastPanY = mouseY;
             return true;
         }
-        if (event.isLeftMouse()) {
+        if (button == InputConstants.MOUSE_BUTTON_LEFT) {
             this.boxSelecting = true;
             this.boxStartX = mouseX;
             this.boxStartY = mouseY;
@@ -386,11 +376,12 @@ public final class ChunkMapScreen extends Screen {
     public boolean mouseReleased(MouseButtonEvent event) {
         double mouseX = event.x();
         double mouseY = event.y();
-        if (this.panning && (event.isRightMouse() || event.isMiddleMouse())) {
+        int button = event.button();
+        if (this.panning && (button == InputConstants.MOUSE_BUTTON_RIGHT || button == InputConstants.MOUSE_BUTTON_MIDDLE)) {
             this.panning = false;
             return true;
         }
-        if (this.boxSelecting && event.isLeftMouse()) {
+        if (this.boxSelecting && button == InputConstants.MOUSE_BUTTON_LEFT) {
             this.boxSelecting = false;
             double dist = Math.hypot(mouseX - this.boxStartX, mouseY - this.boxStartY);
             Map<Long, OtsChunksFormat.SavedChunk> chunks = ChunkCaptureManager.get().getSession().chunks;

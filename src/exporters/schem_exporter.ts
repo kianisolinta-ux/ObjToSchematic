@@ -2,6 +2,7 @@ import { NBT, TagType } from 'prismarine-nbt';
 
 import { BlockMesh } from '../block_mesh';
 import { AppConstants } from '../constants';
+import { getMinecraftDataVersion, TMinecraftTargetVersion } from '../minecraft_versions';
 import { AppUtil } from '../util';
 import { LOG } from '../util/log_util';
 import { MathUtil } from '../util/math_util';
@@ -19,7 +20,10 @@ export class SchemExporter extends IExporter {
         };
     }
 
-    public override export(blockMesh: BlockMesh): TStructureExport {
+    public override export(
+        blockMesh: BlockMesh,
+        options?: { minecraftVersion?: TMinecraftTargetVersion; dataVersion?: number },
+    ): TStructureExport {
         const bounds = blockMesh.getBounds();
         const sizeVector = bounds.getDimensions().add(1);
 
@@ -72,7 +76,10 @@ export class SchemExporter extends IExporter {
             name: 'Schematic',
             value: {
                 Version: { type: TagType.Int, value: SchemExporter.SCHEMA_VERSION },
-                DataVersion: { type: TagType.Int, value: AppConstants.DATA_VERSION },
+                DataVersion: {
+                    type: TagType.Int,
+                    value: options?.dataVersion ?? (options?.minecraftVersion ? getMinecraftDataVersion(options.minecraftVersion) : AppConstants.DATA_VERSION),
+                },
                 Width: { type: TagType.Short, value: sizeVector.x },
                 Height: { type: TagType.Short, value: sizeVector.y },
                 Length: { type: TagType.Short, value: sizeVector.z },

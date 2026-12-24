@@ -2,6 +2,7 @@ import { NBT, TagType } from 'prismarine-nbt';
 
 import { BlockMesh } from '../block_mesh';
 import { AppConstants } from '../constants';
+import { getMinecraftDataVersion, TMinecraftTargetVersion } from '../minecraft_versions';
 import { AppUtil } from '../util';
 import { ASSERT } from '../util/error_util';
 import { saveNBT } from '../util/nbt_util';
@@ -16,7 +17,13 @@ export class NBTExporter extends IExporter {
         };
     }
 
-    private _processChunk(blockMesh: BlockMesh, minOr: Vector3 | 'doNotConstrain', blockNameToIndex: Map<string, number>, palette: any) : Buffer {
+    private _processChunk(
+        blockMesh: BlockMesh,
+        minOr: Vector3 | 'doNotConstrain',
+        blockNameToIndex: Map<string, number>,
+        palette: any,
+        dataVersion: number,
+    ) : Buffer {
         const constrainToChunkSize = minOr !== 'doNotConstrain';
         const totalBounds = blockMesh.getBounds();
         const min = constrainToChunkSize ? minOr as Vector3 : totalBounds.min;
@@ -60,7 +67,7 @@ export class NBTExporter extends IExporter {
             value: {
                 DataVersion: {
                     type: TagType.Int,
-                    value: AppConstants.DATA_VERSION,
+                    value: dataVersion,
                 },
                 size: {
                     type: TagType.List,
@@ -89,7 +96,11 @@ export class NBTExporter extends IExporter {
         return saveNBT(nbt);
     }
 
-    public override export(blockMesh: BlockMesh) {
+    public override export(
+        blockMesh: BlockMesh,
+        options?: { minecraftVersion?: TMinecraftTargetVersion; dataVersion?: number },
+    ) {
+        const dataVersion = options?.dataVersion ?? (options?.minecraftVersion ? getMinecraftDataVersion(options.minecraftVersion) : AppConstants.DATA_VERSION);
         const bounds = blockMesh.getBounds();
         /*
         const sizeVector = bounds.getDimensions().add(1);
@@ -149,13 +160,13 @@ export class NBTExporter extends IExporter {
         for (let x = bounds.min.x; x <= bounds.max.x; x += 48) {
             for (let y = bounds.min.y; y <= bounds.max.y; y += 48) {
                 for (let z = bounds.min.z; z <= bounds.max.z; z += 48) {
-                    const buffer = this._processChunk(blockMesh, new Vector3(x, y, z), blockNameToIndex, palette);
+                    const buffer = this._processChunk(blockMesh, new Vector3(x, y, z), blockNameToIndex, palette, dataVersion);
                     regions.push({ content: buffer, name: `x${x - bounds.min.x}_y${y - bounds.min.y}_z${z - bounds.min.z}` });
                 }
             }
         }
 
-        const full_region_buffer = this._processChunk(blockMesh, 'doNotConstrain', blockNameToIndex, palette);
+        const full_region_buffer = this._processChunk(blockMesh, 'doNotConstrain', blockNameToIndex, palette, dataVersion);
         regions.push({ content: full_region_buffer, name: `full` });
         
 

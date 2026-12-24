@@ -20,6 +20,7 @@ import { AppRuntimeConstants } from './constants';
 import { Ditherer } from './dither';
 import { BlockMeshLighting } from './lighting';
 import { LOC } from './localiser';
+import { filterBlockNamesForMinecraftVersion, getMinecraftVersionFromAtlasId } from './minecraft_versions';
 import { buildMonochromeStateLookup, evaluateVoxelMonochromeWhite, IMonochromeAssignSnapshot } from './monochrome_patterns';
 import { Palette } from './palette';
 import {
@@ -690,9 +691,13 @@ export class BlockMesh {
             rawPalette.length >= PALETTE_ALL_RELEASE.length - 5 ||
             flammabilityFilter !== 'all';
 
+        const targetVersion = getMinecraftVersionFromAtlasId(blockMeshParams.textureAtlas);
         let allowedNames: string[] | undefined;
         if (isDefaultFullPalette) {
-            let pool = getAllOpaqueFullAtlasBlocks(this._atlas).map((b) => b.name);
+            let pool = filterBlockNamesForMinecraftVersion(
+                getAllOpaqueFullAtlasBlocks(this._atlas).map((b) => b.name),
+                targetVersion,
+            );
             if (flammabilityFilter === 'flammable') {
                 pool = pool.filter(isFlammableMinecraftBlock);
             } else if (flammabilityFilter === 'non-flammable') {
@@ -700,13 +705,16 @@ export class BlockMesh {
             }
             if (materialFilter !== 'all') {
                 allowedNames = filterBlockNamesByMaterialStyle(pool, materialFilter);
-            } else if (flammabilityFilter !== 'all') {
+            } else if (flammabilityFilter !== 'all' || targetVersion !== '26.4.1') {
                 allowedNames = pool;
             } else {
                 allowedNames = undefined;
             }
         } else {
-            allowedNames = filterBlockNamesByMaterialStyle(rawPalette, materialFilter);
+            allowedNames = filterBlockNamesForMinecraftVersion(
+                filterBlockNamesByMaterialStyle(rawPalette, materialFilter),
+                targetVersion,
+            );
         }
 
         const familiesRaw = buildSlabStairFamilies(this._atlas, allowedNames);
@@ -972,13 +980,17 @@ export class BlockMesh {
             return;
         }
 
+        const targetVersion = getMinecraftVersionFromAtlasId(blockMeshParams.textureAtlas);
         const palette = Palette.create();
         const rawPaletteBlocks = blockMeshParams.blockPalette.length === 0 ?
             PALETTE_ALL_RELEASE :
             blockMeshParams.blockPalette;
-        const materialFilteredBlocks = filterBlockNamesByMaterialStyle(
-            rawPaletteBlocks,
-            blockMeshParams.materialFilter ?? 'all',
+        const materialFilteredBlocks = filterBlockNamesForMinecraftVersion(
+            filterBlockNamesByMaterialStyle(
+                rawPaletteBlocks,
+                blockMeshParams.materialFilter ?? 'all',
+            ),
+            targetVersion,
         );
         palette.add(materialFilteredBlocks);
         ASSERT(palette !== undefined, 'Could not load palette');

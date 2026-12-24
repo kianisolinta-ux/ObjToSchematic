@@ -1157,6 +1157,7 @@ export class AppContext {
                 action: 'Export',
                 params: {
                     exporter: components.export.getValue(),
+                    minecraftVersion: components.minecraftVersion.getValue(),
                     litematicOptions: {
                         name: structureName,
                         regionName: structureName,

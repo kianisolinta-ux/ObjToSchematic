@@ -49,7 +49,7 @@ export class HeaderComponent extends BaseComponent<HTMLDivElement> {
                                 </button>
                             </div>
                             <div class="row-item subtitle">
-                                ${AppConfig.Get.getVersionString()} • Minecraft ${AppConfig.Get.MINECRAFT_VERSION}
+                                ${AppConfig.Get.getVersionString()} • Minecraft ${AppConfig.Get.MINECRAFT_VERSION} / 26.3
                             </div>
                         </div>
                     </div>

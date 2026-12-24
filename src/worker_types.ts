@@ -9,6 +9,7 @@ import { TExporters } from './exporters/exporters';
 import { LitematicExportOptions } from './exporters/litematic_exporter';
 import { MaterialMap } from './mesh';
 import { MeshRepairStats } from './mesh_repair';
+import { TMinecraftTargetVersion } from './minecraft_versions';
 import { IMonochromeAssignSnapshot } from './monochrome_patterns';
 import { ISceneLightingBakeParams } from './scene_lights';
 import { TMessage } from './ui/console';
@@ -325,6 +326,7 @@ export namespace PreviewParams {
 export namespace ExportParams {
     export type Input = {
         exporter: TExporters,
+        minecraftVersion?: TMinecraftTargetVersion,
         litematicOptions?: LitematicExportOptions,
     }
 

@@ -3,6 +3,7 @@ import { NBT, TagType } from 'prismarine-nbt';
 import { BlockMesh } from '../block_mesh';
 import { AppConstants } from '../constants';
 import { ceilToNearest } from '../math';
+import { getMinecraftDataVersion, TMinecraftTargetVersion } from '../minecraft_versions';
 import { AppTypes, AppUtil } from '../util';
 import { ASSERT } from '../util/error_util';
 import { saveNBT } from '../util/nbt_util';
@@ -28,6 +29,8 @@ export interface LitematicExportOptions {
     timestampMs?: number;
     anchor?: TLitematicAnchor;
     rotationY?: TLitematicRotationY;
+    minecraftVersion?: TMinecraftTargetVersion;
+    dataVersion?: number;
 }
 
 export class Litematic extends IExporter {
@@ -300,7 +303,10 @@ export class Litematic extends IExporter {
                         },
                     },
                 },
-                MinecraftDataVersion: { type: TagType.Int, value: AppConstants.DATA_VERSION },
+                MinecraftDataVersion: {
+                    type: TagType.Int,
+                    value: options?.dataVersion ?? (options?.minecraftVersion ? getMinecraftDataVersion(options.minecraftVersion) : AppConstants.DATA_VERSION),
+                },
                 SubVersion: { type: TagType.Int, value: 1 },
                 Version: { type: TagType.Int, value: 7 },
             },

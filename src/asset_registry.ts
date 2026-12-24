@@ -94,14 +94,14 @@ function normalizeId(rawId: string): string {
 }
 
 export function resolveTextureAtlasId(rawAtlasId?: string): string {
-    if (!rawAtlasId || rawAtlasId === 'vanilla' || rawAtlasId === DEFAULT_TEXTURE_ATLAS_ID) {
+    if (!rawAtlasId || rawAtlasId === 'vanilla' || rawAtlasId === DEFAULT_TEXTURE_ATLAS_ID || rawAtlasId === 'mc-26.3') {
         return DEFAULT_TEXTURE_ATLAS_ID;
     }
     return rawAtlasId;
 }
 
 export function getSupportedTextureAtlasIds(): string[] {
-    return [DEFAULT_TEXTURE_ATLAS_ID];
+    return [DEFAULT_TEXTURE_ATLAS_ID, 'mc-26.3'];
 }
 
 export function getSlabCatalog(): ReadonlyArray<ISlabCatalogEntry> {
