@@ -28,7 +28,13 @@
     "atlasSizePx": 1056,
     "slabsTotal": 106,
     "stairsTotal": 102,
-    "blockNamesTotal": 1369
+    "blockNamesTotal": 1369,
+    "fullBlockAtlasTiles": 1378,
+    "fullBlockAtlasSizePx": 684,
+    "compiledBlockstates": 1313,
+    "compiledModels": 2646,
+    "entityAtlasTiles": 178,
+    "entityAtlasSizePx": 252
   },
   "systemBlocksSample": [
     "air",
@@ -55,6 +61,18 @@
     "atlases": "res/minecraft/atlases/",
     "assets": "res/minecraft/assets/",
     "catalog": "res/minecraft/catalog/",
-    "legacyBlockIds": "res/block_ids.ts"
+    "legacyBlockIds": "res/block_ids.ts",
+    "fullBlocksPng": "res/minecraft/atlases/full_blocks.png",
+    "mcModelsAtlas": "res/minecraft/atlases/mc_models.atlas",
+    "entitiesAtlasPng": "res/minecraft/atlases/entities_atlas.png",
+    "entitiesAtlas": "res/minecraft/atlases/entities.atlas",
+    "mc26_3Compat": "res/minecraft/archive/mc-26.3-compat/"
+  },
+  "mc26_3Compat": {
+    "sharedWith": "26.4.1",
+    "notes": "Verified against official Mojang 26.3 client.jar: 0 missing textures/blockstates; only models/block/cube_top.json was removed in 26.4.1 and is preserved in archive/mc-26.3-compat/.",
+    "removedIn26_4_1": [
+      "models/block/cube_top.json"
+    ]
   }
 }

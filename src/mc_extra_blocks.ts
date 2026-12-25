@@ -67,9 +67,9 @@ let cachedTexIndexByName: Map<string, number> | null = null;
 
 function getPack(): ICompiledModelPack {
     if (!cachedPack) {
-        const rawText = typeof MC_MODELS_RAW === 'string'
-            ? MC_MODELS_RAW
-            : JSON.stringify(MC_MODELS_RAW);
+        const rawText = typeof MC_MODELS_RAW === 'string' ?
+            MC_MODELS_RAW :
+            JSON.stringify(MC_MODELS_RAW);
         cachedPack = JSON.parse(rawText) as ICompiledModelPack;
         cachedTexIndexByName = new Map<string, number>();
         for (let i = 0; i < cachedPack.textures.length; ++i) {
@@ -422,22 +422,28 @@ function getSpecialBlockElements(shortName: string, props: Record<string, string
         return [mkBox(0, 0, 0, 16, 14.5, 16, { all: tex })];
     }
 
-    if (shortName === 'chest' || shortName === 'trapped_chest' || shortName === 'ender_chest' || shortName.endsWith('_copper_chest')) {
-        const prefix = shortName === 'trapped_chest'
-            ? 'special/trapped_chest'
-            : shortName === 'ender_chest'
-                ? 'special/ender_chest'
-                : 'special/chest';
-        const top = getTexIdx(`${prefix}_top`);
-        const side = getTexIdx(`${prefix}_side`);
-        const front = getTexIdx(`${prefix}_front`);
+    if (shortName === 'chest' || shortName === 'trapped_chest' || shortName === 'ender_chest' || shortName.endsWith('_copper_chest') || shortName === 'copper_chest') {
+        let prefix = 'special/chest';
+        if (shortName === 'trapped_chest') prefix = 'special/trapped_chest';
+        else if (shortName === 'ender_chest') prefix = 'special/ender_chest';
+        else if (shortName === 'oxidized_copper_chest') prefix = 'special/oxidized_copper_chest';
+        else if (shortName === 'weathered_copper_chest') prefix = 'special/weathered_copper_chest';
+        else if (shortName === 'exposed_copper_chest') prefix = 'special/exposed_copper_chest';
+        else if (shortName === 'copper_chest' || shortName.endsWith('_copper_chest')) prefix = 'special/copper_chest';
         const fallback = getTexIdx('block/oak_planks');
-        const t = top >= 0 ? top : fallback;
-        const s = side >= 0 ? side : fallback;
-        const f = front >= 0 ? front : s;
+        const t = getTexIdx(`${prefix}_top`) >= 0 ? getTexIdx(`${prefix}_top`) : fallback;
+        const s = getTexIdx(`${prefix}_side`) >= 0 ? getTexIdx(`${prefix}_side`) : fallback;
+        const f = getTexIdx(`${prefix}_front`) >= 0 ? getTexIdx(`${prefix}_front`) : s;
+        const ls = getTexIdx(`${prefix}_lid_side`) >= 0 ? getTexIdx(`${prefix}_lid_side`) : s;
+        const lf = getTexIdx(`${prefix}_lid_front`) >= 0 ? getTexIdx(`${prefix}_lid_front`) : f;
+        const latchTex = getTexIdx('block/iron_block') >= 0 ? getTexIdx('block/iron_block') : s;
         return [
-            mkBox(1, 0, 1, 15, 14, 15, { up: t, down: t, north: f, south: s, west: s, east: s }),
-            mkBox(7, 7, 0, 9, 11, 1, { all: getTexIdx('block/iron_block') >= 0 ? getTexIdx('block/iron_block') : s }),
+            // Base
+            mkBox(1, 0, 1, 15, 10, 15, { up: t, down: t, north: f, south: s, west: s, east: s }),
+            // Lid
+            mkBox(1, 10, 1, 15, 14, 15, { up: t, down: t, north: lf, south: ls, west: ls, east: ls }),
+            // Latch
+            mkBox(7, 7, 0, 9, 11, 1, { all: latchTex }),
         ];
     }
 
@@ -699,19 +705,78 @@ export function buildMcExtraBlocksMesh(records: ReadonlyArray<IBlockRecordInput>
     const blockPositions: number[] = [];
     const indices: number[] = [];
 
-    let emittedBlocks = 0;
+    const posKey = (x: number, y: number, z: number) => `${x},${y},${z}`;
+    const liquidByPos = new Map<string, 'water' | 'lava'>();
+    const isWaterName = (s: string) => s === 'water' || s === 'bubble_column';
+    const isTranslucentExtra = (s: string) =>
+        isWaterName(s) ||
+        s === 'lava' ||
+        s === 'ice' ||
+        s === 'tinted_glass' ||
+        s.endsWith('_stained_glass') ||
+        s.endsWith('_stained_glass_pane') ||
+        s === 'slime_block' ||
+        s === 'honey_block' ||
+        s === 'nether_portal';
 
+    // Pre-index liquid positions so internal faces between adjacent water/lava blocks are culled cleanly
+    const solidOrder: number[] = [];
+    const translucentOrder: number[] = [];
+    const parsedMeta: Array<{ shortName: string; props: Record<string, string> }> = new Array(records.length);
     for (let r = 0; r < records.length; ++r) {
         const rec = records[r];
-        const { shortName, props } = parseBlockStateString(rec.blockName);
-        if (INVISIBLE_BLOCKS.has(shortName)) {
+        const meta = parseBlockStateString(rec.blockName);
+        parsedMeta[r] = meta;
+        if (INVISIBLE_BLOCKS.has(meta.shortName)) {
             continue;
         }
+        if (isWaterName(meta.shortName)) {
+            liquidByPos.set(posKey(rec.x, rec.y, rec.z), 'water');
+        } else if (meta.shortName === 'lava') {
+            liquidByPos.set(posKey(rec.x, rec.y, rec.z), 'lava');
+        }
+        if (isTranslucentExtra(meta.shortName)) {
+            translucentOrder.push(r);
+        } else {
+            solidOrder.push(r);
+        }
+    }
+
+    const DIR_OFFSETS: ReadonlyArray<[number, number, number]> = [
+        [0, -1, 0], // down
+        [0, 1, 0],  // up
+        [0, 0, -1], // north
+        [0, 0, 1],  // south
+        [-1, 0, 0], // west
+        [1, 0, 0],  // east
+    ];
+
+    const renderOrder = solidOrder.concat(translucentOrder);
+    let emittedBlocks = 0;
+
+    for (let oi = 0; oi < renderOrder.length; ++oi) {
+        const r = renderOrder[oi];
+        const rec = records[r];
+        const { shortName, props } = parsedMeta[r];
+        const liquidKind: 'water' | 'lava' | null = isWaterName(shortName) ? 'water' : (shortName === 'lava' ? 'lava' : null);
 
         const specialEls = getSpecialBlockElements(shortName, props);
         const modelInstances: Array<{ els: TCompiledElement[]; rx: number; ry: number }> = [];
 
         if (specialEls) {
+            if (liquidKind) {
+                const hasAbove = liquidByPos.get(posKey(rec.x, rec.y + 1, rec.z)) === liquidKind;
+                if (hasAbove) {
+                    // Extend vertical column cleanly to full block height so no seam appears
+                    for (let e = 0; e < specialEls.length; ++e) {
+                        specialEls[e] = [
+                            specialEls[e][0], specialEls[e][1], specialEls[e][2],
+                            specialEls[e][3], 16, specialEls[e][5],
+                            specialEls[e][6],
+                        ];
+                    }
+                }
+            }
             modelInstances.push({
                 els: specialEls,
                 rx: 0,
@@ -757,6 +822,12 @@ export function buildMcExtraBlocksMesh(records: ReadonlyArray<IBlockRecordInput>
                 for (let f = 0; f < faces.length; ++f) {
                     const face = faces[f];
                     const dirIdx = face[0];
+                    if (liquidKind) {
+                        const off = DIR_OFFSETS[dirIdx];
+                        if (liquidByPos.get(posKey(bx + off[0], by + off[1], bz + off[2])) === liquidKind) {
+                            continue;
+                        }
+                    }
                     const texIdx = face[1];
                     const texEntry = pack.textures[texIdx];
                     if (!texEntry) continue;
@@ -812,9 +883,9 @@ export function buildMcExtraBlocksMesh(records: ReadonlyArray<IBlockRecordInput>
                     const uvs = computeRotatedUvs(face[2], face[3], face[4], face[5], face[6]);
 
                     const tintIdx = face[7];
-                    const tint = shortName.endsWith('_banner') && tintIdx >= 0
-                        ? getBannerTint(shortName)
-                        : getBlockTint(shortName, props, tintIdx);
+                    const tint = shortName.endsWith('_banner') && tintIdx >= 0 ?
+                        getBannerTint(shortName) :
+                        getBlockTint(shortName, props, tintIdx);
 
                     const baseVert = positions.length / 3;
                     for (let c = 0; c < 4; ++c) {

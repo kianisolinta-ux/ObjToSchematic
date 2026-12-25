@@ -272,7 +272,10 @@ function computeAverageOpaqueHex(tile: Uint8ClampedArray): number {
 function tryPickEntityFaceRegion(png: PNG, id: string): { sx: number; sy: number; sw: number; sh: number } {
     const s = stripMcPrefix(id);
     // Standard MC UV layouts (64x64 or 64x32)
-    if (s === 'creeper' || s === 'zombie' || s === 'husk' || s === 'drowned' || s === 'skeleton' || s === 'stray' || s === 'wither_skeleton' || s === 'bogged' || s === 'enderman' || s === 'villager' || s === 'wandering_trader' || s === 'witch' || s === 'pillager' || s === 'evoker' || s === 'vindicator' || s === 'piglin' || s === 'zombified_piglin' || s === 'piglin_brute') {
+    if (s === 'villager' || s === 'wandering_trader' || s === 'witch' || s === 'pillager' || s === 'evoker' || s === 'vindicator' || s === 'illusioner') {
+        return { sx: 8, sy: 8, sw: 8, sh: 10 };
+    }
+    if (s === 'creeper' || s === 'zombie' || s === 'husk' || s === 'drowned' || s === 'skeleton' || s === 'stray' || s === 'wither_skeleton' || s === 'bogged' || s === 'enderman' || s === 'piglin' || s === 'zombified_piglin' || s === 'piglin_brute' || s === 'player') {
         return { sx: 8, sy: 8, sw: 8, sh: 8 };
     }
     if (s === 'cow' || s === 'mooshroom') return { sx: 6, sy: 6, sw: 8, sh: 8 };
@@ -284,10 +287,33 @@ function tryPickEntityFaceRegion(png: PNG, id: string): { sx: number; sy: number
     if (s === 'wolf') return { sx: 4, sy: 4, sw: 6, sh: 6 };
     if (s === 'bee') return { sx: 7, sy: 7, sw: 7, sh: 7 };
     if (s === 'spider' || s === 'cave_spider') return { sx: 40, sy: 12, sw: 8, sh: 8 };
-    if (s.includes('boat') || s.includes('raft')) return { sx: 0, sy: 0, sw: Math.min(32, png.width), sh: Math.min(32, png.height) };
-    // Generic safe crop from top-left non-empty region
-    const size = Math.min(16, png.width, png.height);
+    if (s === 'armor_stand') return { sx: 0, sy: 0, sw: 10, sh: 10 };
+    if (s.includes('boat') || s.includes('raft')) return { sx: 0, sy: 16, sw: Math.min(16, png.width), sh: Math.min(16, png.height) };
+    const size = Math.min(12, png.width, png.height);
     return { sx: 0, sy: 0, sw: size, sh: size };
+}
+
+function tryPickEntityBodyRegion(png: PNG, id: string): { sx: number; sy: number; sw: number; sh: number } {
+    const s = stripMcPrefix(id);
+    if (s === 'villager' || s === 'wandering_trader' || s === 'witch' || s === 'pillager' || s === 'evoker' || s === 'vindicator' || s === 'illusioner') {
+        return { sx: 22, sy: 26, sw: 8, sh: 12 };
+    }
+    if (s === 'creeper' || s === 'zombie' || s === 'husk' || s === 'drowned' || s === 'skeleton' || s === 'stray' || s === 'wither_skeleton' || s === 'bogged' || s === 'enderman' || s === 'piglin' || s === 'zombified_piglin' || s === 'piglin_brute' || s === 'player') {
+        return { sx: 20, sy: 20, sw: 8, sh: 12 };
+    }
+    if (s === 'cow' || s === 'mooshroom') return { sx: 30, sy: 14, sw: 12, sh: 10 };
+    if (s === 'pig') return { sx: 36, sy: 16, sw: 10, sh: 8 };
+    if (s === 'sheep') return { sx: 36, sy: 14, sw: 8, sh: 8 };
+    if (s === 'chicken') return { sx: 6, sy: 16, sw: 6, sh: 6 };
+    if (s === 'iron_golem') return { sx: 18, sy: 48, sw: 10, sh: 10 };
+    if (s === 'armor_stand') return { sx: 0, sy: 0, sw: 10, sh: 10 };
+    if (s.includes('boat') || s.includes('raft')) return { sx: 16, sy: 16, sw: Math.min(16, png.width), sh: Math.min(16, png.height) };
+    return {
+        sx: Math.min(20, Math.max(0, png.width - 12)),
+        sy: Math.min(20, Math.max(0, png.height - 12)),
+        sw: Math.min(12, png.width),
+        sh: Math.min(12, png.height),
+    };
 }
 
 function findBestNonEmptyRegion(png: PNG, preferred: { sx: number; sy: number; sw: number; sh: number }): { sx: number; sy: number; sw: number; sh: number } {
@@ -356,17 +382,24 @@ async function main() {
         texTiles.set(key, extractEntityTile16(png, sx, sy, sw, sh));
     };
 
-    // Chests (64x64 MC entity layout)
-    await addEntitySubTile('special/chest_top', 'entity/chest/normal.png', 14, 0, 14, 14);
-    await addEntitySubTile('special/chest_side', 'entity/chest/normal.png', 0, 33, 14, 10);
-    await addEntitySubTile('special/chest_front', 'entity/chest/normal.png', 14, 33, 14, 10);
-    await addEntitySubTile('special/trapped_chest_top', 'entity/chest/trapped.png', 14, 0, 14, 14);
-    await addEntitySubTile('special/trapped_chest_side', 'entity/chest/trapped.png', 0, 33, 14, 10);
-    await addEntitySubTile('special/trapped_chest_front', 'entity/chest/trapped.png', 14, 33, 14, 10);
-    await addEntitySubTile('special/ender_chest_top', 'entity/chest/ender.png', 14, 0, 14, 14);
-    await addEntitySubTile('special/ender_chest_side', 'entity/chest/ender.png', 0, 33, 14, 10);
-    await addEntitySubTile('special/ender_chest_front', 'entity/chest/ender.png', 14, 33, 14, 10);
-    // Bell & Decorated Pot & Conduit
+    // Chests (64x64 MC entity layout: (28,0,14,14) is outer lid top, (14,0,14,14) is dark inner wood)
+    const chestVariants: Array<[string, string]> = [
+        ['special/chest', 'entity/chest/normal.png'],
+        ['special/trapped_chest', 'entity/chest/trapped.png'],
+        ['special/ender_chest', 'entity/chest/ender.png'],
+        ['special/copper_chest', 'entity/chest/copper.png'],
+        ['special/exposed_copper_chest', 'entity/chest/copper_exposed.png'],
+        ['special/weathered_copper_chest', 'entity/chest/copper_weathered.png'],
+        ['special/oxidized_copper_chest', 'entity/chest/copper_oxidized.png'],
+    ];
+    for (const [keyPrefix, texRel] of chestVariants) {
+        await addEntitySubTile(`${keyPrefix}_top`, texRel, 28, 0, 14, 14);
+        await addEntitySubTile(`${keyPrefix}_side`, texRel, 0, 33, 14, 10);
+        await addEntitySubTile(`${keyPrefix}_front`, texRel, 14, 33, 14, 10);
+        await addEntitySubTile(`${keyPrefix}_lid_side`, texRel, 0, 14, 14, 5);
+        await addEntitySubTile(`${keyPrefix}_lid_front`, texRel, 14, 14, 14, 5);
+    }
+    // Bell & Decorated Pot & Conduit & Banner
     await addEntitySubTile('special/bell', 'entity/bell/bell_body.png', 6, 6, 8, 8);
     await addEntitySubTile('special/decorated_pot', 'entity/decorated_pot/decorated_pot_base.png', 0, 16, 16, 16);
     await addEntitySubTile('special/conduit', 'entity/conduit/base.png', 6, 6, 6, 6);
@@ -379,19 +412,7 @@ async function main() {
         const key = c ? `special/shulker_${c}` : 'special/shulker';
         await addEntitySubTile(key, `entity/shulker/${fname}`, 16, 16, 16, 16);
     }
-
-    // Beds (64x64)
-    const bedColors = ['white', 'orange', 'magenta', 'light_blue', 'yellow', 'lime', 'pink', 'gray', 'light_gray', 'cyan', 'purple', 'blue', 'brown', 'green', 'red', 'black'];
-    for (const c of bedColors) {
-        await addEntitySubTile(`special/bed_${c}_top`, `entity/bed/${c}.png`, 6, 6, 16, 16);
-        await addEntitySubTile(`special/bed_${c}_side`, `entity/bed/${c}.png`, 0, 6, 6, 16);
-    }
-
-    // Signs
-    const woodTypes = ['oak', 'spruce', 'birch', 'jungle', 'acacia', 'dark_oak', 'mangrove', 'cherry', 'pale_oak', 'bamboo', 'crimson', 'warped'];
-    for (const w of woodTypes) {
-        await addEntitySubTile(`special/sign_${w}`, `entity/signs/${w}.png`, 2, 2, 24, 12);
-    }
+    // Note: MC 26.4.1 beds and signs are native block models under assets/models/block/ & assets/textures/block/
 
     // Pack full_blocks.png
     const sortedTexKeys = Array.from(texTiles.keys()).sort();
@@ -648,8 +669,8 @@ async function main() {
         const shortId = stripMcPrefix(e.id);
         const exact = e.textures.find((t) =>
             !t.includes('_baby') && !t.includes('saddle') && !t.includes('collar') &&
-            !t.includes('armor') && !t.includes('eyes') && !t.includes('glow') &&
-            (t.endsWith(`/${shortId}.png`) || t.endsWith('/normal.png') || t.endsWith('/plains.png') || t.endsWith('/temperate.png') || t.endsWith('/red.png')),
+            !t.includes('armor') && !t.includes('eyes') && !t.includes('glow') && !t.includes('overlay') &&
+            (t.endsWith(`/${shortId}.png`) || t.endsWith(`/${shortId}_temperate.png`) || t.endsWith('/normal.png') || t.endsWith('/plains.png') || t.endsWith('/temperate.png') || t.endsWith('/red.png') || t.endsWith('/oak.png')),
         );
         if (exact) return exact;
         const nonAux = e.textures.find((t) => !t.includes('_baby') && !t.includes('eyes') && !t.includes('saddle') && !t.includes('armor'));
@@ -660,9 +681,9 @@ async function main() {
         const arch = pickEntityArchetype(ent.id);
         const primaryRel = pickPrimaryEntityTex(ent);
         let faceCol = -1;
-        let faceRow = -1;
+        const faceRow = -1;
         let bodyCol = -1;
-        let bodyRow = -1;
+        const bodyRow = -1;
         let color = arch.color;
 
         if (primaryRel) {
@@ -674,7 +695,8 @@ async function main() {
                     const pref = tryPickEntityFaceRegion(png, ent.id);
                     const faceReg = findBestNonEmptyRegion(png, pref);
                     const faceTile = extractEntityTile16(png, faceReg.sx, faceReg.sy, faceReg.sw, faceReg.sh);
-                    const bodyReg = findBestNonEmptyRegion(png, { sx: Math.min(20, Math.max(0, png.width - 12)), sy: Math.min(20, Math.max(0, png.height - 12)), sw: 12, sh: 12 });
+                    const bodyPref = tryPickEntityBodyRegion(png, ent.id);
+                    const bodyReg = findBestNonEmptyRegion(png, bodyPref);
                     const bodyTile = extractEntityTile16(png, bodyReg.sx, bodyReg.sy, bodyReg.sw, bodyReg.sh);
                     color = computeAverageOpaqueHex(bodyTile);
                     faceCol = entityTiles.length;

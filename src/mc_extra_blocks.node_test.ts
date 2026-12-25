@@ -92,6 +92,19 @@ test('MC 26.4.1 extra-blocks mesher emits valid 3D geometry, UVs, and tints for 
     // Invisible system blocks emit 0 geometry
     assert.equal(isInvisibleMcBlock('minecraft:barrier'), true);
     assert.equal(buildMcExtraBlocksMesh([{ x: 0, y: 0, z: 0, blockName: 'minecraft:barrier' }]), null);
+
+    // Adjacent water blocks cull internal shared face (2 blocks = 10 faces * 6 indices = 60, not 72)
+    const twoWater = buildMcExtraBlocksMesh([
+        { x: 0, y: 0, z: 0, blockName: 'minecraft:water[level=0]' },
+        { x: 1, y: 0, z: 0, blockName: 'minecraft:water[level=0]' },
+    ]);
+    assert.ok(twoWater);
+    assert.equal(twoWater.numElements, 60, 'Adjacent water blocks must cull their shared internal face');
+
+    // Chest emits 3 parts (base + lid + latch = 18 faces * 6 = 108 indices)
+    const chest = buildMcExtraBlocksMesh([{ x: 0, y: 0, z: 0, blockName: 'minecraft:chest[facing=north,type=single,waterlogged=false]' }]);
+    assert.ok(chest);
+    assert.equal(chest.numElements, 108, 'Chest must emit base, lid, and latch boxes');
 });
 
 test('MC 26.4.1 entities mesh builder emits textured 3D geometry for villager, cow, creeper, armor_stand, oak_boat', async () => {
@@ -108,4 +121,8 @@ test('MC 26.4.1 entities mesh builder emits textured 3D geometry for villager, c
     for (let k = 0; k < built.position.data.length; ++k) {
         assert.ok(Number.isFinite(built.position.data[k]));
     }
+    const stand = buildMcEntitiesMesh([{ id: 'minecraft:armor_stand', x: 0, y: 0, z: 0, yRot: 0, xRot: 0 }]);
+    assert.ok(stand && stand.numElements === 8 * 36, 'Armor stand must emit multi-part silhouette (8 boxes)');
+    const boat = buildMcEntitiesMesh([{ id: 'minecraft:oak_boat', x: 0, y: 0, z: 0, yRot: 0, xRot: 0 }]);
+    assert.ok(boat && boat.numElements === 5 * 36, 'Boat must emit open-hull silhouette (floor + 4 walls)');
 });

@@ -46,9 +46,9 @@ let cachedEntitiesPack: IEntityAtlasPack | null = null;
 
 function getEntitiesPack(): IEntityAtlasPack {
     if (!cachedEntitiesPack) {
-        const rawText = typeof ENTITIES_RAW === 'string'
-            ? ENTITIES_RAW
-            : JSON.stringify(ENTITIES_RAW);
+        const rawText = typeof ENTITIES_RAW === 'string' ?
+            ENTITIES_RAW :
+            JSON.stringify(ENTITIES_RAW);
         cachedEntitiesPack = JSON.parse(rawText) as IEntityAtlasPack;
     }
     return cachedEntitiesPack;
@@ -187,7 +187,23 @@ export function buildMcEntitiesMesh(entities: ReadonlyArray<IEntityRenderRecord>
         // Minecraft yaw=0 faces +Z (south), rotates clockwise around Y
         const yawRad = (-ent.yRot * Math.PI) / 180;
 
-        if (kind === 'villager' || kind === 'biped' || kind === 'armor_stand' || kind === 'golem') {
+        if (kind === 'armor_stand') {
+            const stoneBase: [number, number, number, number] = [0.62, 0.62, 0.62, 1.0];
+            // Stone base slab
+            emitBox(ent.x, ent.y, ent.z, yawRad, 0, 0, 0, 0.75, 0.08, 0.75, -1, -1, -1, -1, stoneBase);
+            // Legs
+            emitBox(ent.x, ent.y, ent.z, yawRad, -0.14, 0.08, 0, 0.12, 0.68, 0.12, -1, -1, bc, br, color);
+            emitBox(ent.x, ent.y, ent.z, yawRad, 0.14, 0.08, 0, 0.12, 0.68, 0.12, -1, -1, bc, br, color);
+            // Hip bar
+            emitBox(ent.x, ent.y, ent.z, yawRad, 0, 0.72, 0, 0.48, 0.1, 0.14, -1, -1, bc, br, color);
+            // Twin rib posts
+            emitBox(ent.x, ent.y, ent.z, yawRad, -0.14, 0.82, 0, 0.1, 0.48, 0.12, -1, -1, bc, br, color);
+            emitBox(ent.x, ent.y, ent.z, yawRad, 0.14, 0.82, 0, 0.1, 0.48, 0.12, -1, -1, bc, br, color);
+            // Shoulder crossbar
+            emitBox(ent.x, ent.y, ent.z, yawRad, 0, 1.28, 0, 0.75, 0.12, 0.16, -1, -1, bc, br, color);
+            // Neck / head post
+            emitBox(ent.x, ent.y, ent.z, yawRad, 0, 1.4, 0, 0.14, 0.42, 0.14, -1, -1, bc, br, color);
+        } else if (kind === 'villager' || kind === 'biped' || kind === 'golem') {
             const legH = h * 0.36;
             const bodyH = h * 0.38;
             const headSize = kind === 'golem' ? 0.5 : 0.48;
@@ -212,7 +228,18 @@ export function buildMcEntitiesMesh(entities: ReadonlyArray<IEntityRenderRecord>
             emitBox(ent.x, ent.y, ent.z, yawRad, 0, 0, 0, 0.5, 0.38, 0.45, -1, -1, bc, br, color);
             emitBox(ent.x, ent.y, ent.z, yawRad, 0, 0.38, 0, 0.48, 0.75, 0.28, -1, -1, bc, br, color);
             emitBox(ent.x, ent.y, ent.z, yawRad, 0, 1.13, 0, 0.5, 0.5, 0.5, fc, fr, bc, br, color);
-        } else if (kind === 'boat' || kind === 'minecart') {
+        } else if (kind === 'boat') {
+            const wall = 0.12;
+            const sideH = h;
+            // Hull floor
+            emitBox(ent.x, ent.y, ent.z, yawRad, 0, 0, 0, w, wall, d, bc, br, bc, br, color);
+            // Left / right walls
+            emitBox(ent.x, ent.y, ent.z, yawRad, -(w * 0.5 - wall * 0.5), wall, 0, wall, sideH - wall, d, bc, br, bc, br, color);
+            emitBox(ent.x, ent.y, ent.z, yawRad, w * 0.5 - wall * 0.5, wall, 0, wall, sideH - wall, d, bc, br, bc, br, color);
+            // Front / back walls
+            emitBox(ent.x, ent.y, ent.z, yawRad, 0, wall, d * 0.5 - wall * 0.5, w - wall * 2, sideH - wall, wall, bc, br, bc, br, color);
+            emitBox(ent.x, ent.y, ent.z, yawRad, 0, wall, -(d * 0.5 - wall * 0.5), w - wall * 2, sideH - wall, wall, bc, br, bc, br, color);
+        } else if (kind === 'minecart') {
             emitBox(ent.x, ent.y, ent.z, yawRad, 0, 0, 0, w, h, d, fc, fr, bc, br, color);
         } else if (kind === 'bird') {
             emitBox(ent.x, ent.y, ent.z, yawRad, 0, h * 0.25, 0, w, h * 0.45, d * 0.8, -1, -1, bc, br, color);

@@ -4498,13 +4498,13 @@ export class Renderer {
             }
         }
 
-        const opaqueMeshSource = (useMcExtra && extraRecords.length > 0)
-            ? blockMesh.createFilteredBlockView((bName) => {
+        const opaqueMeshSource = (useMcExtra && extraRecords.length > 0) ?
+            blockMesh.createFilteredBlockView((bName) => {
                 const bracketIdx = bName.indexOf('[');
                 const baseName = bracketIdx === -1 ? bName : bName.slice(0, bracketIdx);
                 return !shouldRenderAsMcExtraBlock(bName, atlasBlocks.has(baseName));
-            })
-            : blockMesh;
+            }) :
+            blockMesh;
 
         const chunks: Array<{
             buffer: twgl.BufferInfo;
@@ -4853,47 +4853,6 @@ export class Renderer {
                     gl.drawElements(gl.TRIANGLES, chunk.numElements, gl.UNSIGNED_INT, 0);
                 }
                 gl.disable(gl.CULL_FACE);
-
-                // Render real MC 26.4.1 extra/non-cube blocks (sugar cane, bamboo, buttons, levers, redstone, flowers, doors, fences, chests, beds, signs, water, leaves, etc.)
-                if (scene.extraBlocksBuffer && scene.extraBlocksBuffer.numElements > 0) {
-                    this._ensureFullBlocksTexture();
-                    const extraShader = ShaderManager.Get.mcExtraProgram;
-                    gl.useProgram(extraShader.program);
-                    gl.depthMask(true);
-                    gl.depthFunc(gl.LESS);
-                    gl.enable(gl.BLEND);
-                    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-                    disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
-                    twgl.setBuffersAndAttributes(gl, extraShader, scene.extraBlocksBuffer.buffer);
-                    twgl.setUniforms(extraShader, {
-                        u_worldViewProjection: wvp,
-                        u_voxelSize: scene.voxelSize,
-                        u_gridOffset: scene.gridOffset,
-                        u_sliceHeight: stage ? (activeStage > 0 ? 1e9 : stage.maxVisibleY) : 1e9,
-                        u_texture: this._fullBlocksTexture ?? this._atlasTexture,
-                    });
-                    gl.drawElements(gl.TRIANGLES, scene.extraBlocksBuffer.numElements, gl.UNSIGNED_INT, 0);
-                    gl.disable(gl.BLEND);
-                }
-
-                // Render captured entities/mobs using real MC 26.4.1 entity textures
-                if (scene.entitiesBuffer && scene.entitiesBuffer.numElements > 0) {
-                    this._ensureEntitiesTexture();
-                    const extraShader = ShaderManager.Get.mcExtraProgram;
-                    gl.useProgram(extraShader.program);
-                    gl.depthMask(true);
-                    gl.depthFunc(gl.LESS);
-                    disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
-                    twgl.setBuffersAndAttributes(gl, extraShader, scene.entitiesBuffer.buffer);
-                    twgl.setUniforms(extraShader, {
-                        u_worldViewProjection: wvp,
-                        u_voxelSize: scene.voxelSize,
-                        u_gridOffset: scene.gridOffset,
-                        u_sliceHeight: stage ? (activeStage > 0 ? 1e9 : stage.maxVisibleY) : 1e9,
-                        u_texture: this._entitiesTexture ?? this._atlasTexture,
-                    });
-                    gl.drawElements(gl.TRIANGLES, scene.entitiesBuffer.numElements, gl.UNSIGNED_INT, 0);
-                }
             } else if (scene.kind === 'blocks') {
                 gl.enable(gl.CULL_FACE);
                 const shader = ShaderManager.Get.blockProgram;
@@ -4954,6 +4913,47 @@ export class Renderer {
                     drawChunks(0);
                 }
                 gl.disable(gl.CULL_FACE);
+
+                // Render real MC 26.4.1 extra/non-cube blocks (sugar cane, bamboo, buttons, levers, redstone, flowers, doors, fences, chests, beds, signs, water, leaves, etc.)
+                if (scene.extraBlocksBuffer && scene.extraBlocksBuffer.numElements > 0) {
+                    this._ensureFullBlocksTexture();
+                    const extraShader = ShaderManager.Get.mcExtraProgram;
+                    gl.useProgram(extraShader.program);
+                    gl.depthMask(true);
+                    gl.depthFunc(gl.LESS);
+                    gl.enable(gl.BLEND);
+                    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+                    disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
+                    twgl.setBuffersAndAttributes(gl, extraShader, scene.extraBlocksBuffer.buffer);
+                    twgl.setUniforms(extraShader, {
+                        u_worldViewProjection: wvp,
+                        u_voxelSize: scene.voxelSize,
+                        u_gridOffset: scene.gridOffset,
+                        u_sliceHeight: stage ? (activeStage > 0 ? 1e9 : stage.maxVisibleY) : 1e9,
+                        u_texture: this._fullBlocksTexture ?? this._atlasTexture,
+                    });
+                    gl.drawElements(gl.TRIANGLES, scene.extraBlocksBuffer.numElements, gl.UNSIGNED_INT, 0);
+                    gl.disable(gl.BLEND);
+                }
+
+                // Render captured entities/mobs using real MC 26.4.1 entity textures
+                if (scene.entitiesBuffer && scene.entitiesBuffer.numElements > 0) {
+                    this._ensureEntitiesTexture();
+                    const extraShader = ShaderManager.Get.mcExtraProgram;
+                    gl.useProgram(extraShader.program);
+                    gl.depthMask(true);
+                    gl.depthFunc(gl.LESS);
+                    disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
+                    twgl.setBuffersAndAttributes(gl, extraShader, scene.entitiesBuffer.buffer);
+                    twgl.setUniforms(extraShader, {
+                        u_worldViewProjection: wvp,
+                        u_voxelSize: scene.voxelSize,
+                        u_gridOffset: scene.gridOffset,
+                        u_sliceHeight: stage ? (activeStage > 0 ? 1e9 : stage.maxVisibleY) : 1e9,
+                        u_texture: this._entitiesTexture ?? this._atlasTexture,
+                    });
+                    gl.drawElements(gl.TRIANGLES, scene.entitiesBuffer.numElements, gl.UNSIGNED_INT, 0);
+                }
             }
         }
 

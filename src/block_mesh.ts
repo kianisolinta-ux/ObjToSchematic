@@ -121,10 +121,6 @@ export class BlockMesh {
             blockMesh._lighting.dumpInfo();
         }
 
-        blockMesh.experimentalUseMcExtraModels = true;
-        if (entities && entities.length > 0) {
-            blockMesh.experimentalEntities = entities;
-        }
         return blockMesh;
     }
 
@@ -314,6 +310,10 @@ export class BlockMesh {
             blockMesh._blocksUsed.add(entry.blockInfo.name);
         }
 
+        blockMesh.experimentalUseMcExtraModels = true;
+        if (entities && entities.length > 0) {
+            blockMesh.experimentalEntities = entities;
+        }
         return blockMesh;
     }
 
