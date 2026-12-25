@@ -4848,7 +4848,7 @@ export class ExperimentalModeManager {
                 if (parsed.records.length === 0) {
                     throw new Error('Chunk archive contains no visible blocks');
                 }
-                const blockMesh = BlockMesh.createFromBlockRecords(parsed.records, 'mc-26.4.1');
+                const blockMesh = BlockMesh.createFromBlockRecords(parsed.records, 'mc-26.4.1', parsed.entities);
                 const chunkCount = parsed.archive.chunks.length;
                 const truncNote = parsed.truncated ? ' (capped)' : '';
                 const extraParts: string[] = [];

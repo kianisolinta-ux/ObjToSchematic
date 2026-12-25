@@ -1,0 +1,862 @@
+import MC_MODELS_RAW from '../res/minecraft/atlases/mc_models.atlas';
+
+type TCompiledFace = [
+    dirIdx: number,
+    texIdx: number,
+    u0: number,
+    v0: number,
+    u1: number,
+    v1: number,
+    uvRot: number,
+    tintIdx: number,
+];
+
+type TCompiledRot = [
+    mode: 0 | 1,
+    a0: number,
+    a1: number,
+    a2: number,
+    ox: number,
+    oy: number,
+    oz: number,
+];
+
+type TCompiledElement =
+    | [fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, faces: TCompiledFace[]]
+    | [fx: number, fy: number, fz: number, tx: number, ty: number, tz: number, faces: TCompiledFace[], rot: TCompiledRot];
+
+type TModelRef = [modelIdx: number, rx: number, ry: number, uvlock: 0 | 1];
+
+interface ICompiledBlockstate {
+    v?: Record<string, TModelRef[]>;
+    m?: Array<{ w?: unknown; a: TModelRef[] }>;
+}
+
+interface ICompiledModelPack {
+    formatVersion: number;
+    minecraftVersion: string;
+    grid: number;
+    tile: number;
+    pad: number;
+    cell: number;
+    textures: Array<[string, number, number]>;
+    models: TCompiledElement[][];
+    blockstates: Record<string, ICompiledBlockstate>;
+}
+
+export interface IMcExtraMeshBuffer {
+    position: { numComponents: 3; data: Float32Array };
+    normal: { numComponents: 3; data: Float32Array };
+    texcoord: { numComponents: 2; data: Float32Array };
+    tint: { numComponents: 4; data: Float32Array };
+    blockPosition: { numComponents: 3; data: Float32Array };
+    indices: { numComponents: 3; data: Uint32Array };
+    numElements: number;
+    blockCount: number;
+}
+
+export interface IBlockRecordInput {
+    x: number;
+    y: number;
+    z: number;
+    blockName: string;
+}
+
+let cachedPack: ICompiledModelPack | null = null;
+let cachedTexIndexByName: Map<string, number> | null = null;
+
+function getPack(): ICompiledModelPack {
+    if (!cachedPack) {
+        const rawText = typeof MC_MODELS_RAW === 'string'
+            ? MC_MODELS_RAW
+            : JSON.stringify(MC_MODELS_RAW);
+        cachedPack = JSON.parse(rawText) as ICompiledModelPack;
+        cachedTexIndexByName = new Map<string, number>();
+        for (let i = 0; i < cachedPack.textures.length; ++i) {
+            cachedTexIndexByName.set(cachedPack.textures[i][0], i);
+        }
+    }
+    return cachedPack;
+}
+
+function getTexIdx(name: string): number {
+    getPack();
+    return cachedTexIndexByName?.get(name) ?? -1;
+}
+
+const INVISIBLE_BLOCKS = new Set([
+    'air',
+    'cave_air',
+    'void_air',
+    'barrier',
+    'light',
+    'structure_void',
+    'moving_piston',
+]);
+
+// Full cubes that still need tinting or special visuals via the extra renderer
+const FORCE_EXTRA_BLOCKS = new Set([
+    'grass_block',
+    'sugar_cane',
+    'bamboo',
+    'bamboo_sapling',
+    'water',
+    'bubble_column',
+    'lava',
+    'cactus',
+    'vine',
+    'lily_pad',
+    'fern',
+    'large_fern',
+    'short_grass',
+    'tall_grass',
+    'bush',
+    'firefly_bush',
+    'leaf_litter',
+    'pink_petals',
+    'wildflowers',
+    'redstone_wire',
+    'chest',
+    'trapped_chest',
+    'ender_chest',
+    'decorated_pot',
+    'conduit',
+    'heavy_core',
+    'beacon',
+    'slime_block',
+    'honey_block',
+    'spawner',
+    'trial_spawner',
+    'vault',
+    'cake',
+    'observer',
+    'piston',
+    'sticky_piston',
+    'dispenser',
+    'dropper',
+    'furnace',
+    'blast_furnace',
+    'smoker',
+    'crafter',
+    'chiseled_bookshelf',
+    'sculk_sensor',
+    'calibrated_sculk_sensor',
+    'sculk_shrieker',
+    'sculk_catalyst',
+    'tnt',
+    'end_portal',
+    'end_gateway',
+    'nether_portal',
+]);
+
+const BANNER_COLOR_HEX: Record<string, [number, number, number]> = {
+    white: [0.95, 0.95, 0.95],
+    orange: [0.97, 0.50, 0.11],
+    magenta: [0.78, 0.30, 0.74],
+    light_blue: [0.23, 0.70, 0.85],
+    yellow: [0.99, 0.85, 0.24],
+    lime: [0.50, 0.78, 0.12],
+    pink: [0.95, 0.55, 0.67],
+    gray: [0.28, 0.31, 0.32],
+    light_gray: [0.62, 0.62, 0.60],
+    cyan: [0.09, 0.61, 0.61],
+    purple: [0.54, 0.20, 0.72],
+    blue: [0.24, 0.27, 0.67],
+    brown: [0.51, 0.33, 0.20],
+    green: [0.37, 0.49, 0.09],
+    red: [0.69, 0.18, 0.15],
+    black: [0.11, 0.11, 0.13],
+};
+
+export function parseBlockStateString(rawName: string): {
+    shortName: string;
+    props: Record<string, string>;
+} {
+    const trimmed = rawName.trim();
+    const bracketIdx = trimmed.indexOf('[');
+    const fullBase = (bracketIdx === -1 ? trimmed : trimmed.slice(0, bracketIdx)).trim();
+    const shortName = fullBase.replace(/^minecraft:/, '');
+    const props: Record<string, string> = {};
+    if (bracketIdx !== -1 && trimmed.endsWith(']')) {
+        const inner = trimmed.slice(bracketIdx + 1, -1);
+        if (inner.length > 0) {
+            const parts = inner.split(',');
+            for (let i = 0; i < parts.length; ++i) {
+                const eq = parts[i].indexOf('=');
+                if (eq > 0) {
+                    props[parts[i].slice(0, eq).trim()] = parts[i].slice(eq + 1).trim();
+                }
+            }
+        }
+    }
+    return { shortName, props };
+}
+
+/**
+ * Returns true if the block should be rendered by the full MC 26.4.1 model mesher
+ * instead of the legacy 426-cube opaque atlas renderer.
+ */
+export function shouldRenderAsMcExtraBlock(
+    rawBlockName: string,
+    legacyAtlasHasBase: boolean,
+): boolean {
+    const { shortName } = parseBlockStateString(rawBlockName);
+    if (INVISIBLE_BLOCKS.has(shortName)) {
+        return true; // handled as invisible (emits 0 triangles)
+    }
+    if (FORCE_EXTRA_BLOCKS.has(shortName)) {
+        return true;
+    }
+    if (
+        shortName.endsWith('_leaves') ||
+        shortName.endsWith('_copper_chest') ||
+        shortName.endsWith('_copper_golem_statue') ||
+        shortName.endsWith('_shulker_box') ||
+        shortName.endsWith('_banner') ||
+        shortName.endsWith('_head') ||
+        shortName.endsWith('_skull') ||
+        shortName.endsWith('_bed') ||
+        shortName.endsWith('_sign') ||
+        shortName.endsWith('_slab') ||
+        shortName.endsWith('_stairs') ||
+        shortName.endsWith('_glass') ||
+        shortName.endsWith('_pane') ||
+        shortName === 'glass' ||
+        shortName === 'tinted_glass' ||
+        shortName === 'ice'
+    ) {
+        return true;
+    }
+    return !legacyAtlasHasBase;
+}
+
+export function isInvisibleMcBlock(rawBlockName: string): boolean {
+    return INVISIBLE_BLOCKS.has(parseBlockStateString(rawBlockName).shortName);
+}
+
+function getBlockTint(shortName: string, props: Record<string, string>, tintIdx: number): [number, number, number, number] {
+    if (shortName === 'water' || shortName === 'bubble_column') {
+        return [0.247, 0.463, 0.894, 0.72];
+    }
+    if (tintIdx < 0) {
+        return [1.0, 1.0, 1.0, 1.0];
+    }
+    if (shortName === 'redstone_wire') {
+        const power = Math.max(0, Math.min(15, parseInt(props.power ?? '0', 10) || 0));
+        const f = power / 15;
+        const r = f * 0.6 + (f > 0 ? 0.4 : 0.3);
+        const g = Math.max(0, Math.min(1, f * f * 0.7 - 0.5));
+        const b = Math.max(0, Math.min(1, f * f * 0.6 - 0.7));
+        return [r, g, b, 1.0];
+    }
+    if (shortName === 'spruce_leaves') return [0.38, 0.60, 0.38, 1.0];
+    if (shortName === 'birch_leaves') return [0.50, 0.66, 0.33, 1.0];
+    if (shortName === 'lily_pad') return [0.125, 0.50, 0.19, 1.0];
+    if (shortName === 'melon_stem' || shortName === 'pumpkin_stem') {
+        const age = Math.max(0, Math.min(7, parseInt(props.age ?? '0', 10) || 0));
+        return [(age * 32) / 255, (255 - age * 8) / 255, (age * 4) / 255, 1.0];
+    }
+    if (shortName === 'attached_melon_stem' || shortName === 'attached_pumpkin_stem') {
+        return [0.878, 0.78, 0.063, 1.0];
+    }
+    if (shortName === 'cherry_leaves') return [1.0, 1.0, 1.0, 1.0];
+    if (shortName === 'azalea_leaves' || shortName === 'flowering_azalea_leaves') return [1.0, 1.0, 1.0, 1.0];
+    // Standard plains grass/foliage tint for grass_block, short_grass, tall_grass, fern, sugar_cane, vine, oak/jungle/acacia/dark_oak/mangrove leaves, bamboo leaves
+    if (
+        shortName === 'grass_block' ||
+        shortName === 'short_grass' ||
+        shortName === 'tall_grass' ||
+        shortName === 'fern' ||
+        shortName === 'large_fern' ||
+        shortName === 'bush' ||
+        shortName === 'sugar_cane' ||
+        shortName === 'vine' ||
+        shortName === 'bamboo' ||
+        shortName === 'bamboo_sapling' ||
+        shortName === 'oak_leaves' ||
+        shortName === 'jungle_leaves' ||
+        shortName === 'dark_oak_leaves' ||
+        shortName === 'acacia_leaves' ||
+        shortName === 'mangrove_leaves' ||
+        shortName === 'pink_petals' ||
+        shortName === 'wildflowers' ||
+        shortName === 'potted_fern'
+    ) {
+        return [0.49, 0.74, 0.34, 1.0];
+    }
+    return [1.0, 1.0, 1.0, 1.0];
+}
+
+function matchSimpleWhen(cond: Record<string, unknown>, props: Record<string, string>): boolean {
+    for (const [k, raw] of Object.entries(cond)) {
+        if (k === 'OR' && Array.isArray(raw)) {
+            let anyOk = false;
+            for (let i = 0; i < raw.length; ++i) {
+                if (raw[i] && typeof raw[i] === 'object' && matchSimpleWhen(raw[i] as Record<string, unknown>, props)) {
+                    anyOk = true;
+                    break;
+                }
+            }
+            if (!anyOk) return false;
+            continue;
+        }
+        if (k === 'AND' && Array.isArray(raw)) {
+            for (let i = 0; i < raw.length; ++i) {
+                if (!raw[i] || typeof raw[i] !== 'object' || !matchSimpleWhen(raw[i] as Record<string, unknown>, props)) {
+                    return false;
+                }
+            }
+            continue;
+        }
+        const expected = String(raw);
+        const actual = props[k];
+        if (actual === undefined) {
+            return false;
+        }
+        if (expected.includes('|')) {
+            if (!expected.split('|').includes(actual)) return false;
+        } else if (actual !== expected) {
+            return false;
+        }
+    }
+    return true;
+}
+
+function resolveBlockstateModels(shortName: string, props: Record<string, string>): TModelRef[] {
+    const pack = getPack();
+    const bs = pack.blockstates[shortName];
+    if (!bs) return [];
+
+    if (bs.v) {
+        const entries = Object.entries(bs.v);
+        if (entries.length === 1 && entries[0][0] === '') {
+            return entries[0][1];
+        }
+        // Best match scoring: exact matches get +2, mismatched explicit keys disqualify
+        let bestRefs: TModelRef[] | null = null;
+        let bestScore = -1;
+        for (let i = 0; i < entries.length; ++i) {
+            const [key, refs] = entries[i];
+            if (key === '') {
+                if (bestScore < 0) {
+                    bestScore = 0;
+                    bestRefs = refs;
+                }
+                continue;
+            }
+            const kvs = key.split(',');
+            let ok = true;
+            let score = 0;
+            for (let j = 0; j < kvs.length; ++j) {
+                const eq = kvs[j].indexOf('=');
+                if (eq <= 0) continue;
+                const pk = kvs[j].slice(0, eq);
+                const pv = kvs[j].slice(eq + 1);
+                const actual = props[pk];
+                if (actual === undefined) {
+                    score += 0.1;
+                } else if (actual === pv) {
+                    score += 2;
+                } else {
+                    ok = false;
+                    break;
+                }
+            }
+            if (ok && score > bestScore) {
+                bestScore = score;
+                bestRefs = refs;
+            }
+        }
+        return bestRefs ?? entries[0][1];
+    }
+
+    if (bs.m) {
+        const out: TModelRef[] = [];
+        for (let i = 0; i < bs.m.length; ++i) {
+            const part = bs.m[i];
+            if (!part.w || (typeof part.w === 'object' && matchSimpleWhen(part.w as Record<string, unknown>, props))) {
+                for (let j = 0; j < part.a.length; ++j) {
+                    out.push(part.a[j]);
+                }
+            }
+        }
+        return out;
+    }
+
+    return [];
+}
+
+function getSpecialBlockElements(shortName: string, props: Record<string, string>): TCompiledElement[] | null {
+    const mkBox = (
+        fx: number, fy: number, fz: number,
+        tx: number, ty: number, tz: number,
+        tex: { all?: number; up?: number; down?: number; north?: number; south?: number; west?: number; east?: number },
+        tint = -1,
+    ): TCompiledElement => {
+        const faces: TCompiledFace[] = [];
+        const add = (dirIdx: number, t: number | undefined, u0: number, v0: number, u1: number, v1: number) => {
+            const ti = t ?? tex.all ?? -1;
+            if (ti < 0) return;
+            faces.push([dirIdx, ti, u0, v0, u1, v1, 0, tint]);
+        };
+        add(0, tex.down, 0, 0, 16, 16);
+        add(1, tex.up, 0, 0, 16, 16);
+        add(2, tex.north, 0, 0, 16, 16);
+        add(3, tex.south, 0, 0, 16, 16);
+        add(4, tex.west, 0, 0, 16, 16);
+        add(5, tex.east, 0, 0, 16, 16);
+        return [fx, fy, fz, tx, ty, tz, faces];
+    };
+
+    if (shortName === 'water' || shortName === 'bubble_column') {
+        const level = Math.max(0, Math.min(7, parseInt(props.level ?? '0', 10) || 0));
+        const h = level === 0 ? 14 : Math.max(2, 14 - level * 1.5);
+        const tex = getTexIdx('block/water_still');
+        if (tex < 0) return null;
+        return [mkBox(0, 0, 0, 16, h, 16, { all: tex }, 0)];
+    }
+
+    if (shortName === 'lava') {
+        const tex = getTexIdx('block/lava_still');
+        if (tex < 0) return null;
+        return [mkBox(0, 0, 0, 16, 14.5, 16, { all: tex })];
+    }
+
+    if (shortName === 'chest' || shortName === 'trapped_chest' || shortName === 'ender_chest' || shortName.endsWith('_copper_chest')) {
+        const prefix = shortName === 'trapped_chest'
+            ? 'special/trapped_chest'
+            : shortName === 'ender_chest'
+                ? 'special/ender_chest'
+                : 'special/chest';
+        const top = getTexIdx(`${prefix}_top`);
+        const side = getTexIdx(`${prefix}_side`);
+        const front = getTexIdx(`${prefix}_front`);
+        const fallback = getTexIdx('block/oak_planks');
+        const t = top >= 0 ? top : fallback;
+        const s = side >= 0 ? side : fallback;
+        const f = front >= 0 ? front : s;
+        return [
+            mkBox(1, 0, 1, 15, 14, 15, { up: t, down: t, north: f, south: s, west: s, east: s }),
+            mkBox(7, 7, 0, 9, 11, 1, { all: getTexIdx('block/iron_block') >= 0 ? getTexIdx('block/iron_block') : s }),
+        ];
+    }
+
+    if (shortName === 'shulker_box' || shortName.endsWith('_shulker_box')) {
+        const key = shortName === 'shulker_box' ? 'special/shulker' : `special/shulker_${shortName.replace(/_shulker_box$/, '')}`;
+        const t = getTexIdx(key);
+        const fallback = getTexIdx('block/purple_terracotta');
+        return [mkBox(0, 0, 0, 16, 16, 16, { all: t >= 0 ? t : fallback })];
+    }
+
+    if (shortName.endsWith('_banner')) {
+        const isWall = shortName.endsWith('_wall_banner');
+        const woodTex = getTexIdx('block/oak_planks');
+        const bannerTex = getTexIdx('special/banner');
+        const cloth = bannerTex >= 0 ? bannerTex : getTexIdx('block/white_wool');
+        const els: TCompiledElement[] = [];
+        if (isWall) {
+            els.push(mkBox(1, 14, 13.5, 15, 16, 16, { all: woodTex }));
+            els.push(mkBox(1, -12, 14, 15, 15, 15, { all: cloth }, 0));
+        } else {
+            els.push(mkBox(7, 0, 7, 9, 28, 9, { all: woodTex }));
+            els.push(mkBox(1, 26, 7, 15, 28, 9, { all: woodTex }));
+            els.push(mkBox(1, 0, 9, 15, 27, 10, { all: cloth }, 0));
+        }
+        return els;
+    }
+
+    if (shortName.endsWith('_head') || shortName.endsWith('_skull')) {
+        const isWall = shortName.includes('_wall_');
+        let texName = 'block/bone_block_side';
+        if (shortName.includes('creeper')) texName = 'block/lime_terracotta';
+        else if (shortName.includes('zombie')) texName = 'block/green_terracotta';
+        else if (shortName.includes('wither')) texName = 'block/coal_block';
+        else if (shortName.includes('dragon')) texName = 'block/obsidian';
+        else if (shortName.includes('piglin')) texName = 'block/terracotta';
+        const tex = getTexIdx(texName);
+        if (isWall) {
+            return [mkBox(4, 4, 8, 12, 12, 16, { all: tex })];
+        }
+        return [mkBox(4, 0, 4, 12, 8, 12, { all: tex })];
+    }
+
+    if (shortName === 'decorated_pot') {
+        const tex = getTexIdx('special/decorated_pot');
+        const fallback = getTexIdx('block/terracotta');
+        const t = tex >= 0 ? tex : fallback;
+        return [
+            mkBox(1, 0, 1, 15, 16, 15, { all: t }),
+            mkBox(4, 16, 4, 12, 19, 12, { all: t }),
+        ];
+    }
+
+    if (shortName === 'conduit') {
+        const t = getTexIdx('special/conduit');
+        return [mkBox(5, 5, 5, 11, 11, 11, { all: t >= 0 ? t : getTexIdx('block/prismarine') })];
+    }
+
+    if (shortName === 'heavy_core') {
+        const t = getTexIdx('block/heavy_core');
+        return [mkBox(4, 0, 4, 12, 8, 12, { all: t >= 0 ? t : getTexIdx('block/deepslate') })];
+    }
+
+    if (shortName === 'end_portal' || shortName === 'end_gateway') {
+        return [mkBox(0, 0, 0, 16, 12, 16, { all: getTexIdx('block/obsidian') })];
+    }
+
+    if (shortName === 'nether_portal') {
+        const t = getTexIdx('block/nether_portal');
+        const axis = props.axis ?? 'x';
+        if (axis === 'z') {
+            return [mkBox(6, 0, 0, 10, 16, 16, { all: t })];
+        }
+        return [mkBox(0, 0, 6, 16, 16, 10, { all: t })];
+    }
+
+    return null;
+}
+
+function getSpecialFacingYRot(shortName: string, props: Record<string, string>): number {
+    if (
+        shortName === 'chest' ||
+        shortName === 'trapped_chest' ||
+        shortName === 'ender_chest' ||
+        shortName.endsWith('_copper_chest') ||
+        shortName.endsWith('_wall_banner') ||
+        shortName.includes('_wall_head') ||
+        shortName.includes('_wall_skull')
+    ) {
+        switch (props.facing) {
+            case 'south': return 180;
+            case 'west': return 270;
+            case 'east': return 90;
+            default: return 0;
+        }
+    }
+    if (shortName.endsWith('_banner') || shortName.endsWith('_head') || shortName.endsWith('_skull')) {
+        const rot = parseInt(props.rotation ?? '0', 10) || 0;
+        return rot * 22.5;
+    }
+    return 0;
+}
+
+// Corner definitions for each face dir (0=down, 1=up, 2=north, 3=south, 4=west, 5=east)
+// Vertex order corresponds to UV corners: (u0,v1), (u1,v1), (u1,v0), (u0,v0)
+const FACE_NORMALS: ReadonlyArray<[number, number, number]> = [
+    [0, -1, 0],  // down
+    [0, 1, 0],   // up
+    [0, 0, -1],  // north
+    [0, 0, 1],   // south
+    [-1, 0, 0],  // west
+    [1, 0, 0],   // east
+];
+
+function getFaceCorners(
+    dirIdx: number,
+    fx: number, fy: number, fz: number,
+    tx: number, ty: number, tz: number,
+): [[number, number, number], [number, number, number], [number, number, number], [number, number, number]] {
+    switch (dirIdx) {
+        case 0: // down (-Y)
+            return [[fx, fy, fz], [tx, fy, fz], [tx, fy, tz], [fx, fy, tz]];
+        case 1: // up (+Y)
+            return [[fx, ty, tz], [tx, ty, tz], [tx, ty, fz], [fx, ty, fz]];
+        case 2: // north (-Z)
+            return [[tx, fy, fz], [fx, fy, fz], [fx, ty, fz], [tx, ty, fz]];
+        case 3: // south (+Z)
+            return [[fx, fy, tz], [tx, fy, tz], [tx, ty, tz], [fx, ty, tz]];
+        case 4: // west (-X)
+            return [[fx, fy, fz], [fx, fy, tz], [fx, ty, tz], [fx, ty, fz]];
+        case 5: // east (+X)
+        default:
+            return [[tx, fy, tz], [tx, fy, fz], [tx, ty, fz], [tx, ty, tz]];
+    }
+}
+
+function rotatePointAxis(
+    p: [number, number, number],
+    axisIdx: number,
+    angleDeg: number,
+    ox: number, oy: number, oz: number,
+    rescale: boolean,
+): void {
+    const rad = (angleDeg * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    let x = p[0] - ox;
+    let y = p[1] - oy;
+    let z = p[2] - oz;
+    const scale = rescale && Math.abs(c) > 0.05 ? 1 / Math.abs(c) : 1;
+    if (axisIdx === 0) {
+        const ny = (y * c - z * s) * scale;
+        const nz = (y * s + z * c) * scale;
+        y = ny;
+        z = nz;
+    } else if (axisIdx === 1) {
+        const nx = (x * c + z * s) * scale;
+        const nz = (-x * s + z * c) * scale;
+        x = nx;
+        z = nz;
+    } else {
+        const nx = (x * c - y * s) * scale;
+        const ny = (x * s + y * c) * scale;
+        x = nx;
+        y = ny;
+    }
+    p[0] = x + ox;
+    p[1] = y + oy;
+    p[2] = z + oz;
+}
+
+function rotateVecAxis(v: [number, number, number], axisIdx: number, angleDeg: number): void {
+    const rad = (angleDeg * Math.PI) / 180;
+    const c = Math.cos(rad);
+    const s = Math.sin(rad);
+    const x = v[0];
+    const y = v[1];
+    const z = v[2];
+    if (axisIdx === 0) {
+        v[1] = y * c - z * s;
+        v[2] = y * s + z * c;
+    } else if (axisIdx === 1) {
+        v[0] = x * c + z * s;
+        v[2] = -x * s + z * c;
+    } else {
+        v[0] = x * c - y * s;
+        v[1] = x * s + y * c;
+    }
+}
+
+function applyBlockstateRotation(p: [number, number, number], n: [number, number, number], rx: number, ry: number): void {
+    if (rx !== 0) {
+        const rad = (rx * Math.PI) / 180;
+        const c = Math.cos(rad);
+        const s = Math.sin(rad);
+        const y = p[1] - 8;
+        const z = p[2] - 8;
+        p[1] = y * c - z * s + 8;
+        p[2] = y * s + z * c + 8;
+        const ny = n[1];
+        const nz = n[2];
+        n[1] = ny * c - nz * s;
+        n[2] = ny * s + nz * c;
+    }
+    if (ry !== 0) {
+        const rad = (ry * Math.PI) / 180;
+        const c = Math.cos(rad);
+        const s = Math.sin(rad);
+        const x = p[0] - 8;
+        const z = p[2] - 8;
+        p[0] = x * c - z * s + 8;
+        p[2] = x * s + z * c + 8;
+        const nx = n[0];
+        const nz = n[2];
+        n[0] = nx * c - nz * s;
+        n[2] = nx * s + nz * c;
+    }
+}
+
+function computeRotatedUvs(u0: number, v0: number, u1: number, v1: number, uvRot: number): [[number, number], [number, number], [number, number], [number, number]] {
+    // Bottom-left, bottom-right, top-right, top-left (WebGL v=0 is top of image)
+    const base: [[number, number], [number, number], [number, number], [number, number]] = [
+        [u0, v1],
+        [u1, v1],
+        [u1, v0],
+        [u0, v0],
+    ];
+    const steps = (((uvRot % 360) + 360) % 360) / 90 | 0;
+    if (steps === 0) return base;
+    return [
+        base[(4 - steps) % 4],
+        base[(5 - steps) % 4],
+        base[(6 - steps) % 4],
+        base[(7 - steps) % 4],
+    ];
+}
+
+function getBannerTint(shortName: string): [number, number, number, number] {
+    const color = shortName.replace(/_(wall_)?banner$/, '');
+    const rgb = BANNER_COLOR_HEX[color] ?? [0.95, 0.95, 0.95];
+    return [rgb[0], rgb[1], rgb[2], 1.0];
+}
+
+/**
+ * Builds an indexed, alpha-cutout, tinted WebGL buffer containing the exact
+ * Minecraft 26.4.1 3D geometry for all supplied extra/special block records.
+ */
+export function buildMcExtraBlocksMesh(records: ReadonlyArray<IBlockRecordInput>): IMcExtraMeshBuffer | null {
+    if (records.length === 0) {
+        return null;
+    }
+
+    const pack = getPack();
+    const invAtlasSize = 1 / (pack.grid * pack.cell);
+
+    const positions: number[] = [];
+    const normals: number[] = [];
+    const texcoords: number[] = [];
+    const tints: number[] = [];
+    const blockPositions: number[] = [];
+    const indices: number[] = [];
+
+    let emittedBlocks = 0;
+
+    for (let r = 0; r < records.length; ++r) {
+        const rec = records[r];
+        const { shortName, props } = parseBlockStateString(rec.blockName);
+        if (INVISIBLE_BLOCKS.has(shortName)) {
+            continue;
+        }
+
+        const specialEls = getSpecialBlockElements(shortName, props);
+        const modelInstances: Array<{ els: TCompiledElement[]; rx: number; ry: number }> = [];
+
+        if (specialEls) {
+            modelInstances.push({
+                els: specialEls,
+                rx: 0,
+                ry: getSpecialFacingYRot(shortName, props),
+            });
+        } else {
+            const refs = resolveBlockstateModels(shortName, props);
+            for (let m = 0; m < refs.length; ++m) {
+                const ref = refs[m];
+                const els = pack.models[ref[0]];
+                if (els && els.length > 0) {
+                    modelInstances.push({ els, rx: ref[1], ry: ref[2] });
+                }
+            }
+        }
+
+        if (modelInstances.length === 0) {
+            continue;
+        }
+
+        let blockEmittedAny = false;
+        const bx = rec.x;
+        const by = rec.y;
+        const bz = rec.z;
+
+        for (let m = 0; m < modelInstances.length; ++m) {
+            const inst = modelInstances[m];
+            const els = inst.els;
+            const bRx = inst.rx;
+            const bRy = inst.ry;
+
+            for (let e = 0; e < els.length; ++e) {
+                const el = els[e];
+                const fx = el[0];
+                const fy = el[1];
+                const fz = el[2];
+                const tx = el[3];
+                const ty = el[4];
+                const tz = el[5];
+                const faces = el[6];
+                const rot = el.length > 7 ? el[7] : undefined;
+
+                for (let f = 0; f < faces.length; ++f) {
+                    const face = faces[f];
+                    const dirIdx = face[0];
+                    const texIdx = face[1];
+                    const texEntry = pack.textures[texIdx];
+                    if (!texEntry) continue;
+
+                    const corners = getFaceCorners(dirIdx, fx, fy, fz, tx, ty, tz);
+                    const nBase = FACE_NORMALS[dirIdx];
+                    const normal: [number, number, number] = [nBase[0], nBase[1], nBase[2]];
+
+                    if (rot) {
+                        if (rot[0] === 0) {
+                            const axisIdx = rot[1];
+                            const angle = rot[2];
+                            const rescale = rot[3] === 1;
+                            const ox = rot[4];
+                            const oy = rot[5];
+                            const oz = rot[6];
+                            for (let c = 0; c < 4; ++c) {
+                                rotatePointAxis(corners[c], axisIdx, angle, ox, oy, oz, rescale);
+                            }
+                            rotateVecAxis(normal, axisIdx, angle);
+                        } else {
+                            const ox = rot[4];
+                            const oy = rot[5];
+                            const oz = rot[6];
+                            for (let c = 0; c < 4; ++c) {
+                                if (rot[1] !== 0) rotatePointAxis(corners[c], 0, rot[1], ox, oy, oz, false);
+                                if (rot[2] !== 0) rotatePointAxis(corners[c], 1, rot[2], ox, oy, oz, false);
+                                if (rot[3] !== 0) rotatePointAxis(corners[c], 2, rot[3], ox, oy, oz, false);
+                            }
+                            if (rot[1] !== 0) rotateVecAxis(normal, 0, rot[1]);
+                            if (rot[2] !== 0) rotateVecAxis(normal, 1, rot[2]);
+                            if (rot[3] !== 0) rotateVecAxis(normal, 2, rot[3]);
+                        }
+                    }
+
+                    if (bRx !== 0 || bRy !== 0) {
+                        for (let c = 0; c < 4; ++c) {
+                            applyBlockstateRotation(corners[c], c === 0 ? normal : [0, 1, 0], bRx, bRy);
+                        }
+                    }
+
+                    const nLen = Math.hypot(normal[0], normal[1], normal[2]);
+                    if (nLen > 1e-6) {
+                        normal[0] /= nLen;
+                        normal[1] /= nLen;
+                        normal[2] /= nLen;
+                    }
+
+                    const col = texEntry[1];
+                    const row = texEntry[2];
+                    const tilePxX = col * pack.cell + pack.pad;
+                    const tilePxY = row * pack.cell + pack.pad;
+                    const uvs = computeRotatedUvs(face[2], face[3], face[4], face[5], face[6]);
+
+                    const tintIdx = face[7];
+                    const tint = shortName.endsWith('_banner') && tintIdx >= 0
+                        ? getBannerTint(shortName)
+                        : getBlockTint(shortName, props, tintIdx);
+
+                    const baseVert = positions.length / 3;
+                    for (let c = 0; c < 4; ++c) {
+                        positions.push(
+                            bx + corners[c][0] / 16 - 0.5,
+                            by + corners[c][1] / 16 - 0.5,
+                            bz + corners[c][2] / 16 - 0.5,
+                        );
+                        normals.push(normal[0], normal[1], normal[2]);
+                        texcoords.push(
+                            (tilePxX + uvs[c][0]) * invAtlasSize,
+                            (tilePxY + uvs[c][1]) * invAtlasSize,
+                        );
+                        tints.push(tint[0], tint[1], tint[2], tint[3]);
+                        blockPositions.push(bx, by, bz);
+                    }
+                    indices.push(
+                        baseVert, baseVert + 1, baseVert + 2,
+                        baseVert, baseVert + 2, baseVert + 3,
+                    );
+                    blockEmittedAny = true;
+                }
+            }
+        }
+
+        if (blockEmittedAny) {
+            emittedBlocks++;
+        }
+    }
+
+    if (indices.length === 0) {
+        return null;
+    }
+
+    return {
+        position: { numComponents: 3, data: new Float32Array(positions) },
+        normal: { numComponents: 3, data: new Float32Array(normals) },
+        texcoord: { numComponents: 2, data: new Float32Array(texcoords) },
+        tint: { numComponents: 4, data: new Float32Array(tints) },
+        blockPosition: { numComponents: 3, data: new Float32Array(blockPositions) },
+        indices: { numComponents: 3, data: new Uint32Array(indices) },
+        numElements: indices.length,
+        blockCount: emittedBlocks,
+    };
+}

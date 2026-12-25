@@ -8,6 +8,8 @@ import FRAG_GROUND from '../res/shaders/ground_fragment.fs';
 import VERT_GROUND from '../res/shaders/ground_vertex.vs';
 import FRAG_IMAGE_PLANE from '../res/shaders/image_plane_fragment.fs';
 import VERT_IMAGE_PLANE from '../res/shaders/image_plane_vertex.vs';
+import FRAG_MC_EXTRA from '../res/shaders/mc_extra_fragment.fs';
+import VERT_MC_EXTRA from '../res/shaders/mc_extra_vertex.vs';
 import FRAG_SHADOW from '../res/shaders/shadow_fragment.fs';
 import VERT_SHADOW from '../res/shaders/shadow_vertex.vs';
 import FRAG_TRI_SOLID from '../res/shaders/solid_tri_fragment.fs';
@@ -26,6 +28,7 @@ export class ShaderManager {
     public readonly debugProgram: twgl.ProgramInfo;
     public readonly groundProgram: twgl.ProgramInfo;
     public readonly imagePlaneProgram: twgl.ProgramInfo;
+    public readonly mcExtraProgram: twgl.ProgramInfo;
     public readonly shadowProgram: twgl.ProgramInfo;
 
     private static _instance: ShaderManager;
@@ -49,6 +52,8 @@ export class ShaderManager {
         this.groundProgram = twgl.createProgramInfo(gl, [VERT_GROUND, FRAG_GROUND]);
 
         this.imagePlaneProgram = twgl.createProgramInfo(gl, [VERT_IMAGE_PLANE, FRAG_IMAGE_PLANE]);
+
+        this.mcExtraProgram = twgl.createProgramInfo(gl, [VERT_MC_EXTRA, FRAG_MC_EXTRA]);
 
         this.shadowProgram = twgl.createProgramInfo(gl, [VERT_SHADOW, FRAG_SHADOW]);
     }

@@ -20,6 +20,7 @@ import { AppRuntimeConstants } from './constants';
 import { Ditherer } from './dither';
 import { BlockMeshLighting } from './lighting';
 import { LOC } from './localiser';
+import { IEntityRenderRecord } from './mc_entities_render';
 import { filterBlockNamesForMinecraftVersion, getMinecraftVersionFromAtlasId } from './minecraft_versions';
 import { buildMonochromeStateLookup, evaluateVoxelMonochromeWhite, IMonochromeAssignSnapshot } from './monochrome_patterns';
 import { Palette } from './palette';
@@ -99,6 +100,8 @@ export class BlockMesh {
     }> = new Map();
     public experimentalShowHeatmap?: boolean;
     public experimentalHasLighting?: boolean;
+    public experimentalUseMcExtraModels?: boolean;
+    public experimentalEntities?: ReadonlyArray<IEntityRenderRecord>;
 
     public static createFromVoxelMesh(voxelMesh: VoxelMesh, blockMeshParams: AssignParams.Input) {
         const blockMesh = new BlockMesh(voxelMesh);
@@ -118,12 +121,34 @@ export class BlockMesh {
             blockMesh._lighting.dumpInfo();
         }
 
+        blockMesh.experimentalUseMcExtraModels = true;
+        if (entities && entities.length > 0) {
+            blockMesh.experimentalEntities = entities;
+        }
         return blockMesh;
+    }
+
+    public createFilteredBlockView(predicate: (blockName: string) => boolean): BlockMesh {
+        const filtered = new BlockMesh(this._voxelMesh);
+        filtered._atlas = this._atlas;
+        filtered._lighting = this._lighting;
+        filtered._assignMeta = this._assignMeta;
+        filtered._blockAssignMeta = this._blockAssignMeta;
+        filtered.experimentalShowHeatmap = this.experimentalShowHeatmap;
+        filtered.experimentalHasLighting = this.experimentalHasLighting;
+        this._blocks.forEach((block, key) => {
+            if (predicate(block.blockInfo.name)) {
+                filtered._blocks.set(key, block);
+                filtered._blocksUsed.add(block.blockInfo.name);
+            }
+        });
+        return filtered;
     }
 
     public static createFromBlockRecords(
         records: ReadonlyArray<{ x: number; y: number; z: number; blockName: string }>,
         textureAtlas: string = 'vanilla',
+        entities?: ReadonlyArray<IEntityRenderRecord>,
     ): BlockMesh {
         const loadedAtlas = Atlas.load(textureAtlas) ?? Atlas.load('vanilla') ?? Atlas.getVanillaAtlas();
         ASSERT(loadedAtlas !== undefined, 'Could not load texture atlas for imported blocks');

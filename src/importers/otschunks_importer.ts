@@ -87,6 +87,8 @@ export interface IOtsChunkBlockRecord {
 export interface IOtsChunksParseResult {
     archive: IOtsChunksArchive;
     records: IOtsChunkBlockRecord[];
+    blockEntities: IOtsSavedBlockEntity[];
+    entities: IOtsSavedEntity[];
     originOffset: { x: number; y: number; z: number };
     totalSolidBlocks: number;
     totalBlockEntities: number;
@@ -123,23 +125,122 @@ function isOpaqueCullerBlockName(name: string): boolean {
         shortId.endsWith('_pane') ||
         shortId.endsWith('_leaves') ||
         shortId.endsWith('_fence') ||
+        shortId.endsWith('_fence_gate') ||
         shortId.endsWith('_wall') ||
         shortId.endsWith('_door') ||
         shortId.endsWith('_trapdoor') ||
         shortId.endsWith('_carpet') ||
         shortId.endsWith('_torch') ||
+        shortId.endsWith('_button') ||
+        shortId.endsWith('_pressure_plate') ||
+        shortId.endsWith('_sign') ||
+        shortId.endsWith('_banner') ||
+        shortId.endsWith('_bed') ||
+        shortId.endsWith('_rail') ||
+        shortId.endsWith('_candle') ||
+        shortId.endsWith('_head') ||
+        shortId.endsWith('_skull') ||
+        shortId.endsWith('_lantern') ||
+        shortId.endsWith('_chain') ||
+        shortId.endsWith('_chest') ||
+        shortId.endsWith('_shulker_box') ||
+        shortId.endsWith('_sapling') ||
+        shortId.endsWith('_tulip') ||
+        shortId.endsWith('_coral') ||
+        shortId.endsWith('_coral_fan') ||
+        shortId.endsWith('_flower') ||
+        shortId.endsWith('_bush') ||
+        shortId.endsWith('_roots') ||
+        shortId.endsWith('_fungus') ||
+        shortId.endsWith('_sprouts') ||
+        shortId.endsWith('_vine') ||
+        shortId.endsWith('_vines') ||
+        shortId.endsWith('_stem') ||
+        shortId.endsWith('_cluster') ||
+        shortId.endsWith('_bud') ||
+        shortId.endsWith('_bars') ||
+        shortId.endsWith('_anvil') ||
+        shortId === 'anvil' ||
         shortId === 'torch' ||
+        shortId === 'lantern' ||
+        shortId === 'soul_lantern' ||
+        shortId === 'chain' ||
+        shortId === 'iron_bars' ||
         shortId === 'water' ||
+        shortId === 'bubble_column' ||
         shortId === 'lava' ||
         shortId === 'ice' ||
+        shortId === 'sugar_cane' ||
+        shortId === 'bamboo' ||
+        shortId === 'bamboo_sapling' ||
+        shortId === 'cactus' ||
+        shortId === 'lever' ||
+        shortId === 'redstone_wire' ||
+        shortId === 'repeater' ||
+        shortId === 'comparator' ||
+        shortId === 'tripwire' ||
+        shortId === 'tripwire_hook' ||
+        shortId === 'rail' ||
         shortId === 'short_grass' ||
         shortId === 'tall_grass' ||
         shortId === 'fern' ||
+        shortId === 'large_fern' ||
+        shortId === 'dead_bush' ||
+        shortId === 'dandelion' ||
+        shortId === 'poppy' ||
+        shortId === 'blue_orchid' ||
+        shortId === 'allium' ||
+        shortId === 'azure_bluet' ||
+        shortId === 'oxeye_daisy' ||
+        shortId === 'cornflower' ||
+        shortId === 'lily_of_the_valley' ||
+        shortId === 'wither_rose' ||
+        shortId === 'sunflower' ||
+        shortId === 'lilac' ||
+        shortId === 'rose_bush' ||
+        shortId === 'peony' ||
+        shortId === 'wheat' ||
+        shortId === 'carrots' ||
+        shortId === 'potatoes' ||
+        shortId === 'beetroots' ||
+        shortId === 'nether_wart' ||
         shortId === 'snow' ||
         shortId === 'vine' ||
+        shortId === 'glow_lichen' ||
+        shortId === 'sculk_vein' ||
+        shortId === 'lily_pad' ||
         shortId === 'ladder' ||
-        shortId === 'iron_bars' ||
-        shortId === 'chain'
+        shortId === 'chest' ||
+        shortId === 'trapped_chest' ||
+        shortId === 'ender_chest' ||
+        shortId === 'hopper' ||
+        shortId === 'cauldron' ||
+        shortId === 'water_cauldron' ||
+        shortId === 'lava_cauldron' ||
+        shortId === 'bell' ||
+        shortId === 'lectern' ||
+        shortId === 'brewing_stand' ||
+        shortId === 'enchanting_table' ||
+        shortId === 'end_rod' ||
+        shortId === 'lightning_rod' ||
+        shortId === 'decorated_pot' ||
+        shortId === 'conduit' ||
+        shortId === 'heavy_core' ||
+        shortId === 'flower_pot' ||
+        shortId.startsWith('potted_') ||
+        shortId === 'cake' ||
+        shortId === 'farmland' ||
+        shortId === 'dirt_path' ||
+        shortId === 'kelp' ||
+        shortId === 'kelp_plant' ||
+        shortId === 'seagrass' ||
+        shortId === 'tall_seagrass' ||
+        shortId === 'scaffolding' ||
+        shortId === 'cobweb' ||
+        shortId === 'barrier' ||
+        shortId === 'light' ||
+        shortId === 'structure_void' ||
+        shortId === 'moving_piston'
     ) {
         return false;
     }
@@ -734,20 +835,44 @@ export function parseOtsChunksToBlockRecords(
         }
     }
 
-    let totalBlockEntities = 0;
-    let totalEntities = 0;
+    const blockEntities: IOtsSavedBlockEntity[] = [];
+    const entities: IOtsSavedEntity[] = [];
     for (let c = 0; c < archive.chunks.length; ++c) {
-        totalBlockEntities += archive.chunks[c].blockEntities?.length ?? 0;
-        totalEntities += archive.chunks[c].entities?.length ?? 0;
+        const beList = archive.chunks[c].blockEntities;
+        if (beList) {
+            for (let i = 0; i < beList.length; ++i) {
+                const be = beList[i];
+                blockEntities.push({
+                    ...be,
+                    x: be.x - originOffset.x,
+                    y: be.y - originOffset.y,
+                    z: be.z - originOffset.z,
+                });
+            }
+        }
+        const entList = archive.chunks[c].entities;
+        if (entList) {
+            for (let i = 0; i < entList.length; ++i) {
+                const ent = entList[i];
+                entities.push({
+                    ...ent,
+                    x: ent.x - originOffset.x,
+                    y: ent.y - originOffset.y,
+                    z: ent.z - originOffset.z,
+                });
+            }
+        }
     }
 
     return {
         archive,
         records: rawRecords,
+        blockEntities,
+        entities,
         originOffset,
         totalSolidBlocks,
-        totalBlockEntities,
-        totalEntities,
+        totalBlockEntities: blockEntities.length,
+        totalEntities: entities.length,
         truncated,
     };
 }
