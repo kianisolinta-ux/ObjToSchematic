@@ -12,8 +12,12 @@ import { computeHollowShellIndices } from './voxel_hollow';
 import { DominantColourCluster, mergeDominantColourSample } from './voxel_overlap';
 import {
     applyVoxelMorphology,
-    computeBasePlinthVoxels,
+    applyVoxelMorphologyStack,
+    computeCylindricalPlinthVoxels,
     computeMirroredVoxels,
+    computeRecommendedPlinthRadius,
+    ICylindricalPlinthOptions,
+    IMorphModifierStep,
     TMorphMode,
     TVoxelMirrorAxis,
     VoxelColourRecord,
@@ -501,6 +505,24 @@ export class VoxelMesh {
     }
 
     /**
+     * Executes a sequential stack of morphology modifiers in order.
+     */
+    public applyMorphologyStack(steps: readonly IMorphModifierStep[]): { addedCount: number; removedCount: number; totalCount: number } {
+        if (!steps || steps.length === 0 || this._voxels.size === 0) {
+            return { addedCount: 0, removedCount: 0, totalCount: this._voxels.size };
+        }
+        const res = applyVoxelMorphologyStack(this._exportRecords(), steps);
+        if (res.addedCount > 0 || res.removedCount > 0) {
+            this._replaceFromRecords(res.voxels);
+        }
+        return {
+            addedCount: res.addedCount,
+            removedCount: res.removedCount,
+            totalCount: this._voxels.size,
+        };
+    }
+
+    /**
      * Mirrors occupied voxels across the bounding-box center along X, Z, or both axes.
      */
     public mirrorVoxels(axis: TVoxelMirrorAxis): { addedCount: number; totalCount: number } {
@@ -518,19 +540,31 @@ export class VoxelMesh {
     }
 
     /**
-     * Extrudes a flat base plinth beneath the lowest occupied layer (`minY`).
+     * Returns the recommended cylindrical plinth radius computed from the lower stance footprint.
      */
-    public addBasePlinth(thickness: number = 1): { addedCount: number; totalCount: number } {
+    public getRecommendedPlinthRadius(extraPadding: number = 2) {
+        return computeRecommendedPlinthRadius(this._exportRecords(), extraPadding);
+    }
+
+    /**
+     * Generates a solid cylindrical pedestal beneath/into the bottom of the voxel model.
+     */
+    public addBasePlinth(optionsOrThickness: number | ICylindricalPlinthOptions = 2): { addedCount: number; totalCount: number; radius: number; autoMinRadius: number } {
         if (this._voxels.size === 0) {
-            return { addedCount: 0, totalCount: 0 };
+            return { addedCount: 0, totalCount: 0, radius: 0, autoMinRadius: 0 };
         }
-        const res = computeBasePlinthVoxels(this._exportRecords(), thickness);
+        const opts: ICylindricalPlinthOptions = typeof optionsOrThickness === 'number' ?
+            { thickness: optionsOrThickness } :
+            optionsOrThickness;
+        const res = computeCylindricalPlinthVoxels(this._exportRecords(), opts);
         if (res.addedCount > 0) {
             this._replaceFromRecords(res.voxels);
         }
         return {
             addedCount: res.addedCount,
             totalCount: this._voxels.size,
+            radius: res.radius,
+            autoMinRadius: res.autoMinRadius,
         };
     }
 

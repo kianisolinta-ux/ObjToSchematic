@@ -93,6 +93,8 @@ export interface IVoxeliseNodeSettings {
     voxelMirror: TVoxelMirrorAxis;
     addBasePlinth: boolean;
     plinthThickness: number;
+    plinthRadius?: number;
+    plinthEmbed?: number;
     advancedOpen?: boolean;
 }
 

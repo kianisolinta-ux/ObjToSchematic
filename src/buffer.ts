@@ -20,6 +20,7 @@ import { AppUtil } from './util';
 import { ASSERT } from './util/error_util';
 import { Vector3 } from './vector';
 import { VoxelMesh } from './voxel_mesh';
+import { countMaskBits8 } from './voxelisers/voxel_algos_math';
 import { RenderNextVoxelMeshChunkParams, TBlockInspectChunkEntry } from './worker_types';
 
 export type TMeshBuffer = {
@@ -392,6 +393,9 @@ export class ChunkedBufferGenerator {
         );
 
         const cube = !canReuseVoxelGeometry ? GeometryTemplates.getBoxBufferData(new Vector3(0, 0, 0)) : undefined;
+        const aoManager = !canReuseVoxelGeometry && voxelMesh.isAmbientOcclusionEnabled() ? OcclusionManager.Get : undefined;
+        const voxelOcclusionTmp = aoManager ? new Float32Array(AppConstants.VoxelMeshBufferComponentOffsets.OCCLUSION) : undefined;
+        const isBlockMeshWeightedAo = Boolean(aoManager && hasSpecialGeometry);
         const faceOrder = ['north', 'south', 'up', 'down', 'east', 'west'];
         const assignMeta = blockMesh.getAssignMeta?.();
         const contextualAveraging = assignMeta?.contextualAveraging ?? true;
@@ -598,6 +602,24 @@ export class ChunkedBufferGenerator {
                 AppUtil.Array.repeatedFill(newBuffer.blockPosition.data, outBox * 72, 3, 24);
 
                 newBuffer.blockTypeId.data.fill(blockTypeId, outBox * 24, (outBox + 1) * 24);
+
+                if (!canReuseVoxelGeometry && aoManager && voxelOcclusionTmp) {
+                    if (isTorchBlock) {
+                        voxelOcclusionTmp.fill(1.0);
+                    } else if (isBlockMeshWeightedAo && typeof voxelMesh.getSubVoxelMaskAt === 'function') {
+                        aoManager.getWeightedOcclusions(
+                            voxelOcclusionTmp,
+                            blockPos,
+                            (nx, ny, nz) => {
+                                const sub = voxelMesh.getSubVoxelMaskAt(new Vector3(nx, ny, nz));
+                                return sub !== undefined ? countMaskBits8(sub) / 8 : 0;
+                            },
+                        );
+                    } else {
+                        aoManager.getOcclusions(voxelOcclusionTmp, voxelMesh.getNeighbours(blockPos));
+                    }
+                    newBuffer.occlusion.data.set(voxelOcclusionTmp, outBox * AppConstants.VoxelMeshBufferComponentOffsets.OCCLUSION);
+                }
             }
 
             boxCursor += numBoxes;

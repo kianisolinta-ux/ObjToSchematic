@@ -1,14 +1,17 @@
 import '../styles.css';
 
 import { AppAnalytics } from './analytics';
+import { isMultiBlockWeightedAlgorithm } from './auto_assign_helpers';
 import { FallableBehaviour } from './block_mesh';
 import { ArcballCamera } from './camera';
 import { AppConfig } from './config';
 import { EstimatedDimensions, estimateVoxelDimensions } from './dimension_estimator';
 import { EAppEvent, EventManager } from './event';
 import { InteractionManager } from './interaction';
+import { TDelightAlgorithm } from './intrinsic_delight';
 import { LOC, Localiser, TLocalisedString } from './localiser';
 import { MaterialMapManager } from './material-map';
+import { IMeshDelightState } from './mesh';
 import { MouseManager } from './mouse';
 import { MeshType, Renderer } from './renderer';
 import { AppConsole, TMessage } from './ui/console';
@@ -38,6 +41,7 @@ export class AppContext {
     public maxConstraint?: { x: number, z: number };
     private _materialManager: MaterialMapManager;
     private _loadedFilename: string | null;
+    private _delightState?: IMeshDelightState;
     private _importedFileSignature: string | null;
     private _importedMeshDimensions?: Vector3;
     private _importedTriangleCount?: number;
@@ -169,6 +173,66 @@ export class AppContext {
 
     public getLoadedFilename(): string | null {
         return this._loadedFilename;
+    }
+
+    public getDelightState(): IMeshDelightState | undefined {
+        return this._delightState;
+    }
+
+    public async applyDelight(params: {
+        algorithm: TDelightAlgorithm;
+        strength: number;
+        specularRemoval: number;
+        shadowLift: number;
+        aoRays?: number;
+        brightnessOffset?: number;
+    }): Promise<IMeshDelightState | undefined> {
+        if (!this._importedMeshDimensions) {
+            return undefined;
+        }
+        AppConsole.info(LOC('lighting.delight_running'));
+        const res = await this._workerController.execute({
+            action: 'ApplyDelight',
+            params,
+        });
+        if (this._handleErrors(res) || res.action !== 'ApplyDelight') {
+            return undefined;
+        }
+        this._addWorkerMessagesToConsole(res.messages);
+        this._delightState = res.result.delightState;
+        Renderer.Get.useMesh({
+            buffers: res.result.buffers,
+            dimensions: res.result.dimensions,
+        });
+        // Disable shader fake curve once real baked texture is active so we don't double-flatten
+        if (params.algorithm !== 'fast' && Renderer.Get.isUnlitFlatMode()) {
+            Renderer.Get.setUnlitFlatMode(false);
+        }
+        AppConsole.success(LOC('lighting.delight_done', {
+            ms: Math.round(res.result.delightState.durationMs),
+            spec: res.result.delightState.specularPixelsFixed,
+        }));
+        return res.result.delightState;
+    }
+
+    public async toggleDelightTexture(useDelighted: boolean): Promise<IMeshDelightState | undefined> {
+        if (!this._importedMeshDimensions || !this._delightState?.hasBackup) {
+            return undefined;
+        }
+        const res = await this._workerController.execute({
+            action: 'ToggleDelightTexture',
+            params: { useDelighted },
+        });
+        if (this._handleErrors(res) || res.action !== 'ToggleDelightTexture') {
+            return undefined;
+        }
+        this._addWorkerMessagesToConsole(res.messages);
+        this._delightState = res.result.delightState;
+        Renderer.Get.useMesh({
+            buffers: res.result.buffers,
+            dimensions: res.result.dimensions,
+        });
+        return res.result.delightState;
     }
 
     private _applyMeshConstraints(dimensions: Vector3, resetDefaults: boolean) {
@@ -334,6 +398,7 @@ export class AppContext {
             this._importedTriangleCount = resultImport.result.triangleCount;
             this._hasVoxelMesh = false;
             this._hasBlockMesh = false;
+            this._delightState = undefined;
             UI.Get.resetVoxelPostControls();
             Renderer.Get.resetVoxelRotationPreview();
 
@@ -413,11 +478,9 @@ export class AppContext {
         const components = UI.Get.layout.voxelise.components;
 
         const activeSceneLights = Renderer.Get.getSceneLights().filter((l) => l.enabled && l.intensity > 0.001);
-        const delightMode = Renderer.Get.isUnlitFlatMode();
-        const delightBrightness = Renderer.Get.getDelightBrightness();
-        const sceneLighting = (delightMode || activeSceneLights.length > 0) ? {
-            delightMode,
-            delightBrightness,
+        const sceneLighting = activeSceneLights.length > 0 ? {
+            delightMode: false,
+            delightBrightness: 0,
             lights: activeSceneLights.map((l) => ({
                 id: l.id,
                 name: l.name,
@@ -440,6 +503,9 @@ export class AppContext {
             })),
         } : undefined;
 
+        const morphStack = UI.Get.getMorphStack();
+        const manualPlinthRadius = components.plinthRadius.getValue();
+
         AppConsole.info(LOC('voxelise.loading_voxel_mesh'));
         {
             // Instruct the worker to perform the job and await the result
@@ -454,11 +520,13 @@ export class AppContext {
                     voxelOverlapRule: components.voxelOverlapRule.getValue(),
                     surfaceRadius: components.surfaceRadius.getValue(),
                     coverageThreshold: components.coverageThreshold.getValue(),
-                    morphMode: components.morphMode.getValue(),
-                    morphPasses: components.morphPasses.getValue(),
+                    morphStack,
                     voxelMirror: components.voxelMirror.getValue(),
                     addBasePlinth: components.addBasePlinth.getValue(),
                     plinthThickness: components.plinthThickness.getValue(),
+                    plinthRadius: manualPlinthRadius > 0 ? manualPlinthRadius : undefined,
+                    plinthPadding: 2,
+                    plinthEmbed: components.plinthEmbed.getValue(),
                     hollow: components.hollow.getValue(),
                     wallThickness: components.wallThickness.getValue(),
                     removeFloatingIslands: components.removeFloatingIslands.getValue(),
@@ -845,9 +913,11 @@ export class AppContext {
             return false;
         }
         const isDichrome = blockSelectionAlgorithm === 'dichrome';
+        const isMonochrome = blockSelectionAlgorithm === 'monochrome';
+        const isDichromeDither = blockSelectionAlgorithm === 'dichrome-dither';
         const isPolychrome = blockSelectionAlgorithm === 'polychrome';
-        const isMultiBlockWeighted = isDichrome || isPolychrome;
-        const dichromeMonochromeMode = isDichrome && Boolean(components.dichromeMonochromeMode.getValue());
+        const isMultiBlockWeighted = isMultiBlockWeightedAlgorithm(blockSelectionAlgorithm);
+        const dichromeMonochromeMode = isMonochrome || (isDichrome && Boolean(components.dichromeMonochromeMode.getValue()));
         const selectedBlocks = dichromeMonochromeMode ?
             components.dichromeMonoBlocks.getValue() :
             isMultiBlockWeighted ?
@@ -857,7 +927,7 @@ export class AppContext {
             const uniqueBlocks = new Set(selectedBlocks);
             if (selectedBlocks.length < 2 || uniqueBlocks.size < 2) {
                 AppConsole.warning(LOC(
-                    blockSelectionAlgorithm === 'polychrome' ?
+                    isPolychrome ?
                         'assign.polychrome_requires_blocks' :
                         'assign.dichrome_requires_blocks',
                 ));
@@ -892,12 +962,13 @@ export class AppContext {
                     blockPalette: selectedBlocks,
                     blockSelectionAlgorithm: blockSelectionAlgorithm,
                     dichromeToneBias: components.dichromeToneBias.getValue(),
+                    dichromeThresholdMode: components.dichromeThresholdMode.getValue(),
                     dichromeMonochromeMode,
                     dichromeMonochromeSettings: precomputedMono?.snapshot,
                     dichromeMonochromeData: precomputedMono ?
                         { coords: precomputedMono.coords, states: precomputedMono.states } :
                         undefined,
-                    dithering: components.dithering.getValue(),
+                    dithering: isDichromeDither ? 'error-diffusion' : components.dithering.getValue(),
                     ditheringMagnitude: components.ditheringMagnitude.getValue(),
                     blockFilter: components.blockFilter.getValue(),
                     blockFilterThreshold: components.blockFilterThreshold.getValue(),
@@ -1343,9 +1414,7 @@ export class AppContext {
 
         if (this._hasBlockMesh) {
             const assignComps = UI.Get.layout.assign.components;
-            const isMultiBlockWeighted =
-                assignComps.blockSelectionAlgorithm.getValue() === 'dichrome' ||
-                assignComps.blockSelectionAlgorithm.getValue() === 'polychrome';
+            const isMultiBlockWeighted = isMultiBlockWeightedAlgorithm(assignComps.blockSelectionAlgorithm.getValue());
             const atlasName = isMultiBlockWeighted ? 'vanilla' : assignComps.textureAtlas.getValue();
             let moreBlocksToBuffer = false;
             let first = true;

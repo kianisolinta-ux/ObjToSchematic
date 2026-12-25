@@ -51,6 +51,18 @@ export async function doWork(message: TToWorkerMessage): Promise<TFromWorkerMess
                     result: WorkerClient.Get.renderMesh(message.params),
                     messages: StatusHandler.getAll(),
                 });
+            case 'ApplyDelight':
+                return Promise.resolve({
+                    action: 'ApplyDelight',
+                    result: WorkerClient.Get.applyDelight(message.params),
+                    messages: StatusHandler.getAll(),
+                });
+            case 'ToggleDelightTexture':
+                return Promise.resolve({
+                    action: 'ToggleDelightTexture',
+                    result: WorkerClient.Get.toggleDelightTexture(message.params),
+                    messages: StatusHandler.getAll(),
+                });
             case 'ExportGlb':
                 return Promise.resolve({
                     action: 'ExportGlb',

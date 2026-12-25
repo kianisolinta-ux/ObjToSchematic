@@ -1,5 +1,6 @@
 import { Bounds } from './bounds';
 import { RGBA, RGBAUtil } from './colour';
+import { TDelightAlgorithm } from './intrinsic_delight';
 import { LOC } from './localiser';
 import { degreesToRadians } from './math';
 import { TMonochromeProjection } from './monochrome_patterns';
@@ -12,6 +13,17 @@ import { AppError, ASSERT } from './util/error_util';
 import { LOG, LOG_WARN } from './util/log_util';
 import { TTexelExtension, TTexelInterpolation } from './util/type_util';
 import { Vector3 } from './vector';
+
+export interface IMeshDelightState {
+    algorithm: TDelightAlgorithm;
+    showingDelighted: boolean;
+    hasBackup: boolean;
+    specularPixelsFixed: number;
+    meanIlluminationGain: number;
+    fittedLightDir?: [number, number, number];
+    fittedAoStrength?: number;
+    durationMs: number;
+}
 
 export interface IExperimentalMeshMonochromeModifier {
     mode: 'monochrome' | 'grayscale' | 'off';
@@ -27,6 +39,7 @@ export interface IExperimentalMeshModifiers {
     delight?: {
         enabled: boolean;
         brightness: number;
+        algorithm?: TDelightAlgorithm;
     };
     sceneLights?: ISceneLight[];
     monochrome?: IExperimentalMeshMonochromeModifier;
@@ -57,10 +70,14 @@ export type SolidMaterial = BaseMaterial & {
     type: MaterialType.solid,
     colour: RGBA,
     canBeTextured: boolean,
+    originalColour?: RGBA,
+    delightedColour?: RGBA,
 }
 export type TexturedMaterial = BaseMaterial & {
     type: MaterialType.textured,
     diffuse?: TImageRawWrap,
+    originalDiffuse?: TImageRawWrap,
+    delightedDiffuse?: TImageRawWrap,
     interpolation: TTexelInterpolation,
     extension: TTexelExtension,
     transparency: TTransparencyOptions,
@@ -81,6 +98,7 @@ export class Mesh {
     private _materials!: MaterialMap;
     private _loadedTextures: Map<string, Texture>;
     public experimentalModifiers?: IExperimentalMeshModifiers;
+    public delightState?: IMeshDelightState;
 
     constructor(
         vertices: Vector3[],
@@ -124,6 +142,12 @@ export class Mesh {
                     })),
                 } : {}),
                 ...(this.experimentalModifiers.monochrome ? { monochrome: { ...this.experimentalModifiers.monochrome } } : {}),
+            };
+        }
+        if (this.delightState) {
+            clone.delightState = {
+                ...this.delightState,
+                ...(this.delightState.fittedLightDir ? { fittedLightDir: [...this.delightState.fittedLightDir] as [number, number, number] } : {}),
             };
         }
         return clone;

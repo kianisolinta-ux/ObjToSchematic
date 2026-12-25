@@ -17,17 +17,25 @@ export interface IAssignControlState {
 }
 
 export function isMultiBlockWeightedAlgorithm(algorithm: TAutoAssignAlgorithm): boolean {
-    return algorithm === 'dichrome' || algorithm === 'polychrome';
+    return (
+        algorithm === 'dichrome' ||
+        algorithm === 'monochrome' ||
+        algorithm === 'dichrome-dither' ||
+        algorithm === 'polychrome'
+    );
 }
 
 export interface IDichromeModeControlState {
     isDichrome: boolean;
+    isMonochrome: boolean;
+    isDichromeDither: boolean;
     isPolychrome: boolean;
     isDichromeMonoActive: boolean;
     showDichromeMonoToggle: boolean;
     showStrictBlackWhiteBlocks: boolean;
     showMultiTonePalette: boolean;
     showToneDiagram: boolean;
+    showThresholdMode: boolean;
     showStandardPalette: boolean;
     showColourGrading: boolean;
     showStandardAssignOptions: boolean;
@@ -36,21 +44,26 @@ export interface IDichromeModeControlState {
 
 export function computeDichromeControlVisibility(
     algorithm: TAutoAssignAlgorithm,
-    dichromeMonochromeMode: boolean,
+    dichromeMonochromeMode = false,
 ): IDichromeModeControlState {
     const isDichrome = algorithm === 'dichrome';
+    const isMonochrome = algorithm === 'monochrome';
+    const isDichromeDither = algorithm === 'dichrome-dither';
     const isPolychrome = algorithm === 'polychrome';
-    const isWeighted = isDichrome || isPolychrome;
-    const isDichromeMonoActive = isDichrome && dichromeMonochromeMode;
+    const isWeighted = isDichrome || isMonochrome || isDichromeDither || isPolychrome;
+    const isDichromeMonoActive = isMonochrome || (isDichrome && dichromeMonochromeMode);
 
     return {
         isDichrome,
+        isMonochrome,
+        isDichromeDither,
         isPolychrome,
         isDichromeMonoActive,
-        showDichromeMonoToggle: isDichrome,
+        showDichromeMonoToggle: false,
         showStrictBlackWhiteBlocks: isDichromeMonoActive,
-        showMultiTonePalette: isWeighted && !isDichromeMonoActive,
-        showToneDiagram: isWeighted && !isDichromeMonoActive,
+        showMultiTonePalette: (isDichrome || isDichromeDither || isPolychrome) && !isDichromeMonoActive,
+        showToneDiagram: (isDichrome || isDichromeDither || isPolychrome) && !isDichromeMonoActive,
+        showThresholdMode: isDichrome && !isDichromeMonoActive,
         showStandardPalette: !isWeighted,
         showColourGrading: !isDichromeMonoActive,
         showStandardAssignOptions: !isWeighted,
@@ -66,8 +79,8 @@ export function computeAssignControlState(input: IAssignControlStateInput): IAss
         autoAssignButtonVisible: isWeightedAlgo,
         autoAssignButtonEnabled: isWeightedAlgo && input.groupEnabled,
         autoAssignActive,
-        calculateLightingEnabled: input.groupEnabled && !autoAssignActive,
-        effectiveCalculateLighting: autoAssignActive ? false : input.requestedCalculateLighting,
+        calculateLightingEnabled: input.groupEnabled,
+        effectiveCalculateLighting: input.requestedCalculateLighting,
     };
 }
 

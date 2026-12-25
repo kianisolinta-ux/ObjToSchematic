@@ -30,6 +30,7 @@ import { EstimatedDimensions } from '../dimension_estimator';
 import { EAppEvent, EventManager } from '../event';
 import { TExporters } from '../exporters/exporters';
 import { InteractionManager, TInteractionTarget } from '../interaction';
+import { TDelightAlgorithm } from '../intrinsic_delight';
 import { LOC, Localiser, TLocalisedString } from '../localiser';
 import { MaterialMapManager } from '../material-map';
 import { MaterialType } from '../mesh';
@@ -39,7 +40,6 @@ import {
     generatePresetCustomGrid,
     ICustomMonochromePattern,
     isBuiltinMonochromePatternId,
-    isColourToneSupportedForMesh,
     loadCustomMonochromePatterns,
     MONOCHROME_PARAM_RANGES,
     MONOCHROME_PATTERN_SPECS,
@@ -52,7 +52,6 @@ import {
 } from '../monochrome_patterns';
 import { MeshType, Renderer } from '../renderer';
 import {
-    computeMonotoneLightButtonState,
     ISceneLight,
     MAX_SCENE_LIGHTS,
     TSceneLightType,
@@ -66,13 +65,13 @@ import {
 import { EAction } from '../util';
 import { ASSERT } from '../util/error_util';
 import { LOG } from '../util/log_util';
-import { TAxis } from '../util/type_util';
+import { TAxis, TDichromeThresholdMode } from '../util/type_util';
 import { TBlockSelectionAlgorithm, TDithering, TLightingPlacement, TLightingScope } from '../util/type_util';
 import { UIUtil } from '../util/ui_util';
 import { Vector3 } from '../vector';
 import { TVoxelOverlapRule } from '../voxel_mesh';
 import { computeVoxelPostControlState } from '../voxel_post_helpers';
-import { TMorphMode, TVoxelMirrorAxis } from '../voxel_postprocess';
+import { IMorphModifierStep, TMorphStepMode, TVoxelMirrorAxis } from '../voxel_postprocess';
 import { TVoxelisers } from '../voxelisers/voxelisers';
 import { PreviewParams, TReplaceMode, TReplaceScope } from '../worker_types';
 import { bindCameraScaleHud, buildCameraScaleHudHTML, ICameraScaleHudBinding } from './camera_scale_hud';
@@ -102,6 +101,7 @@ import { ExperimentalModeManager } from './experimental_mode';
 import { AppIcons } from './icons';
 import { HTMLBuilder, MiscComponents } from './misc';
 import { PaintingPanel } from './painting_panel';
+import { SculptingPanel } from './sculpting_panel';
 
 export type Group = {
     id: string,
@@ -271,8 +271,8 @@ export class UI {
                 'dimensionsReadout': new DimensionsReadoutComponent()
                     .setLabel('voxelise.components.dimensions'),
                 'voxeliser': new ComboboxComponent<TVoxelisers>()
-                    .addItem({ payload: 'ray-based', displayLocKey: 'voxelise.components.ray_based' })
                     .addItem({ payload: 'bvh-ray', displayLocKey: 'voxelise.components.bvh_ray' })
+                    .addItem({ payload: 'ray-based', displayLocKey: 'voxelise.components.ray_based' })
                     .addItem({ payload: 'bvh-ray-plus-thickness', displayLocKey: 'voxelise.components.bvh_ray_plus_thickness' })
                     .addItem({ payload: 'conservative-surface', displayLocKey: 'voxelise.components.conservative_surface' })
                     .addItem({ payload: 'solid-fill', displayLocKey: 'voxelise.components.solid_fill' })
@@ -283,6 +283,7 @@ export class UI {
                     .addItem({ payload: 'heightmap-relief', displayLocKey: 'voxelise.components.heightmap_relief' })
                     .addItem({ payload: 'ncrb', displayLocKey: 'voxelise.components.ncrb' })
                     .addItem({ payload: 'slab-stair', displayLocKey: 'voxelise.components.slab_stair' })
+                    .setDefaultValue('bvh-ray')
                     .setLabel('voxelise.components.algorithm')
                     .addValueChangedListener(() => {
                         this._appContext?.updateEstimatedVoxelDimensions(false);
@@ -331,29 +332,6 @@ export class UI {
                         payload: 'first',
                     })
                     .setLabel('voxelise.components.voxel_overlap'),
-                'morphMode': new ComboboxComponent<TMorphMode>()
-                    .addItem({ payload: 'none', displayLocKey: 'voxelise.components.morph_none' })
-                    .addItem({ payload: 'close', displayLocKey: 'voxelise.components.morph_close' })
-                    .addItem({ payload: 'smooth', displayLocKey: 'voxelise.components.morph_smooth' })
-                    .addItem({ payload: 'bevel', displayLocKey: 'voxelise.components.morph_bevel' })
-                    .addItem({ payload: 'fill-cavities', displayLocKey: 'voxelise.components.morph_fill_cavities' })
-                    .addItem({ payload: 'dilate', displayLocKey: 'voxelise.components.morph_dilate' })
-                    .addItem({ payload: 'erode', displayLocKey: 'voxelise.components.morph_erode' })
-                    .setLabel('voxelise.components.morph_mode')
-                    .addValueChangedListener(() => {
-                        this._updateVoxeliseControls(this._ui.voxelise.components.morphMode.getEnabled());
-                    })
-                    .addEnabledChangedListener((isEnabled) => {
-                        this._updateVoxeliseControls(isEnabled);
-                    }),
-                'morphPasses': new SliderComponent()
-                    .setMin(1)
-                    .setMax(3)
-                    .setDefaultValue(1)
-                    .setDecimals(0)
-                    .setStep(1)
-                    .setLabel('voxelise.components.morph_passes')
-                    .setShouldObeyGroupEnables(false),
                 'voxelMirror': new ComboboxComponent<TVoxelMirrorAxis>()
                     .addItem({ payload: 'none', displayLocKey: 'voxelise.components.mirror_none' })
                     .addItem({ payload: 'x', displayLocKey: 'voxelise.components.mirror_x' })
@@ -371,13 +349,29 @@ export class UI {
                     .addEnabledChangedListener((isEnabled) => {
                         this._updateVoxeliseControls(isEnabled);
                     }),
+                'plinthRadius': new SliderComponent()
+                    .setMin(0)
+                    .setMax(64)
+                    .setDefaultValue(0)
+                    .setDecimals(0)
+                    .setStep(1)
+                    .setLabel('voxelise.components.plinth_radius')
+                    .setShouldObeyGroupEnables(false),
                 'plinthThickness': new SliderComponent()
                     .setMin(1)
-                    .setMax(4)
-                    .setDefaultValue(1)
+                    .setMax(12)
+                    .setDefaultValue(2)
                     .setDecimals(0)
                     .setStep(1)
                     .setLabel('voxelise.components.plinth_thickness')
+                    .setShouldObeyGroupEnables(false),
+                'plinthEmbed': new SliderComponent()
+                    .setMin(0)
+                    .setMax(24)
+                    .setDefaultValue(0)
+                    .setDecimals(0)
+                    .setStep(1)
+                    .setLabel('voxelise.components.plinth_embed')
                     .setShouldObeyGroupEnables(false),
                 'hollow': new CheckboxComponent()
                     .setCheckedText('voxelise.components.hollow_on')
@@ -421,22 +415,22 @@ export class UI {
                     .setPlaceholderText('misc.advanced_settings'),
             },
             componentOrder: [
+                'voxeliser',
                 'constraintAxis',
                 'size',
                 'dimensionsReadout',
+                'surfaceRadius',
+                'coverageThreshold',
                 'hollow',
                 'wallThickness',
                 'removeFloatingIslands',
                 'minIslandSize',
-                'morphMode',
-                'morphPasses',
                 'voxelMirror',
                 'addBasePlinth',
+                'plinthRadius',
                 'plinthThickness',
+                'plinthEmbed',
                 'placeholder',
-                'voxeliser',
-                'surfaceRadius',
-                'coverageThreshold',
                 'ambientOcclusion',
                 'multisampleColouring',
                 'voxelOverlapRule',
@@ -521,10 +515,20 @@ export class UI {
                     .addValueChangedListener(() => {
                         this._scheduleAutoAssignIfActive();
                     }),
+                'dichromeThresholdMode': new ComboboxComponent<TDichromeThresholdMode>()
+                    .addItem({ payload: 'auto-otsu', displayLocKey: 'assign.components.threshold_auto_otsu' })
+                    .addItem({ payload: 'auto-quantile', displayLocKey: 'assign.components.threshold_auto_quantile' })
+                    .addItem({ payload: 'uniform', displayLocKey: 'assign.components.threshold_uniform' })
+                    .setDefaultValue('auto-otsu')
+                    .setLabel('assign.components.threshold_mode_label')
+                    .setShouldObeyGroupEnables(false)
+                    .addValueChangedListener(() => {
+                        this._scheduleAutoAssignIfActive();
+                    }),
                 'blockSelectionAlgorithm': new ComboboxComponent<TBlockSelectionAlgorithm>()
+                    .addItem({ payload: 'ciede2000', displayLocKey: 'assign.components.ciede2000' })
                     .addItem({ payload: 'nearest-color', displayLocKey: 'assign.components.nearest_color' })
                     .addItem({ payload: 'color-chart-match', displayLocKey: 'assign.components.color_chart_match' })
-                    .addItem({ payload: 'ciede2000', displayLocKey: 'assign.components.ciede2000' })
                     .addItem({ payload: 'hue-preserve', displayLocKey: 'assign.components.hue_preserve' })
                     .addItem({ payload: 'texture-smooth', displayLocKey: 'assign.components.texture_smooth' })
                     .addItem({ payload: 'edge-contour', displayLocKey: 'assign.components.edge_contour' })
@@ -532,8 +536,11 @@ export class UI {
                     .addItem({ payload: 'palette-quantized', displayLocKey: 'assign.components.palette_quantized' })
                     .addItem({ payload: 'character-statue', displayLocKey: 'assign.components.character_statue' })
                     .addItem({ payload: 'dichrome', displayLocKey: 'assign.components.dichrome' })
+                    .addItem({ payload: 'monochrome', displayLocKey: 'assign.components.monochrome_algo' })
+                    .addItem({ payload: 'dichrome-dither', displayLocKey: 'assign.components.dichrome_dither' })
                     .addItem({ payload: 'polychrome', displayLocKey: 'assign.components.polychrome' })
                     .addItem({ payload: 'slab-stair', displayLocKey: 'assign.components.slab_stair' })
+                    .setDefaultValue('ciede2000')
                     .setLabel('assign.components.block_selection_algorithm')
                     .addValueChangedListener((newValue: TBlockSelectionAlgorithm) => {
                         this._updateBlockSelectionControls(
@@ -806,7 +813,7 @@ export class UI {
             },
             componentOrder: [
                 'blockSelectionAlgorithm',
-                'dichromeMonochromeMode',
+                'dichromeThresholdMode',
                 'dichromeMonoBlocks',
                 'blockPalette',
                 'dichromePalette',
@@ -970,48 +977,8 @@ export class UI {
                             return Renderer.Get.getModelsAvailable() >= MeshType.BlockMesh;
                         })
                         .setTooltip('toolbar.color_chart', 'right'),
-                    'grayscale': new ToolbarItemComponent({ id: 'grayscale', iconSVG: AppIcons.GRAYSCALE })
-                        .onClick(() => {
-                            Renderer.Get.toggleGrayscaleMode();
-                            this._hideColorChartInspector();
-                            this._setMonochromePanelOpen(false);
-                            this._syncMonochromeToolbarState(true);
-                        })
-                        .isActive(() => {
-                            return Renderer.Get.isGrayscaleEnabled();
-                        })
-                        .isEnabled(() => {
-                            return isColourToneSupportedForMesh(Renderer.Get.getActiveMeshType());
-                        })
-                        .setTooltip('toolbar.grayscale_mode', 'right'),
-                    'monochrome': new ToolbarItemComponent({ id: 'monochrome', iconSVG: AppIcons.MONOCHROME })
-                        .onClick(() => {
-                            const turnedOn = Renderer.Get.toggleMonochromeMode();
-                            this._hideColorChartInspector();
-                            this._syncMonochromeToolbarState(true);
-                            this._setMonochromePanelOpen(turnedOn);
-                            this._syncMonochromeToolbarState(true);
-                        })
-                        .isActive(() => {
-                            return Renderer.Get.isMonochromeEnabled();
-                        })
-                        .isEnabled(() => {
-                            return isColourToneSupportedForMesh(Renderer.Get.getActiveMeshType());
-                        })
-                        .setTooltip('toolbar.monochrome_mode', 'right'),
-                    'monochromePattern': new ToolbarItemComponent({ id: 'monochromePattern', iconSVG: AppIcons.MONOCHROME_PATTERN })
-                        .onClick(() => {
-                            this._setMonochromePanelOpen(!this._isMonochromePanelOpen);
-                        })
-                        .isActive(() => {
-                            return this._isMonochromePanelOpen && Renderer.Get.isMonochromeEnabled();
-                        })
-                        .isEnabled(() => {
-                            return Renderer.Get.isMonochromeEnabled();
-                        })
-                        .setTooltip('toolbar.monochrome_pattern_btn', 'right'),
                 },
-                componentOrder: ['mesh', 'voxelMesh', 'blockMesh', 'colorChart', 'grayscale', 'monochrome', 'monochromePattern'],
+                componentOrder: ['mesh', 'voxelMesh', 'blockMesh', 'colorChart'],
             },
             'debug': {
                 components: {
@@ -1232,14 +1199,10 @@ export class UI {
     private _autoAssignEnabled = false;
     private _autoAssignRunning = false;
     private _isUpdatingBlockSelectionControls = false;
-    private _lastBlockSelectionAlgorithm: TBlockSelectionAlgorithm = 'nearest-color';
     private _savedNonSlabStairAlgorithm?: TBlockSelectionAlgorithm;
-    private _savedNonCiedeSettings?: {
-        dithering: TDithering;
-        errorWeight: number;
-        colourAccuracy: number;
-        blockFilter: boolean;
-    };
+    private _isDelightBusy = false;
+    private _morphStack: IMorphModifierStep[] = [];
+    private _morphSeqCounter = 1;
     private _autoAssignScheduler!: IAutoAssignScheduler;
     private _activeSidebarSections = new Set<TSidebarSectionId>();
     private _heldMoveKeys = new Set<string>();
@@ -1639,11 +1602,6 @@ export class UI {
                     }
                     toolbarHTML.add('</div><div class="toolbar-group toolbar-color-chart-group">');
                     toolbarHTML.add(toolbarGroup.components.colorChart.generateHTML());
-                    toolbarHTML.add('</div><div class="toolbar-group toolbar-color-chart-group">');
-                    toolbarHTML.add(toolbarGroup.components.grayscale.generateHTML());
-                    toolbarHTML.add('</div><div class="toolbar-group toolbar-monochrome-group" id="toolbar-monochrome-group">');
-                    toolbarHTML.add(toolbarGroup.components.monochrome.generateHTML());
-                    toolbarHTML.add(`<div class="toolbar-mono-tune-wrap hide" id="toolbar-mono-tune-wrap">${toolbarGroup.components.monochromePattern.generateHTML()}</div>`);
                     toolbarHTML.add('</div></div>');
                 } else {
                     toolbarHTML.add('<div class="toolbar-group">');
@@ -2007,10 +1965,8 @@ export class UI {
         if (sculptingTitle) {
             sculptingTitle.textContent = LOC('voxel_post.sculpting.title');
         }
-        const sculptingEmpty = document.getElementById('voxel-sculpting-empty');
-        if (sculptingEmpty) {
-            sculptingEmpty.textContent = LOC('voxel_post.sculpting.empty_placeholder');
-        }
+        SculptingPanel.Get.refreshTranslations();
+        this._refreshMorphStackUI();
         const paintingTitle = document.querySelector('#voxel-subblock-painting-toggle .voxel-subblock-title');
         if (paintingTitle) {
             paintingTitle.textContent = LOC('voxel_post.painting.title');
@@ -2178,7 +2134,11 @@ export class UI {
     private _getGroupHTML(group: Group) {
         let execHTML = group.execButton?.generateHTML() ?? '';
         if (group.id === 'assign') {
-            execHTML = `<div class="assign-action-row">
+            execHTML = `<div class="assign-algo-tone-tools hide" id="assign-algo-tone-tools">
+                <button type="button" class="assign-tone-tool-btn" id="assign-grayscale-preview-btn" aria-pressed="false">${LOC('toolbar.grayscale_mode')}</button>
+                <button type="button" class="assign-tone-tool-btn hide" id="assign-mono-pattern-btn">${LOC('toolbar.monochrome_pattern_btn')}</button>
+            </div>
+            <div class="assign-action-row">
                 ${group.execButton?.generateHTML() ?? ''}
                 <button
                     type="button"
@@ -2190,7 +2150,14 @@ export class UI {
                 >${LOC('assign.auto_update_button')}</button>
             </div>`;
         } else if (group.id === 'voxelise') {
-            execHTML = `${group.execButton?.generateHTML() ?? ''}
+            execHTML = `<div class="morph-stack-panel" id="voxel-morph-stack-panel">
+                <div class="morph-stack-header">
+                    <span class="morph-stack-title" id="morph-stack-title">${LOC('voxelise.components.morph_stack_title')}</span>
+                    <button type="button" class="morph-stack-add-btn" id="morph-stack-add-btn">+ ${LOC('voxelise.components.morph_stack_add')}</button>
+                </div>
+                <div class="morph-stack-list" id="voxel-morph-stack-list"></div>
+            </div>
+            ${group.execButton?.generateHTML() ?? ''}
             <div class="voxel-io-action-row">
                 <button
                     type="button"
@@ -2260,7 +2227,7 @@ export class UI {
                             ${chevronIcon}
                         </button>
                         <div class="voxel-subblock-body hide" id="voxel-subblock-sculpting-body">
-                            <div class="paint-empty-note" id="voxel-sculpting-empty">${LOC('voxel_post.sculpting.empty_placeholder')}</div>
+                            ${SculptingPanel.Get.generateHTML()}
                         </div>
                     </div>
                     <div class="voxel-subblock" id="voxel-subblock-painting">
@@ -2447,7 +2414,10 @@ export class UI {
             };
             bindSubblockToggle('voxel-subblock-sculpting-toggle', 'voxel-subblock-sculpting-body', 'voxel-subblock-sculpting');
             bindSubblockToggle('voxel-subblock-painting-toggle', 'voxel-subblock-painting-body', 'voxel-subblock-painting');
+            SculptingPanel.Get.registerEvents();
             PaintingPanel.Get.registerEvents();
+            this._registerMorphStackEvents();
+            this._registerAssignToneToolsEvents();
 
             this._syncSidebarSectionFilterUI();
             this.syncVoxelIOButtons();
@@ -2758,9 +2728,147 @@ export class UI {
         });
     }
 
+    public getMorphStack(): IMorphModifierStep[] {
+        return this._morphStack.map((s) => ({ ...s }));
+    }
+
+    private _registerMorphStackEvents(): void {
+        if (typeof document === 'undefined') return;
+        document.getElementById('morph-stack-add-btn')?.addEventListener('click', () => {
+            this._morphStack.push({
+                id: `morph_${this._morphSeqCounter++}`,
+                mode: 'close',
+                passes: 1,
+                enabled: true,
+            });
+            this._refreshMorphStackUI();
+        });
+        this._refreshMorphStackUI();
+    }
+
+    private _refreshMorphStackUI(): void {
+        if (typeof document === 'undefined') return;
+        const titleEl = document.getElementById('morph-stack-title');
+        if (titleEl) titleEl.textContent = LOC('voxelise.components.morph_stack_title');
+        const addBtn = document.getElementById('morph-stack-add-btn');
+        if (addBtn) addBtn.textContent = `+ ${LOC('voxelise.components.morph_stack_add')}`;
+        const listEl = document.getElementById('voxel-morph-stack-list');
+        if (!listEl) return;
+
+        if (this._morphStack.length === 0) {
+            listEl.innerHTML = `<div class="morph-stack-empty">${this._escapeMonoHTML(LOC('voxelise.components.morph_stack_empty'))}</div>`;
+            return;
+        }
+
+        const modes: Array<{ value: TMorphStepMode; label: string }> = [
+            { value: 'close', label: LOC('voxelise.components.morph_close') },
+            { value: 'smooth', label: LOC('voxelise.components.morph_smooth') },
+            { value: 'bevel', label: LOC('voxelise.components.morph_bevel') },
+            { value: 'fill-cavities', label: LOC('voxelise.components.morph_fill_cavities') },
+            { value: 'dilate', label: LOC('voxelise.components.morph_dilate') },
+            { value: 'erode', label: LOC('voxelise.components.morph_erode') },
+        ];
+
+        listEl.innerHTML = this._morphStack.map((step, idx) => {
+            const opts = modes.map((m) =>
+                `<option value="${m.value}" ${step.mode === m.value ? 'selected' : ''}>${this._escapeMonoHTML(m.label)}</option>`,
+            ).join('');
+            return `
+                <div class="morph-stack-item ${step.enabled ? '' : 'is-disabled'}" data-morph-id="${step.id}">
+                    <input type="checkbox" class="morph-step-enabled" ${step.enabled ? 'checked' : ''} aria-label="${step.id}" />
+                    <select class="morph-step-mode">${opts}</select>
+                    <input type="number" class="morph-step-passes" min="1" max="3" step="1" value="${step.passes}" title="${this._escapeMonoHTML(LOC('voxelise.components.morph_passes'))}" />
+                    <button type="button" class="morph-step-btn" data-morph-act="up" ${idx === 0 ? 'disabled' : ''}>↑</button>
+                    <button type="button" class="morph-step-btn" data-morph-act="down" ${idx === this._morphStack.length - 1 ? 'disabled' : ''}>↓</button>
+                    <button type="button" class="morph-step-btn danger" data-morph-act="del">×</button>
+                </div>
+            `;
+        }).join('');
+
+        listEl.querySelectorAll<HTMLElement>('.morph-stack-item').forEach((row) => {
+            const id = row.getAttribute('data-morph-id');
+            const idx = this._morphStack.findIndex((s) => s.id === id);
+            if (idx < 0) return;
+            row.querySelector('.morph-step-enabled')?.addEventListener('change', (e) => {
+                this._morphStack[idx].enabled = (e.target as HTMLInputElement).checked;
+                this._refreshMorphStackUI();
+            });
+            row.querySelector('.morph-step-mode')?.addEventListener('change', (e) => {
+                this._morphStack[idx].mode = (e.target as HTMLSelectElement).value as TMorphStepMode;
+            });
+            row.querySelector('.morph-step-passes')?.addEventListener('change', (e) => {
+                const v = parseInt((e.target as HTMLInputElement).value, 10);
+                this._morphStack[idx].passes = Number.isFinite(v) ? Math.max(1, Math.min(3, v)) : 1;
+            });
+            row.querySelector('[data-morph-act="up"]')?.addEventListener('click', () => {
+                if (idx <= 0) return;
+                const tmp = this._morphStack[idx - 1];
+                this._morphStack[idx - 1] = this._morphStack[idx];
+                this._morphStack[idx] = tmp;
+                this._refreshMorphStackUI();
+            });
+            row.querySelector('[data-morph-act="down"]')?.addEventListener('click', () => {
+                if (idx >= this._morphStack.length - 1) return;
+                const tmp = this._morphStack[idx + 1];
+                this._morphStack[idx + 1] = this._morphStack[idx];
+                this._morphStack[idx] = tmp;
+                this._refreshMorphStackUI();
+            });
+            row.querySelector('[data-morph-act="del"]')?.addEventListener('click', () => {
+                this._morphStack.splice(idx, 1);
+                this._refreshMorphStackUI();
+            });
+        });
+    }
+
+    private _registerAssignToneToolsEvents(): void {
+        if (typeof document === 'undefined') return;
+        document.getElementById('assign-grayscale-preview-btn')?.addEventListener('click', () => {
+            const on = Renderer.Get.toggleGrayscaleMode();
+            this._hideColorChartInspector();
+            if (on) {
+                this._setMonochromePanelOpen(false);
+            }
+            this._syncAssignToneToolsUI();
+        });
+        document.getElementById('assign-mono-pattern-btn')?.addEventListener('click', () => {
+            if (!Renderer.Get.isMonochromeEnabled()) {
+                Renderer.Get.toggleMonochromeMode();
+            }
+            this._setMonochromePanelOpen(!this._isMonochromePanelOpen);
+            this._syncAssignToneToolsUI();
+        });
+        this._syncAssignToneToolsUI();
+    }
+
+    private _syncAssignToneToolsUI(): void {
+        if (typeof document === 'undefined') return;
+        const algo = this._ui.assign.components.blockSelectionAlgorithm.getValue();
+        const isDichrome = algo === 'dichrome' || algo === 'dichrome-dither';
+        const isMono = algo === 'monochrome';
+        const row = document.getElementById('assign-algo-tone-tools');
+        if (row) {
+            row.classList.toggle('hide', !(isDichrome || isMono));
+        }
+        const grayBtn = document.getElementById('assign-grayscale-preview-btn');
+        if (grayBtn) {
+            const active = Renderer.Get.isGrayscaleEnabled();
+            grayBtn.classList.toggle('active', active);
+            grayBtn.setAttribute('aria-pressed', String(active));
+            grayBtn.textContent = LOC('toolbar.grayscale_mode');
+        }
+        const patBtn = document.getElementById('assign-mono-pattern-btn');
+        if (patBtn) {
+            patBtn.classList.toggle('hide', !isMono);
+            patBtn.classList.toggle('active', this._isMonochromePanelOpen && Renderer.Get.isMonochromeEnabled());
+            patBtn.textContent = LOC('toolbar.monochrome_pattern_btn');
+        }
+    }
+
     private _updateVoxeliseControls(groupEnabled: boolean) {
         const components = this._ui.voxelise.components;
         const algo = components.voxeliser.getValue();
+
         const isSdf = algo === 'sdf-shell';
         components.surfaceRadius.setEnabled(groupEnabled && isSdf, false);
         components.surfaceRadius.setVisible(isSdf);
@@ -2777,19 +2885,18 @@ export class UI {
         components.minIslandSize.setEnabled(groupEnabled && islandsOn, false);
         components.minIslandSize.setVisible(islandsOn);
 
-        const morphOn = components.morphMode.getValue() !== 'none';
-        components.morphPasses.setEnabled(groupEnabled && morphOn, false);
-        components.morphPasses.setVisible(morphOn);
-
         const plinthOn = components.addBasePlinth.getValue();
+        components.plinthRadius.setEnabled(groupEnabled && plinthOn, false);
+        components.plinthRadius.setVisible(plinthOn);
         components.plinthThickness.setEnabled(groupEnabled && plinthOn, false);
         components.plinthThickness.setVisible(plinthOn);
+        components.plinthEmbed.setEnabled(groupEnabled && plinthOn, false);
+        components.plinthEmbed.setVisible(plinthOn);
 
-        // Enforce strict bidirectional compatibility for slab-stair mode.
+        // Strict compatibility for slab-stair mesh format without switching non-slab choices
         const isSlabStair = algo === 'slab-stair';
         const assignAlgoCombo = this._ui.assign.components.blockSelectionAlgorithm;
-        const payloads = assignAlgoCombo.getItemPayloads();
-        for (const payload of payloads) {
+        for (const payload of assignAlgoCombo.getItemPayloads()) {
             assignAlgoCombo.setOptionEnabledByPayload(payload, isSlabStair ? payload === 'slab-stair' : payload !== 'slab-stair');
         }
         const currentAssign = assignAlgoCombo.getValue();
@@ -2797,13 +2904,13 @@ export class UI {
             this._savedNonSlabStairAlgorithm = currentAssign;
             assignAlgoCombo.setValue('slab-stair');
         } else if (!isSlabStair && currentAssign === 'slab-stair') {
-            assignAlgoCombo.setValue(this._savedNonSlabStairAlgorithm ?? 'nearest-color');
+            assignAlgoCombo.setValue(this._savedNonSlabStairAlgorithm ?? 'ciede2000');
         }
     }
 
     /**
-     * Enable assignment tuning controls for every block selection algorithm.
-     * Both algorithms share colour preprocessing and contextual scoring settings.
+     * Show and enable ONLY the controls relevant to the selected block selection algorithm.
+     * Changing options or switching algorithms never silently mutates unrelated settings.
      */
     private _updateBlockSelectionControls(blockSelectionAlgorithm: TBlockSelectionAlgorithm, groupEnabled: boolean) {
         if (this._isUpdatingBlockSelectionControls) {
@@ -2818,35 +2925,8 @@ export class UI {
                 return;
             }
             if (voxelAlgo !== 'slab-stair' && blockSelectionAlgorithm === 'slab-stair') {
-                components.blockSelectionAlgorithm.setValue(this._savedNonSlabStairAlgorithm ?? 'nearest-color');
+                components.blockSelectionAlgorithm.setValue(this._savedNonSlabStairAlgorithm ?? 'ciede2000');
                 return;
-            }
-            const prevAlgo = this._lastBlockSelectionAlgorithm;
-            if (blockSelectionAlgorithm !== prevAlgo) {
-                this._lastBlockSelectionAlgorithm = blockSelectionAlgorithm;
-                if (blockSelectionAlgorithm === 'ciede2000') {
-                    this._savedNonCiedeSettings = {
-                        dithering: components.dithering.getValue(),
-                        errorWeight: components.errorWeight.getValue(),
-                        colourAccuracy: components.colourAccuracy.getValue(),
-                        blockFilter: components.blockFilter.getValue(),
-                    };
-                    components.dithering.setValue('off');
-                    components.errorWeight.setValue(0);
-                    components.colourAccuracy.setValue(8);
-                    components.blockFilter.uncheck();
-                } else if (prevAlgo === 'ciede2000' && this._savedNonCiedeSettings) {
-                    const saved = this._savedNonCiedeSettings;
-                    this._savedNonCiedeSettings = undefined;
-                    components.dithering.setValue(saved.dithering);
-                    components.errorWeight.setValue(saved.errorWeight);
-                    components.colourAccuracy.setValue(saved.colourAccuracy);
-                    if (saved.blockFilter) {
-                        components.blockFilter.check();
-                    } else {
-                        components.blockFilter.uncheck();
-                    }
-                }
             }
 
             const controlState = computeAssignControlState({
@@ -2856,27 +2936,30 @@ export class UI {
                 requestedCalculateLighting: components.calculateLighting.getValue(),
             });
 
-            if (controlState.autoAssignActive && components.calculateLighting.getValue()) {
-                components.calculateLighting.uncheck();
-                Renderer.Get.setLightingAvailable(false);
-            }
-
             if (!controlState.isWeightedAlgo) {
                 this.cancelAutoAssign();
             }
 
-            const vis = computeDichromeControlVisibility(
-                blockSelectionAlgorithm,
-                Boolean(components.dichromeMonochromeMode.getValue()),
-            );
+            // Keep viewport halftone preview cleanly synced when user picks monochrome algorithm
+            if (blockSelectionAlgorithm === 'monochrome' && !Renderer.Get.isMonochromeEnabled()) {
+                Renderer.Get.toggleMonochromeMode();
+            } else if (blockSelectionAlgorithm !== 'monochrome' && Renderer.Get.isMonochromeEnabled()) {
+                Renderer.Get.toggleMonochromeMode();
+                this._setMonochromePanelOpen(false);
+            }
+
+            const vis = computeDichromeControlVisibility(blockSelectionAlgorithm, false);
             const hasColourAssignment = vis.showStandardAssignOptions;
             const ditheringEnabled = hasColourAssignment && components.dithering.getValue() !== 'off';
             const blockFilterEnabled = hasColourAssignment && components.blockFilter.getValue();
             const styleActive = vis.showColourGrading && components.colourStyle.getValue() !== 'none';
             const lightingEnabled = controlState.effectiveCalculateLighting;
 
-            components.dichromeMonochromeMode.setEnabled(groupEnabled && vis.showDichromeMonoToggle, false);
-            components.dichromeMonochromeMode.setVisible(vis.showDichromeMonoToggle);
+            components.blockSelectionAlgorithm.setEnabled(groupEnabled, false);
+            components.blockSelectionAlgorithm.setVisible(true);
+
+            components.dichromeThresholdMode.setEnabled(groupEnabled && vis.showThresholdMode, false);
+            components.dichromeThresholdMode.setVisible(vis.showThresholdMode);
             components.dichromeMonoBlocks.setEnabled(groupEnabled && vis.showStrictBlackWhiteBlocks, false);
             components.dichromeMonoBlocks.setVisible(vis.showStrictBlackWhiteBlocks);
 
@@ -2899,10 +2982,11 @@ export class UI {
             components.materialFilter.setEnabled(groupEnabled && hasColourAssignment, false);
             components.materialFilter.setVisible(hasColourAssignment);
 
+            const showDitherMag = ditheringEnabled || vis.isDichromeDither;
             components.dithering.setEnabled(groupEnabled && hasColourAssignment, false);
             components.dithering.setVisible(hasColourAssignment);
-            components.ditheringMagnitude.setEnabled(groupEnabled && ditheringEnabled, false);
-            components.ditheringMagnitude.setVisible(ditheringEnabled);
+            components.ditheringMagnitude.setEnabled(groupEnabled && showDitherMag, false);
+            components.ditheringMagnitude.setVisible(showDitherMag);
 
             components.blockFilter.setEnabled(groupEnabled && hasColourAssignment, false);
             components.blockFilter.setVisible(hasColourAssignment);
@@ -2943,6 +3027,7 @@ export class UI {
             components.lightingLightBlock.setEnabled(groupEnabled && lightingEnabled, false);
             components.lightingLightBlock.setVisible(lightingEnabled);
 
+            this._syncAssignToneToolsUI();
             this._syncAssignFooterUI(controlState);
         } finally {
             this._isUpdatingBlockSelectionControls = false;
@@ -3722,9 +3807,10 @@ export class UI {
     }
 
     private _onMonochromeSettingsChanged(): void {
+        const algo = this._ui.assign.components.blockSelectionAlgorithm.getValue();
         if (
-            this._ui.assign.components.blockSelectionAlgorithm.getValue() === 'dichrome' &&
-            this._ui.assign.components.dichromeMonochromeMode.getValue()
+            algo === 'monochrome' ||
+            (algo === 'dichrome' && this._ui.assign.components.dichromeMonochromeMode.getValue())
         ) {
             this._scheduleAutoAssignIfActive();
         }
@@ -3752,18 +3838,20 @@ export class UI {
                 }
             }
         }
+        this._syncAssignToneToolsUI();
     }
 
     private _positionMonochromePopoverDefault(panel: HTMLElement): void {
         if (typeof window === 'undefined') return;
-        const groupEl = document.getElementById('toolbar-monochrome-group');
+        const anchorEl = document.getElementById('assign-mono-pattern-btn') ??
+            document.getElementById('toolbar-monochrome-group');
         const panelWidth = panel.offsetWidth || 412;
         const panelHeight = panel.offsetHeight || 420;
 
         let left = 440;
         let top = 120;
-        if (groupEl) {
-            const rect = groupEl.getBoundingClientRect();
+        if (anchorEl) {
+            const rect = anchorEl.getBoundingClientRect();
             left = Math.round(rect.right + 12);
             top = Math.round(rect.top - 48);
         }
@@ -3812,6 +3900,7 @@ export class UI {
         });
 
         this._syncMonochromeSliderDisplays();
+        this._syncAssignToneToolsUI();
     }
 
     private _syncMonochromeSliderDisplays(): void {
@@ -4580,33 +4669,51 @@ export class UI {
                             <span class="lighting-btn-icon">${AppIcons.LIGHT_BULB}</span>
                             <span class="lighting-btn-count hide" id="lighting-count-badge">0</span>
                         </button>
-                        <button
-                            type="button"
-                            class="lighting-action-btn"
-                            id="lighting-monotone-unlit-btn"
-                            title="${this._escapeMonoHTML(LOC('lighting.monotone_unlit_tooltip'))}"
-                            aria-label="${this._escapeMonoHTML(LOC('lighting.monotone_unlit_label'))}"
-                            aria-pressed="false"
-                        >
-                            <span class="lighting-btn-icon">${AppIcons.LIGHT_BULB_OFF}</span>
-                        </button>
                     </div>
-                    <div class="lighting-delight-row" id="lighting-delight-brightness-row">
+                    <div class="lighting-delight-bake" id="lighting-delight-bake-panel">
                         <div class="lighting-delight-head">
-                            <label class="light-field-label" for="lighting-delight-brightness-range" id="lighting-delight-brightness-label">${this._escapeMonoHTML(LOC('lighting.delight_brightness_label'))}</label>
-                            <div class="lighting-delight-meta">
-                                <span class="lighting-delight-val" id="lighting-delight-brightness-val">0%</span>
-                                <button type="button" class="lighting-delight-reset" id="lighting-delight-brightness-reset">${this._escapeMonoHTML(LOC('lighting.delight_brightness_reset'))}</button>
-                            </div>
+                            <label class="light-field-label" for="lighting-delight-algo-select" id="lighting-delight-algo-label">${this._escapeMonoHTML(LOC('lighting.delight_algo_label'))}</label>
                         </div>
-                        <input
-                            type="range"
-                            id="lighting-delight-brightness-range"
-                            min="-0.75"
-                            max="0.75"
-                            step="0.05"
-                            value="0"
-                        />
+                        <select class="lighting-delight-select" id="lighting-delight-algo-select">
+                            <option value="intrinsic" selected>${this._escapeMonoHTML(LOC('lighting.delight_algo_intrinsic'))}</option>
+                            <option value="retinex">${this._escapeMonoHTML(LOC('lighting.delight_algo_retinex'))}</option>
+                            <option value="fast">${this._escapeMonoHTML(LOC('lighting.delight_algo_fast'))}</option>
+                        </select>
+                        <div class="lighting-delight-presets" id="lighting-delight-presets">
+                            <button type="button" class="light-seg-btn" data-delight-preset="soft" id="delight-preset-soft">${this._escapeMonoHTML(LOC('lighting.delight_preset_soft'))}</button>
+                            <button type="button" class="light-seg-btn active" data-delight-preset="tripo" id="delight-preset-tripo">${this._escapeMonoHTML(LOC('lighting.delight_preset_tripo'))}</button>
+                            <button type="button" class="light-seg-btn" data-delight-preset="strong" id="delight-preset-strong">${this._escapeMonoHTML(LOC('lighting.delight_preset_strong'))}</button>
+                        </div>
+                        <div class="lighting-delight-slider-row">
+                            <div class="lighting-delight-head">
+                                <label class="light-field-label" for="lighting-delight-strength-range" id="lighting-delight-strength-label">${this._escapeMonoHTML(LOC('lighting.delight_strength_label'))}</label>
+                                <span class="lighting-delight-val" id="lighting-delight-strength-val">75%</span>
+                            </div>
+                            <input type="range" id="lighting-delight-strength-range" min="0" max="1" step="0.05" value="0.75" />
+                        </div>
+                        <div class="lighting-delight-slider-row">
+                            <div class="lighting-delight-head">
+                                <label class="light-field-label" for="lighting-delight-specular-range" id="lighting-delight-specular-label">${this._escapeMonoHTML(LOC('lighting.delight_specular_label'))}</label>
+                                <span class="lighting-delight-val" id="lighting-delight-specular-val">70%</span>
+                            </div>
+                            <input type="range" id="lighting-delight-specular-range" min="0" max="1" step="0.05" value="0.7" />
+                        </div>
+                        <div class="lighting-delight-slider-row">
+                            <div class="lighting-delight-head">
+                                <label class="light-field-label" for="lighting-delight-shadow-range" id="lighting-delight-shadow-label">${this._escapeMonoHTML(LOC('lighting.delight_shadow_label'))}</label>
+                                <span class="lighting-delight-val" id="lighting-delight-shadow-val">70%</span>
+                            </div>
+                            <input type="range" id="lighting-delight-shadow-range" min="0" max="1" step="0.05" value="0.7" />
+                        </div>
+                        <div class="lighting-delight-hint" id="lighting-delight-hint">${this._escapeMonoHTML(LOC('lighting.delight_help_hint'))}</div>
+                        <button type="button" class="lighting-delight-apply-btn" id="lighting-delight-apply-btn">
+                            ${this._escapeMonoHTML(LOC('lighting.delight_apply_btn'))}
+                        </button>
+                        <div class="light-segmented-row lighting-delight-compare hide" id="lighting-delight-compare-row">
+                            <button type="button" class="light-seg-btn active" id="lighting-delight-view-delighted">${this._escapeMonoHTML(LOC('lighting.delight_view_delighted'))}</button>
+                            <button type="button" class="light-seg-btn" id="lighting-delight-view-original">${this._escapeMonoHTML(LOC('lighting.delight_view_original'))}</button>
+                        </div>
+                        <div class="lighting-delight-status hide" id="lighting-delight-status"></div>
                     </div>
                     <div class="lighting-mesh-only-note hide" id="lighting-mesh-only-note">${this._escapeMonoHTML(LOC('lighting.mesh_only_hint'))}</div>
                 </div>
@@ -4909,14 +5016,6 @@ export class UI {
             noteEl.classList.toggle('hide', !(hasImportedMesh && activeType !== MeshType.TriangleMesh));
         }
 
-        const unlitBtn = document.getElementById('lighting-monotone-unlit-btn') as HTMLButtonElement | null;
-        if (unlitBtn) {
-            const state = computeMonotoneLightButtonState(Renderer.Get.isUnlitFlatMode());
-            unlitBtn.classList.toggle('active', state.pressed);
-            unlitBtn.setAttribute('aria-pressed', state.ariaPressed);
-            unlitBtn.disabled = !canConfigureLighting;
-        }
-
         const addBtn = document.getElementById('lighting-add-bulb-btn') as HTMLButtonElement | null;
         const badge = document.getElementById('lighting-count-badge');
         if (badge) {
@@ -4929,20 +5028,46 @@ export class UI {
             addBtn.classList.toggle('at-limit', lights.length >= MAX_SCENE_LIGHTS);
         }
 
-        const brightnessVal = Renderer.Get.getDelightBrightness();
-        const brightnessPct = Math.round(brightnessVal * 100);
-        const brightnessRange = document.getElementById('lighting-delight-brightness-range') as HTMLInputElement | null;
-        if (brightnessRange) {
-            brightnessRange.value = String(brightnessVal);
-            brightnessRange.disabled = !canConfigureLighting;
+        const delightState = this._appContext?.getDelightState();
+        const algoSel = document.getElementById('lighting-delight-algo-select') as HTMLSelectElement | null;
+        if (algoSel) algoSel.disabled = !canConfigureLighting || this._isDelightBusy;
+        for (const sid of ['lighting-delight-strength-range', 'lighting-delight-specular-range', 'lighting-delight-shadow-range']) {
+            const el = document.getElementById(sid) as HTMLInputElement | null;
+            if (el) el.disabled = !canConfigureLighting || this._isDelightBusy;
         }
-        const brightnessReadout = document.getElementById('lighting-delight-brightness-val');
-        if (brightnessReadout) {
-            brightnessReadout.textContent = brightnessPct > 0 ? `+${brightnessPct}%` : `${brightnessPct}%`;
+        const applyBtn = document.getElementById('lighting-delight-apply-btn') as HTMLButtonElement | null;
+        if (applyBtn) {
+            applyBtn.disabled = !canConfigureLighting || this._isDelightBusy;
+            applyBtn.textContent = this._isDelightBusy ?
+                LOC('lighting.delight_running') :
+                LOC('lighting.delight_apply_btn');
         }
-        const brightnessReset = document.getElementById('lighting-delight-brightness-reset') as HTMLButtonElement | null;
-        if (brightnessReset) {
-            brightnessReset.disabled = !canConfigureLighting || Math.abs(brightnessVal) < 0.001;
+        const compareRow = document.getElementById('lighting-delight-compare-row');
+        const viewDelightedBtn = document.getElementById('lighting-delight-view-delighted') as HTMLButtonElement | null;
+        const viewOriginalBtn = document.getElementById('lighting-delight-view-original') as HTMLButtonElement | null;
+        const hasBackup = Boolean(delightState?.hasBackup);
+        if (compareRow) compareRow.classList.toggle('hide', !hasBackup);
+        if (viewDelightedBtn) {
+            viewDelightedBtn.classList.toggle('active', Boolean(delightState?.showingDelighted));
+            viewDelightedBtn.disabled = !canConfigureLighting || !hasBackup || this._isDelightBusy;
+        }
+        if (viewOriginalBtn) {
+            viewOriginalBtn.classList.toggle('active', Boolean(hasBackup && !delightState?.showingDelighted));
+            viewOriginalBtn.disabled = !canConfigureLighting || !hasBackup || this._isDelightBusy;
+        }
+        const statusEl = document.getElementById('lighting-delight-status');
+        if (statusEl) {
+            if (delightState?.hasBackup) {
+                statusEl.classList.remove('hide');
+                statusEl.textContent = LOC('lighting.delight_backup_status', {
+                    mode: delightState.showingDelighted ?
+                        LOC('lighting.delight_view_delighted') :
+                        LOC('lighting.delight_view_original'),
+                    spec: delightState.specularPixelsFixed,
+                });
+            } else {
+                statusEl.classList.add('hide');
+            }
         }
 
         if (!canConfigureLighting) {
@@ -4970,18 +5095,29 @@ export class UI {
             addBtn.setAttribute('title', LOC('lighting.add_bulb_tooltip'));
             addBtn.setAttribute('aria-label', LOC('lighting.add_bulb_label'));
         }
-        const unlitBtn = document.getElementById('lighting-monotone-unlit-btn');
-        if (unlitBtn) {
-            unlitBtn.setAttribute('title', LOC('lighting.monotone_unlit_tooltip'));
-            unlitBtn.setAttribute('aria-label', LOC('lighting.monotone_unlit_label'));
-        }
-
         const setText = (id: string, text: string) => {
             const el = document.getElementById(id);
             if (el) el.textContent = text;
         };
-        setText('lighting-delight-brightness-label', LOC('lighting.delight_brightness_label'));
-        setText('lighting-delight-brightness-reset', LOC('lighting.delight_brightness_reset'));
+        setText('lighting-delight-algo-label', LOC('lighting.delight_algo_label'));
+        setText('delight-preset-soft', LOC('lighting.delight_preset_soft'));
+        setText('delight-preset-tripo', LOC('lighting.delight_preset_tripo'));
+        setText('delight-preset-strong', LOC('lighting.delight_preset_strong'));
+        setText('lighting-delight-strength-label', LOC('lighting.delight_strength_label'));
+        setText('lighting-delight-specular-label', LOC('lighting.delight_specular_label'));
+        setText('lighting-delight-shadow-label', LOC('lighting.delight_shadow_label'));
+        setText('lighting-delight-hint', LOC('lighting.delight_help_hint'));
+        setText('lighting-delight-apply-btn', this._isDelightBusy ? LOC('lighting.delight_running') : LOC('lighting.delight_apply_btn'));
+        setText('lighting-delight-view-delighted', LOC('lighting.delight_view_delighted'));
+        setText('lighting-delight-view-original', LOC('lighting.delight_view_original'));
+        const algoSelEl = document.getElementById('lighting-delight-algo-select') as HTMLSelectElement | null;
+        if (algoSelEl) {
+            for (const opt of Array.from(algoSelEl.options)) {
+                if (opt.value === 'intrinsic') opt.textContent = LOC('lighting.delight_algo_intrinsic');
+                else if (opt.value === 'retinex') opt.textContent = LOC('lighting.delight_algo_retinex');
+                else if (opt.value === 'fast') opt.textContent = LOC('lighting.delight_algo_fast');
+            }
+        }
         setText('lighting-mesh-only-note', LOC('lighting.mesh_only_hint'));
         setText('light-settings-title', LOC('lighting.modal_title'));
         setText('light-label-name', LOC('lighting.field_name'));
@@ -5027,32 +5163,93 @@ export class UI {
             AppConsole.info(LOC('lighting.added_light', { name: added.name }));
         });
 
-        document.getElementById('lighting-monotone-unlit-btn')?.addEventListener('click', () => {
-            if (Renderer.Get.getActiveMeshType() !== MeshType.TriangleMesh) {
-                return;
-            }
-            Renderer.Get.toggleUnlitFlatMode();
+        const setSliderVal = (rangeId: string, valId: string, v: number) => {
+            const r = document.getElementById(rangeId) as HTMLInputElement | null;
+            const o = document.getElementById(valId);
+            if (r) r.value = String(v);
+            if (o) o.textContent = `${Math.round(v * 100)}%`;
+        };
+        document.querySelectorAll<HTMLButtonElement>('[data-delight-preset]').forEach((btn) => {
+            btn.addEventListener('click', () => {
+                const preset = btn.getAttribute('data-delight-preset');
+                document.querySelectorAll<HTMLButtonElement>('[data-delight-preset]').forEach((b) =>
+                    b.classList.toggle('active', b === btn),
+                );
+                if (preset === 'soft') {
+                    setSliderVal('lighting-delight-strength-range', 'lighting-delight-strength-val', 0.45);
+                    setSliderVal('lighting-delight-specular-range', 'lighting-delight-specular-val', 0.45);
+                    setSliderVal('lighting-delight-shadow-range', 'lighting-delight-shadow-val', 0.45);
+                } else if (preset === 'strong') {
+                    setSliderVal('lighting-delight-strength-range', 'lighting-delight-strength-val', 0.95);
+                    setSliderVal('lighting-delight-specular-range', 'lighting-delight-specular-val', 0.9);
+                    setSliderVal('lighting-delight-shadow-range', 'lighting-delight-shadow-val', 0.9);
+                } else {
+                    setSliderVal('lighting-delight-strength-range', 'lighting-delight-strength-val', 0.75);
+                    setSliderVal('lighting-delight-specular-range', 'lighting-delight-specular-val', 0.7);
+                    setSliderVal('lighting-delight-shadow-range', 'lighting-delight-shadow-val', 0.7);
+                }
+            });
         });
 
-        document.getElementById('lighting-delight-brightness-range')?.addEventListener('input', (e) => {
-            if (Renderer.Get.getActiveMeshType() !== MeshType.TriangleMesh) {
+        const bindDelightSlider = (rangeId: string, valId: string) => {
+            document.getElementById(rangeId)?.addEventListener('input', (e) => {
+                const v = parseFloat((e.target as HTMLInputElement).value);
+                const readout = document.getElementById(valId);
+                if (readout && Number.isFinite(v)) {
+                    readout.textContent = `${Math.round(v * 100)}%`;
+                }
+            });
+        };
+        bindDelightSlider('lighting-delight-strength-range', 'lighting-delight-strength-val');
+        bindDelightSlider('lighting-delight-specular-range', 'lighting-delight-specular-val');
+        bindDelightSlider('lighting-delight-shadow-range', 'lighting-delight-shadow-val');
+
+        document.getElementById('lighting-delight-apply-btn')?.addEventListener('click', async () => {
+            if (Renderer.Get.getActiveMeshType() !== MeshType.TriangleMesh || this._isDelightBusy || !this._appContext) {
                 return;
             }
-            const nextVal = parseFloat((e.target as HTMLInputElement).value);
-            if (!Number.isFinite(nextVal)) {
-                return;
+            const algo = (document.getElementById('lighting-delight-algo-select') as HTMLSelectElement | null)?.value as TDelightAlgorithm ?? 'intrinsic';
+            const strength = parseFloat((document.getElementById('lighting-delight-strength-range') as HTMLInputElement | null)?.value ?? '0.75');
+            const specularRemoval = parseFloat((document.getElementById('lighting-delight-specular-range') as HTMLInputElement | null)?.value ?? '0.7');
+            const shadowLift = parseFloat((document.getElementById('lighting-delight-shadow-range') as HTMLInputElement | null)?.value ?? '0.7');
+            this._isDelightBusy = true;
+            this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
+            try {
+                await this._appContext.applyDelight({
+                    algorithm: algo,
+                    strength: Number.isFinite(strength) ? strength : 0.75,
+                    specularRemoval: Number.isFinite(specularRemoval) ? specularRemoval : 0.7,
+                    shadowLift: Number.isFinite(shadowLift) ? shadowLift : 0.7,
+                    brightnessOffset: 0,
+                });
+            } finally {
+                this._isDelightBusy = false;
+                this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
             }
-            if (!Renderer.Get.isUnlitFlatMode()) {
-                Renderer.Get.setUnlitFlatMode(true);
-            }
-            Renderer.Get.setDelightBrightness(nextVal);
         });
 
-        document.getElementById('lighting-delight-brightness-reset')?.addEventListener('click', () => {
-            if (Renderer.Get.getActiveMeshType() !== MeshType.TriangleMesh) {
-                return;
+        document.getElementById('lighting-delight-view-delighted')?.addEventListener('click', async () => {
+            if (this._isDelightBusy || !this._appContext) return;
+            this._isDelightBusy = true;
+            this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
+            try {
+                await this._appContext.toggleDelightTexture(true);
+            } finally {
+                this._isDelightBusy = false;
+                this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
             }
-            Renderer.Get.setDelightBrightness(0);
+        });
+
+        document.getElementById('lighting-delight-view-original')?.addEventListener('click', async () => {
+            if (this._isDelightBusy || !this._appContext) return;
+            this._isDelightBusy = true;
+            this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
+            try {
+                await this._appContext.toggleDelightTexture(false);
+            } finally {
+                this._isDelightBusy = false;
+                this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
+            }
         });
 
         document.getElementById('light-settings-close')?.addEventListener('click', (e) => {

@@ -11,14 +11,16 @@ import {
     isMultiBlockWeightedAlgorithm,
 } from './auto_assign_helpers';
 
-test('isMultiBlockWeightedAlgorithm matches only dichrome and polychrome', () => {
+test('isMultiBlockWeightedAlgorithm matches dichrome, monochrome, dichrome-dither, and polychrome', () => {
     assert.equal(isMultiBlockWeightedAlgorithm('dichrome'), true);
+    assert.equal(isMultiBlockWeightedAlgorithm('monochrome'), true);
+    assert.equal(isMultiBlockWeightedAlgorithm('dichrome-dither'), true);
     assert.equal(isMultiBlockWeightedAlgorithm('polychrome'), true);
     assert.equal(isMultiBlockWeightedAlgorithm('nearest-color'), false);
     assert.equal(isMultiBlockWeightedAlgorithm('ciede2000'), false);
 });
 
-test('computeAssignControlState forces calculateLighting off and disabled when auto-assign is active on dichrome/polychrome', () => {
+test('computeAssignControlState keeps calculateLighting enabled across dichrome/polychrome even when auto-assign is active', () => {
     const dichromeAuto = computeAssignControlState({
         algorithm: 'dichrome',
         groupEnabled: true,
@@ -30,8 +32,8 @@ test('computeAssignControlState forces calculateLighting off and disabled when a
         autoAssignButtonVisible: true,
         autoAssignButtonEnabled: true,
         autoAssignActive: true,
-        calculateLightingEnabled: false,
-        effectiveCalculateLighting: false,
+        calculateLightingEnabled: true,
+        effectiveCalculateLighting: true,
     });
 
     const polychromeAuto = computeAssignControlState({
@@ -41,11 +43,11 @@ test('computeAssignControlState forces calculateLighting off and disabled when a
         requestedCalculateLighting: false,
     });
     assert.equal(polychromeAuto.autoAssignActive, true);
-    assert.equal(polychromeAuto.calculateLightingEnabled, false);
+    assert.equal(polychromeAuto.calculateLightingEnabled, true);
     assert.equal(polychromeAuto.effectiveCalculateLighting, false);
 });
 
-test('computeAssignControlState restores calculateLighting availability when auto-assign is off or another algorithm is selected', () => {
+test('computeAssignControlState keeps calculateLighting availability respecting groupEnabled', () => {
     const dichromeOff = computeAssignControlState({
         algorithm: 'dichrome',
         groupEnabled: true,
@@ -160,15 +162,35 @@ test('createAutoAssignScheduler debounces rapid edits and coalesces concurrent e
     scheduler.dispose();
 });
 
-test('computeDichromeControlVisibility hides radial diagram, multi-block palette, and grading in monochrome mode while keeping strict B/W blocks', () => {
-    assert.deepEqual(computeDichromeControlVisibility('dichrome', true), {
-        isDichrome: true,
+test('computeDichromeControlVisibility separates monochrome, dichrome, dichrome-dither, and polychrome controls cleanly', () => {
+    assert.deepEqual(computeDichromeControlVisibility('monochrome', false), {
+        isDichrome: false,
+        isMonochrome: true,
+        isDichromeDither: false,
         isPolychrome: false,
         isDichromeMonoActive: true,
-        showDichromeMonoToggle: true,
+        showDichromeMonoToggle: false,
         showStrictBlackWhiteBlocks: true,
         showMultiTonePalette: false,
         showToneDiagram: false,
+        showThresholdMode: false,
+        showStandardPalette: false,
+        showColourGrading: false,
+        showStandardAssignOptions: false,
+        showAdvancedPlaceholder: false,
+    });
+
+    assert.deepEqual(computeDichromeControlVisibility('dichrome', true), {
+        isDichrome: true,
+        isMonochrome: false,
+        isDichromeDither: false,
+        isPolychrome: false,
+        isDichromeMonoActive: true,
+        showDichromeMonoToggle: false,
+        showStrictBlackWhiteBlocks: true,
+        showMultiTonePalette: false,
+        showToneDiagram: false,
+        showThresholdMode: false,
         showStandardPalette: false,
         showColourGrading: false,
         showStandardAssignOptions: false,
@@ -177,12 +199,32 @@ test('computeDichromeControlVisibility hides radial diagram, multi-block palette
 
     assert.deepEqual(computeDichromeControlVisibility('dichrome', false), {
         isDichrome: true,
+        isMonochrome: false,
+        isDichromeDither: false,
         isPolychrome: false,
         isDichromeMonoActive: false,
-        showDichromeMonoToggle: true,
+        showDichromeMonoToggle: false,
         showStrictBlackWhiteBlocks: false,
         showMultiTonePalette: true,
         showToneDiagram: true,
+        showThresholdMode: true,
+        showStandardPalette: false,
+        showColourGrading: true,
+        showStandardAssignOptions: false,
+        showAdvancedPlaceholder: true,
+    });
+
+    assert.deepEqual(computeDichromeControlVisibility('dichrome-dither', false), {
+        isDichrome: false,
+        isMonochrome: false,
+        isDichromeDither: true,
+        isPolychrome: false,
+        isDichromeMonoActive: false,
+        showDichromeMonoToggle: false,
+        showStrictBlackWhiteBlocks: false,
+        showMultiTonePalette: true,
+        showToneDiagram: true,
+        showThresholdMode: false,
         showStandardPalette: false,
         showColourGrading: true,
         showStandardAssignOptions: false,
@@ -191,12 +233,15 @@ test('computeDichromeControlVisibility hides radial diagram, multi-block palette
 
     assert.deepEqual(computeDichromeControlVisibility('polychrome', true), {
         isDichrome: false,
+        isMonochrome: false,
+        isDichromeDither: false,
         isPolychrome: true,
         isDichromeMonoActive: false,
         showDichromeMonoToggle: false,
         showStrictBlackWhiteBlocks: false,
         showMultiTonePalette: true,
         showToneDiagram: true,
+        showThresholdMode: false,
         showStandardPalette: false,
         showColourGrading: true,
         showStandardAssignOptions: false,
@@ -205,12 +250,15 @@ test('computeDichromeControlVisibility hides radial diagram, multi-block palette
 
     assert.deepEqual(computeDichromeControlVisibility('ciede2000', true), {
         isDichrome: false,
+        isMonochrome: false,
+        isDichromeDither: false,
         isPolychrome: false,
         isDichromeMonoActive: false,
         showDichromeMonoToggle: false,
         showStrictBlackWhiteBlocks: false,
         showMultiTonePalette: false,
         showToneDiagram: false,
+        showThresholdMode: false,
         showStandardPalette: true,
         showColourGrading: true,
         showStandardAssignOptions: true,

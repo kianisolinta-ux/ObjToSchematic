@@ -8,11 +8,15 @@ export type TLightingPlacement = 'ordered' | 'random';
 
 export type TLightingScope = 'darkness' | 'all_surface';
 
+export type TDichromeThresholdMode = 'uniform' | 'auto-otsu' | 'auto-quantile';
+
 export type TBlockSelectionAlgorithm =
     | 'nearest-color'
     | 'color-chart-match'
     | 'character-statue'
     | 'dichrome'
+    | 'monochrome'
+    | 'dichrome-dither'
     | 'polychrome'
     | 'ciede2000'
     | 'spatial-coherent'

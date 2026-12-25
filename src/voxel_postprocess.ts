@@ -1,7 +1,26 @@
 import { RGBA, RGBAUtil } from './colour';
 
 export type TMorphMode = 'none' | 'close' | 'smooth' | 'bevel' | 'fill-cavities' | 'dilate' | 'erode';
+export type TMorphStepMode = Exclude<TMorphMode, 'none'>;
 export type TVoxelMirrorAxis = 'none' | 'x' | 'z' | 'xz';
+
+export interface IMorphModifierStep {
+    id: string;
+    mode: TMorphStepMode;
+    passes: number;
+    enabled: boolean;
+}
+
+export interface ICylindricalPlinthOptions {
+    /** Manual cylinder radius in voxels; 0 or undefined uses auto-calculated radius + extraPadding. */
+    radius?: number;
+    /** Extra padding blocks added to the auto-calculated minimum footprint radius (default 2). */
+    extraPadding?: number;
+    /** Height (thickness) of the cylinder in voxel layers (default 2). */
+    thickness?: number;
+    /** Vertical lift/embed in voxel layers so uneven feet stand solidly inside the top of the plinth (default 0). */
+    embed?: number;
+}
 
 export interface VoxelColourRecord {
     x: number;
@@ -198,16 +217,43 @@ function applySingleMorphologyPass(
         const { ox, oy, oz, strideZ, strideY } = index;
 
         if (mode === 'smooth' || mode === 'erode' || mode === 'bevel') {
+            // For shell-safe erode, precompute which voxels are solid interior core cells (nbCount === 6).
+            // Only remove an exposed voxel if it sits against a thick core (an interior neighbour or >= 5 solid neighbours),
+            // so 1-voxel-thick shells, capes, plates, and limbs are preserved intact instead of disintegrating.
+            const isCore = mode === 'erode' ? new Uint8Array(voxels.length) : null;
+            if (isCore) {
+                for (let i = 0; i < voxels.length; ++i) {
+                    const v = voxels[i];
+                    const cell = (v.y - oy) * strideY + (v.z - oz) * strideZ + (v.x - ox);
+                    const c =
+                        (dense[cell - 1] >= 0 ? 1 : 0) +
+                        (dense[cell + 1] >= 0 ? 1 : 0) +
+                        (dense[cell - strideY] >= 0 ? 1 : 0) +
+                        (dense[cell + strideY] >= 0 ? 1 : 0) +
+                        (dense[cell - strideZ] >= 0 ? 1 : 0) +
+                        (dense[cell + strideZ] >= 0 ? 1 : 0);
+                    if (c === 6) {
+                        isCore[i] = 1;
+                    }
+                }
+            }
+
             let keptCount = 0;
             for (let i = 0; i < voxels.length; ++i) {
                 const v = voxels[i];
                 const cell = (v.y - oy) * strideY + (v.z - oz) * strideZ + (v.x - ox);
-                const p0 = dense[cell - 1] >= 0 ? 1 : 0;
-                const p1 = dense[cell + 1] >= 0 ? 1 : 0;
-                const p2 = dense[cell - strideY] >= 0 ? 1 : 0;
-                const p3 = dense[cell + strideY] >= 0 ? 1 : 0;
-                const p4 = dense[cell - strideZ] >= 0 ? 1 : 0;
-                const p5 = dense[cell + strideZ] >= 0 ? 1 : 0;
+                const i0 = dense[cell - 1];
+                const i1 = dense[cell + 1];
+                const i2 = dense[cell - strideY];
+                const i3 = dense[cell + strideY];
+                const i4 = dense[cell - strideZ];
+                const i5 = dense[cell + strideZ];
+                const p0 = i0 >= 0 ? 1 : 0;
+                const p1 = i1 >= 0 ? 1 : 0;
+                const p2 = i2 >= 0 ? 1 : 0;
+                const p3 = i3 >= 0 ? 1 : 0;
+                const p4 = i4 >= 0 ? 1 : 0;
+                const p5 = i5 >= 0 ? 1 : 0;
                 const nbCount = p0 + p1 + p2 + p3 + p4 + p5;
                 const hasOpposingPair = (p0 & p1) !== 0 || (p2 & p3) !== 0 || (p4 & p5) !== 0;
 
@@ -215,7 +261,16 @@ function applySingleMorphologyPass(
                 if (mode === 'smooth') {
                     shouldRemove = nbCount <= 1;
                 } else if (mode === 'erode') {
-                    shouldRemove = nbCount < 6;
+                    if (nbCount < 6 && isCore) {
+                        const touchesCore =
+                            (i0 >= 0 && isCore[i0] === 1) ||
+                            (i1 >= 0 && isCore[i1] === 1) ||
+                            (i2 >= 0 && isCore[i2] === 1) ||
+                            (i3 >= 0 && isCore[i3] === 1) ||
+                            (i4 >= 0 && isCore[i4] === 1) ||
+                            (i5 >= 0 && isCore[i5] === 1);
+                        shouldRemove = touchesCore || nbCount === 5;
+                    }
                 } else if (mode === 'bevel') {
                     shouldRemove = nbCount <= 1 || (nbCount <= 3 && !hasOpposingPair);
                 }
@@ -293,15 +348,38 @@ function applySingleMorphologyPass(
         const seenCandidates = new Set<number>();
 
         if (mode === 'smooth' || mode === 'erode' || mode === 'bevel') {
+            const isCore = mode === 'erode' ? new Uint8Array(voxels.length) : null;
+            if (isCore) {
+                for (let i = 0; i < voxels.length; ++i) {
+                    const v = voxels[i];
+                    const c =
+                        (map.has(hashCoord(v.x - 1, v.y, v.z)) ? 1 : 0) +
+                        (map.has(hashCoord(v.x + 1, v.y, v.z)) ? 1 : 0) +
+                        (map.has(hashCoord(v.x, v.y - 1, v.z)) ? 1 : 0) +
+                        (map.has(hashCoord(v.x, v.y + 1, v.z)) ? 1 : 0) +
+                        (map.has(hashCoord(v.x, v.y, v.z - 1)) ? 1 : 0) +
+                        (map.has(hashCoord(v.x, v.y, v.z + 1)) ? 1 : 0);
+                    if (c === 6) {
+                        isCore[i] = 1;
+                    }
+                }
+            }
+
             let keptCount = 0;
             for (let i = 0; i < voxels.length; ++i) {
                 const v = voxels[i];
-                const p0 = map.has(hashCoord(v.x - 1, v.y, v.z)) ? 1 : 0;
-                const p1 = map.has(hashCoord(v.x + 1, v.y, v.z)) ? 1 : 0;
-                const p2 = map.has(hashCoord(v.x, v.y - 1, v.z)) ? 1 : 0;
-                const p3 = map.has(hashCoord(v.x, v.y + 1, v.z)) ? 1 : 0;
-                const p4 = map.has(hashCoord(v.x, v.y, v.z - 1)) ? 1 : 0;
-                const p5 = map.has(hashCoord(v.x, v.y, v.z + 1)) ? 1 : 0;
+                const i0 = map.get(hashCoord(v.x - 1, v.y, v.z)) ?? -1;
+                const i1 = map.get(hashCoord(v.x + 1, v.y, v.z)) ?? -1;
+                const i2 = map.get(hashCoord(v.x, v.y - 1, v.z)) ?? -1;
+                const i3 = map.get(hashCoord(v.x, v.y + 1, v.z)) ?? -1;
+                const i4 = map.get(hashCoord(v.x, v.y, v.z - 1)) ?? -1;
+                const i5 = map.get(hashCoord(v.x, v.y, v.z + 1)) ?? -1;
+                const p0 = i0 >= 0 ? 1 : 0;
+                const p1 = i1 >= 0 ? 1 : 0;
+                const p2 = i2 >= 0 ? 1 : 0;
+                const p3 = i3 >= 0 ? 1 : 0;
+                const p4 = i4 >= 0 ? 1 : 0;
+                const p5 = i5 >= 0 ? 1 : 0;
                 const nbCount = p0 + p1 + p2 + p3 + p4 + p5;
                 const hasOpposingPair = (p0 & p1) !== 0 || (p2 & p3) !== 0 || (p4 & p5) !== 0;
 
@@ -309,7 +387,16 @@ function applySingleMorphologyPass(
                 if (mode === 'smooth') {
                     shouldRemove = nbCount <= 1;
                 } else if (mode === 'erode') {
-                    shouldRemove = nbCount < 6;
+                    if (nbCount < 6 && isCore) {
+                        const touchesCore =
+                            (i0 >= 0 && isCore[i0] === 1) ||
+                            (i1 >= 0 && isCore[i1] === 1) ||
+                            (i2 >= 0 && isCore[i2] === 1) ||
+                            (i3 >= 0 && isCore[i3] === 1) ||
+                            (i4 >= 0 && isCore[i4] === 1) ||
+                            (i5 >= 0 && isCore[i5] === 1);
+                        shouldRemove = touchesCore || nbCount === 5;
+                    }
                 } else if (mode === 'bevel') {
                     shouldRemove = nbCount <= 1 || (nbCount <= 3 && !hasOpposingPair);
                 }
@@ -453,6 +540,49 @@ export function applyVoxelMorphology(
 }
 
 /**
+ * Executes a sequential stack of morphology modifiers in order.
+ * Disabled steps are skipped cleanly.
+ */
+export function applyVoxelMorphologyStack(
+    voxels: readonly VoxelColourRecord[],
+    steps: readonly IMorphModifierStep[],
+): { voxels: VoxelColourRecord[]; addedCount: number; removedCount: number } {
+    if (voxels.length === 0 || !steps || steps.length === 0) {
+        return {
+            voxels: voxels.map((v) => ({ x: v.x, y: v.y, z: v.z, colour: cloneColour(v.colour) })),
+            addedCount: 0,
+            removedCount: 0,
+        };
+    }
+
+    let current: VoxelColourRecord[] = voxels.map((v) => ({
+        x: v.x,
+        y: v.y,
+        z: v.z,
+        colour: cloneColour(v.colour),
+    }));
+    let totalAdded = 0;
+    let totalRemoved = 0;
+
+    for (let i = 0; i < steps.length; ++i) {
+        const step = steps[i];
+        if (!step || !step.enabled || (step.mode as TMorphMode) === 'none') {
+            continue;
+        }
+        const res = applyVoxelMorphology(current, step.mode, step.passes);
+        current = res.voxels;
+        totalAdded += res.addedCount;
+        totalRemoved += res.removedCount;
+    }
+
+    return {
+        voxels: current,
+        addedCount: totalAdded,
+        removedCount: totalRemoved,
+    };
+}
+
+/**
  * Mirrors existing voxels across the model bounding-box center along X, Z, or both axes,
  * filling only missing symmetric cells while preserving all original voxels.
  */
@@ -554,6 +684,143 @@ export function computeMirroredVoxels(
     }
 
     return { voxels: out, addedCount };
+}
+
+/**
+ * Computes the recommended cylindrical plinth radius and footprint center from the model's
+ * lower stance region (bottom 35% of height, or at least 2 layers from minY).
+ */
+export function computeRecommendedPlinthRadius(
+    voxels: readonly VoxelColourRecord[],
+    extraPadding: number = 2,
+): { autoMinRadius: number; recommendedRadius: number; cx: number; cz: number; minY: number; maxY: number } {
+    if (voxels.length === 0) {
+        return { autoMinRadius: 1, recommendedRadius: 1 + Math.max(0, Math.round(extraPadding)), cx: 0, cz: 0, minY: 0, maxY: 0 };
+    }
+
+    const bounds = getBounds(voxels);
+    const height = Math.max(1, bounds.maxY - bounds.minY + 1);
+    const footCutoffY = bounds.minY + Math.max(1, Math.floor(height * 0.35));
+
+    let minFootX = Infinity;
+    let maxFootX = -Infinity;
+    let minFootZ = Infinity;
+    let maxFootZ = -Infinity;
+    let footCount = 0;
+
+    for (let i = 0; i < voxels.length; ++i) {
+        const v = voxels[i];
+        if (v.y <= footCutoffY) {
+            if (v.x < minFootX) minFootX = v.x;
+            if (v.x > maxFootX) maxFootX = v.x;
+            if (v.z < minFootZ) minFootZ = v.z;
+            if (v.z > maxFootZ) maxFootZ = v.z;
+            ++footCount;
+        }
+    }
+
+    const cx = footCount > 0 ? (minFootX + maxFootX) * 0.5 : (bounds.minX + bounds.maxX) * 0.5;
+    const cz = footCount > 0 ? (minFootZ + maxFootZ) * 0.5 : (bounds.minZ + bounds.maxZ) * 0.5;
+
+    let maxDist = 0;
+    for (let i = 0; i < voxels.length; ++i) {
+        const v = voxels[i];
+        if (v.y <= footCutoffY || footCount === 0) {
+            const dist = Math.hypot(v.x - cx, v.z - cz);
+            if (dist > maxDist) {
+                maxDist = dist;
+            }
+        }
+    }
+
+    const autoMinRadius = Math.max(1, Math.ceil(maxDist));
+    const safePadding = Number.isFinite(extraPadding) ? Math.max(0, Math.min(16, Math.round(extraPadding))) : 2;
+    return {
+        autoMinRadius,
+        recommendedRadius: autoMinRadius + safePadding,
+        cx,
+        cz,
+        minY: bounds.minY,
+        maxY: bounds.maxY,
+    };
+}
+
+/**
+ * Generates a solid cylindrical pedestal beneath the model.
+ * - `radius`: manual radius in blocks; 0/undefined auto-computes min footprint radius + extraPadding.
+ * - `thickness`: cylinder height in blocks (1..12).
+ * - `embed`: lifts the cylinder upward into the model bottom so uneven feet both rest solidly on the base.
+ * Existing model voxels are NEVER overwritten.
+ */
+export function computeCylindricalPlinthVoxels(
+    voxels: readonly VoxelColourRecord[],
+    options: ICylindricalPlinthOptions = {},
+): { voxels: VoxelColourRecord[]; addedCount: number; radius: number; autoMinRadius: number; topY: number; bottomY: number } {
+    if (voxels.length === 0) {
+        return { voxels: [], addedCount: 0, radius: 0, autoMinRadius: 0, topY: 0, bottomY: 0 };
+    }
+
+    const extraPadding = options.extraPadding ?? 2;
+    const rec = computeRecommendedPlinthRadius(voxels, extraPadding);
+    const radius = (options.radius !== undefined && Number.isFinite(options.radius) && options.radius > 0) ?
+        Math.max(1, Math.min(256, Math.round(options.radius))) :
+        rec.recommendedRadius;
+    const safeThickness = Number.isFinite(options.thickness) ?
+        Math.max(1, Math.min(12, Math.floor(options.thickness!))) :
+        2;
+    const safeEmbed = Number.isFinite(options.embed) ?
+        Math.max(0, Math.min(32, Math.floor(options.embed!))) :
+        0;
+
+    // topY = minY + embed - 1 (embed=0 sits flush beneath minY; embed=k overlaps k lowest layers)
+    const topY = rec.minY + safeEmbed - 1;
+    const bottomY = topY - safeThickness + 1;
+
+    // Use a cohesive dark pedestal stone tone derived slightly from the model's lower average
+    const baseColour: RGBA = { r: 0.36, g: 0.38, b: 0.41, a: 1.0 };
+
+    const occupied = new Set<number>();
+    const out: VoxelColourRecord[] = new Array(voxels.length);
+    for (let i = 0; i < voxels.length; ++i) {
+        const v = voxels[i];
+        occupied.add(hashCoord(v.x, v.y, v.z));
+        out[i] = { x: v.x, y: v.y, z: v.z, colour: cloneColour(v.colour) };
+    }
+
+    const minX = Math.floor(rec.cx - radius);
+    const maxX = Math.ceil(rec.cx + radius);
+    const minZ = Math.floor(rec.cz - radius);
+    const maxZ = Math.ceil(rec.cz + radius);
+    const rSq = (radius + 0.35) * (radius + 0.35);
+
+    let addedCount = 0;
+    for (let y = bottomY; y <= topY; ++y) {
+        for (let z = minZ; z <= maxZ; ++z) {
+            const dz = z - rec.cz;
+            for (let x = minX; x <= maxX; ++x) {
+                const dx = x - rec.cx;
+                if (dx * dx + dz * dz > rSq) {
+                    continue;
+                }
+                const h = hashCoord(x, y, z);
+                if (occupied.has(h)) {
+                    continue;
+                }
+                occupied.add(h);
+                out.push({ x, y, z, colour: cloneColour(baseColour) });
+                ++addedCount;
+            }
+        }
+    }
+
+    return {
+        voxels: out,
+        addedCount,
+        radius,
+        autoMinRadius: rec.autoMinRadius,
+        topY,
+        bottomY,
+    };
 }
 
 /**

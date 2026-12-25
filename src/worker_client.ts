@@ -10,6 +10,7 @@ import { exportMeshToGlb } from './exporters/glb_exporter';
 import { ImporterFactor } from './importers/importers';
 import { LOC, Localiser } from './localiser';
 import { Mesh } from './mesh';
+import { applyDelightToMesh, setMeshDelightActive } from './mesh_delight';
 import { countUnsupportedBlocksForVersion, getMinecraftDataVersion, resolveMinecraftVersion } from './minecraft_versions';
 import { ProgressManager, TTaskHandle } from './progress';
 import { StatusHandler } from './status';
@@ -20,6 +21,7 @@ import { parseVoxelModelJson, serializeVoxelModel } from './voxel_model_io';
 import { IVoxeliser } from './voxelisers/base-voxeliser';
 import { VoxeliserFactory } from './voxelisers/voxelisers';
 import {
+    ApplyDelightParams,
     ApplyVoxelDeltasParams,
     AssignParams,
     ExportGlbParams,
@@ -36,6 +38,7 @@ import {
     SetMaterialsParams,
     SettingsParams,
     TFromWorkerMessage,
+    ToggleDelightTextureParams,
     VoxeliseParams,
     VoxelPostParams,
 } from './worker_types';
@@ -148,6 +151,43 @@ export class WorkerClient {
         };
     }
 
+    public applyDelight(params: ApplyDelightParams.Input): ApplyDelightParams.Output {
+        ASSERT(this._loadedMesh !== undefined);
+        const taskHandle = ProgressManager.Get.start('Delighting');
+        try {
+            const delightState = applyDelightToMesh(this._loadedMesh, {
+                algorithm: params.algorithm,
+                strength: params.strength,
+                specularRemoval: params.specularRemoval,
+                shadowLift: params.shadowLift,
+                aoRays: params.aoRays ?? 16,
+                brightnessOffset: params.brightnessOffset ?? 0,
+                onProgress: (ratio) => {
+                    ProgressManager.Get.progress(taskHandle, ratio);
+                },
+            });
+            this._rawVoxelCache = undefined;
+            return {
+                buffers: BufferGenerator.fromMesh(this._loadedMesh),
+                dimensions: this._loadedMesh.getBounds().getDimensions(),
+                delightState,
+            };
+        } finally {
+            ProgressManager.Get.end(taskHandle);
+        }
+    }
+
+    public toggleDelightTexture(params: ToggleDelightTextureParams.Input): ToggleDelightTextureParams.Output {
+        ASSERT(this._loadedMesh !== undefined);
+        const delightState = setMeshDelightActive(this._loadedMesh, params.useDelighted);
+        this._rawVoxelCache = undefined;
+        return {
+            buffers: BufferGenerator.fromMesh(this._loadedMesh),
+            dimensions: this._loadedMesh.getBounds().getDimensions(),
+            delightState,
+        };
+    }
+
 
     public exportGlb(params: ExportGlbParams.Input): ExportGlbParams.Output {
         ASSERT(this._loadedMesh !== undefined);
@@ -212,7 +252,20 @@ export class WorkerClient {
 
         let modified = false;
 
-        if (params.morphMode && params.morphMode !== 'none') {
+        if (params.morphStack && params.morphStack.length > 0) {
+            const enabledSteps = params.morphStack.filter((s) => s.enabled);
+            if (enabledSteps.length > 0) {
+                const { addedCount, removedCount, totalCount } = this._loadedVoxelMesh.applyMorphologyStack(enabledSteps);
+                if (addedCount > 0 || removedCount > 0) {
+                    modified = true;
+                }
+                StatusHandler.info(LOC('voxelise.morph_applied', {
+                    added: addedCount,
+                    removed: removedCount,
+                    total: totalCount,
+                }));
+            }
+        } else if (params.morphMode && params.morphMode !== 'none') {
             const { addedCount, removedCount, totalCount } = this._loadedVoxelMesh.applyMorphology(
                 params.morphMode,
                 params.morphPasses ?? 1,
@@ -262,7 +315,12 @@ export class WorkerClient {
         }
 
         if (params.addBasePlinth) {
-            const { addedCount, totalCount } = this._loadedVoxelMesh.addBasePlinth(params.plinthThickness ?? 1);
+            const { addedCount, totalCount } = this._loadedVoxelMesh.addBasePlinth({
+                radius: params.plinthRadius,
+                extraPadding: params.plinthPadding ?? 2,
+                thickness: params.plinthThickness ?? 2,
+                embed: params.plinthEmbed ?? 0,
+            });
             if (addedCount > 0) {
                 modified = true;
             }

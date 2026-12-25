@@ -3,9 +3,12 @@ import test from 'node:test';
 
 import {
     applyVoxelMorphology,
+    applyVoxelMorphologyStack,
     computeBasePlinthVoxels,
+    computeCylindricalPlinthVoxels,
     computeFloodSolidInterior,
     computeMirroredVoxels,
+    computeRecommendedPlinthRadius,
     VoxelColourRecord,
 } from './voxel_postprocess';
 import {
@@ -69,24 +72,70 @@ test('applyVoxelMorphology smooth prunes isolated spike without deleting bulk', 
     assert.equal(keySet(res.voxels).has('1,1,1'), true);
 });
 
-test('applyVoxelMorphology erode trims outer layer and preserves safety on 1-voxel thin plate', () => {
-    // 3x3x3 solid cube: only center (1,1,1) has 6 neighbours
+test('applyVoxelMorphology erode peels thick solid core skin while preserving 1-voxel thin shells', () => {
+    // 5x5x5 solid cube: core voxels (nb=6) are protected; face voxels adjacent to core peel cleanly
     const cube: VoxelColourRecord[] = [];
-    for (let x = 0; x < 3; ++x) {
-        for (let y = 0; y < 3; ++y) {
-            for (let z = 0; z < 3; ++z) {
+    for (let x = 0; x < 5; ++x) {
+        for (let y = 0; y < 5; ++y) {
+            for (let z = 0; z < 5; ++z) {
                 cube.push({ x, y, z, colour: RED });
             }
         }
     }
     const eroded = applyVoxelMorphology(cube, 'erode');
-    assert.equal(eroded.voxels.length, 1);
-    assert.equal(keySet(eroded.voxels).has('1,1,1'), true);
+    assert.ok(eroded.removedCount > 0);
+    assert.equal(keySet(eroded.voxels).has('2,2,2'), true);
+    assert.equal(keySet(eroded.voxels).has('4,2,2'), false);
 
-    // Thin sheet safety guard: must not wipe entire shape
-    const sheet: VoxelColourRecord[] = [{ x: 0, y: 0, z: 0, colour: RED }];
+    // 1-voxel-thick 5x5 flat plate must remain completely intact (no interior core)
+    const sheet: VoxelColourRecord[] = [];
+    for (let x = 0; x < 5; ++x) {
+        for (let z = 0; z < 5; ++z) {
+            sheet.push({ x, y: 0, z, colour: RED });
+        }
+    }
     const safeSheet = applyVoxelMorphology(sheet, 'erode');
-    assert.equal(safeSheet.voxels.length, 1);
+    assert.equal(safeSheet.removedCount, 0);
+    assert.equal(safeSheet.voxels.length, 25);
+});
+
+test('applyVoxelMorphologyStack runs enabled modifiers strictly in sequence and skips disabled ones', () => {
+    const seed: VoxelColourRecord[] = [{ x: 0, y: 0, z: 0, colour: RED }];
+    const res = applyVoxelMorphologyStack(seed, [
+        { id: 's1', mode: 'dilate', passes: 1, enabled: true }, // 1 -> 7
+        { id: 's2', mode: 'dilate', passes: 2, enabled: false }, // skipped
+        { id: 's3', mode: 'dilate', passes: 1, enabled: true }, // 7 -> 25
+    ]);
+    assert.equal(res.voxels.length, 25);
+});
+
+test('computeRecommendedPlinthRadius and computeCylindricalPlinthVoxels build solid cylinder with embed', () => {
+    // Model with uneven feet: left foot at y=2, right foot at y=4
+    const voxels: VoxelColourRecord[] = [
+        { x: -2, y: 2, z: 0, colour: RED },
+        { x: -2, y: 3, z: 0, colour: RED },
+        { x: 2, y: 4, z: 0, colour: BLUE },
+        { x: 2, y: 5, z: 0, colour: BLUE },
+        { x: 0, y: 6, z: 0, colour: BLUE },
+    ];
+    const rec = computeRecommendedPlinthRadius(voxels, 2);
+    assert.equal(rec.autoMinRadius, 2);
+    assert.equal(rec.recommendedRadius, 4);
+
+    // embed=2 lifts cylinder top to minY + 2 - 1 = 3, catching the lower foot without overwriting it
+    const cyl = computeCylindricalPlinthVoxels(voxels, { radius: 0, extraPadding: 2, thickness: 3, embed: 2 });
+    assert.equal(cyl.radius, 4);
+    assert.equal(cyl.topY, 3);
+    assert.equal(cyl.bottomY, 1);
+
+    const byKey = new Map(cyl.voxels.map((v) => [`${v.x},${v.y},${v.z}`, v]));
+    // Existing left foot voxel must NOT be overwritten
+    assert.deepEqual(byKey.get('-2,2,0')?.colour, RED);
+    // Cylinder must fill empty area around center at topY=3 and beneath at y=1
+    assert.equal(byKey.has('0,3,0'), true);
+    assert.equal(byKey.has('0,1,0'), true);
+    // Far corners outside radius=4 circle must be excluded
+    assert.equal(byKey.has('4,1,4'), false);
 });
 
 test('computeMirroredVoxels mirrors asymmetric arm across X bounds without overwriting', () => {

@@ -1214,6 +1214,8 @@ export class ExperimentalModeManager {
             'palette-quantized': 'assign.components.palette_quantized',
             'character-statue': 'assign.components.character_statue',
             'dichrome': 'assign.components.dichrome',
+            'monochrome': 'assign.components.monochrome_algo',
+            'dichrome-dither': 'assign.components.dichrome_dither',
             'polychrome': 'assign.components.polychrome',
             'slab-stair': 'assign.components.slab_stair',
         };

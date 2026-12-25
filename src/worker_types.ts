@@ -7,7 +7,8 @@ import { TColourStyle } from './colour_styles';
 import { TStructureExport } from './exporters/base_exporter';
 import { TExporters } from './exporters/exporters';
 import { LitematicExportOptions } from './exporters/litematic_exporter';
-import { MaterialMap } from './mesh';
+import { TDelightAlgorithm } from './intrinsic_delight';
+import { IMeshDelightState, MaterialMap } from './mesh';
 import { MeshRepairStats } from './mesh_repair';
 import { TMinecraftTargetVersion } from './minecraft_versions';
 import { IMonochromeAssignSnapshot } from './monochrome_patterns';
@@ -15,12 +16,12 @@ import { ISceneLightingBakeParams } from './scene_lights';
 import { TMessage } from './ui/console';
 import { ColourSpace } from './util';
 import { AppError } from './util/error_util';
-import { TAxis } from './util/type_util';
+import { TAxis, TDichromeThresholdMode } from './util/type_util';
 import { TBlockSelectionAlgorithm, TDithering, TLightingPlacement, TLightingScope } from './util/type_util';
 import { Vector3 } from './vector';
 import { TVoxelOverlapRule } from './voxel_mesh';
 import { TVoxelModelMeta } from './voxel_model_io';
-import { TMorphMode, TVoxelMirrorAxis } from './voxel_postprocess';
+import { IMorphModifierStep, TMorphMode, TVoxelMirrorAxis } from './voxel_postprocess';
 import { TVoxelRotationAlgorithm } from './voxel_rotate_types';
 import { TVoxelisers } from './voxelisers/voxelisers';
 
@@ -88,9 +89,13 @@ export namespace VoxeliseParams {
         coverageThreshold?: number,
         morphMode?: TMorphMode,
         morphPasses?: number,
+        morphStack?: IMorphModifierStep[],
         voxelMirror?: TVoxelMirrorAxis,
         addBasePlinth?: boolean,
         plinthThickness?: number,
+        plinthRadius?: number,
+        plinthPadding?: number,
+        plinthEmbed?: number,
         hollow?: boolean,
         wallThickness?: number,
         removeFloatingIslands?: boolean,
@@ -214,6 +219,7 @@ export namespace AssignParams {
         blockPalette: string[],
         blockSelectionAlgorithm: TBlockSelectionAlgorithm,
         dichromeToneBias?: number | { x: number, y: number } | TDichromeToneConfig,
+        dichromeThresholdMode?: TDichromeThresholdMode,
         dithering: TDithering,
         ditheringMagnitude: number,
         blockFilter: boolean,
@@ -379,12 +385,41 @@ export type TaskParams =
     | { type: 'Progress', taskId: string, percentage: number }
     | { type: 'Finished', taskId: string }
 
+export namespace ApplyDelightParams {
+    export type Input = {
+        algorithm: TDelightAlgorithm;
+        strength: number;
+        specularRemoval: number;
+        shadowLift: number;
+        aoRays?: number;
+        brightnessOffset?: number;
+    };
+    export type Output = {
+        buffers: TMeshBufferDescription[];
+        dimensions: Vector3;
+        delightState: IMeshDelightState;
+    };
+}
+
+export namespace ToggleDelightTextureParams {
+    export type Input = {
+        useDelighted: boolean;
+    };
+    export type Output = {
+        buffers: TMeshBufferDescription[];
+        dimensions: Vector3;
+        delightState?: IMeshDelightState;
+    };
+}
+
 export type TToWorkerMessage =
     | { action: 'Init', params: InitParams.Input }
     | { action: 'Settings', params: SettingsParams.Input }
     | { action: 'Import', params: ImportParams.Input }
     | { action: 'SetMaterials', params: SetMaterialsParams.Input }
     | { action: 'RenderMesh', params: RenderMeshParams.Input }
+    | { action: 'ApplyDelight', params: ApplyDelightParams.Input }
+    | { action: 'ToggleDelightTexture', params: ToggleDelightTextureParams.Input }
     | { action: 'ExportGlb', params: ExportGlbParams.Input }
     | { action: 'Voxelise', params: VoxeliseParams.Input }
     | { action: 'SaveVoxelModel', params: SaveVoxelModelParams.Input }
@@ -410,6 +445,8 @@ export type TFromWorkerMessage =
         | { action: 'Import', result: ImportParams.Output }
         | { action: 'SetMaterials', result: SetMaterialsParams.Output }
         | { action: 'RenderMesh', result: RenderMeshParams.Output }
+        | { action: 'ApplyDelight', result: ApplyDelightParams.Output }
+        | { action: 'ToggleDelightTexture', result: ToggleDelightTextureParams.Output }
         | { action: 'ExportGlb', result: ExportGlbParams.Output }
         | { action: 'Voxelise', result: VoxeliseParams.Output }
         | { action: 'SaveVoxelModel', result: SaveVoxelModelParams.Output }

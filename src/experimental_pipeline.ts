@@ -145,7 +145,11 @@ export function executeVoxeliseNode(
         out.mirrorVoxels(settings.voxelMirror);
     }
     if (settings.addBasePlinth) {
-        out.addBasePlinth(settings.plinthThickness);
+        out.addBasePlinth({
+            thickness: settings.plinthThickness,
+            radius: settings.plinthRadius,
+            embed: settings.plinthEmbed,
+        });
     }
     if (settings.enableAmbientOcclusion) {
         out.calculateNeighbours();

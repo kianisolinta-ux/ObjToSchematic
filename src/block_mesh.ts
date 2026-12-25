@@ -17,12 +17,19 @@ import { RGBA, RGBA_255, RGBAUtil } from './colour';
 import { ciede2000Distance, computeLuminanceStretchParams, PaletteLuminanceRemap, remapVoxelLuminance, selectSpatialCoherentCandidate } from './colour_algorithms';
 import { applyColourGrading, getAtkinsonOffsets, huePreserveDistance } from './colour_styles';
 import { AppRuntimeConstants } from './constants';
+import { computeToneBandThresholds } from './dichrome_thresholds';
 import { Ditherer } from './dither';
 import { BlockMeshLighting } from './lighting';
 import { LOC } from './localiser';
 import { IEntityRenderRecord } from './mc_entities_render';
 import { filterBlockNamesForMinecraftVersion, getMinecraftVersionFromAtlasId } from './minecraft_versions';
-import { buildMonochromeStateLookup, evaluateVoxelMonochromeWhite, IMonochromeAssignSnapshot } from './monochrome_patterns';
+import {
+    buildMonochromeStateLookup,
+    DEFAULT_MONOCHROME_SETTINGS,
+    evaluateVoxelMonochromeWhite,
+    generateMonochromePatternData,
+    IMonochromeAssignSnapshot,
+} from './monochrome_patterns';
 import { Palette } from './palette';
 import {
     colourToOklabTriple,
@@ -447,78 +454,92 @@ export class BlockMesh {
         return ditheredColour;
     }
 
+    private _assignMonochromePatternBlocks(
+        blockMeshParams: AssignParams.Input,
+        orderedBlocks: BlockInfo[],
+    ) {
+        ASSERT(orderedBlocks.length >= 2, 'Monochrome requires at least two blocks');
+        const voxels = this._voxelMesh.getVoxels();
+        const blackBlock = orderedBlocks[0];
+        const whiteBlock = orderedBlocks[orderedBlocks.length - 1];
+        const precomputedLookup = blockMeshParams.dichromeMonochromeData ?
+            buildMonochromeStateLookup(
+                blockMeshParams.dichromeMonochromeData.coords,
+                blockMeshParams.dichromeMonochromeData.states,
+            ) :
+            undefined;
+        const monoSnapshot: IMonochromeAssignSnapshot = blockMeshParams.dichromeMonochromeSettings ?? {
+            ...DEFAULT_MONOCHROME_SETTINGS,
+            patternBytes: generateMonochromePatternData(DEFAULT_MONOCHROME_SETTINGS.patternId),
+            patternSize: 64,
+            patternNearest: false,
+            patternDefaultTilePx: 6,
+            use3DNoise: false,
+        };
+        const rawBounds = this._voxelMesh.getBounds();
+        const voxelBounds = {
+            minX: rawBounds.min.x,
+            minY: rawBounds.min.y,
+            minZ: rawBounds.min.z,
+            maxX: rawBounds.max.x,
+            maxY: rawBounds.max.y,
+            maxZ: rawBounds.max.z,
+        };
+
+        const taskHandle = ProgressManager.Get.start('Assigning');
+        this._blocks.clear();
+        this._blocksUsed.clear();
+
+        for (let voxelIndex = 0; voxelIndex < voxels.length; ++voxelIndex) {
+            ProgressManager.Get.progress(taskHandle, voxelIndex / Math.max(1, voxels.length));
+            const voxel = voxels[voxelIndex];
+            const key = encodeVoxelKey(
+                Math.round(voxel.position.x),
+                Math.round(voxel.position.y),
+                Math.round(voxel.position.z),
+            );
+            const precomputedState = precomputedLookup?.get(key);
+            let isWhite: boolean;
+            if (precomputedState !== undefined) {
+                isWhite = precomputedState === 1;
+            } else {
+                const effCol = this._getEffectiveVoxelColour(voxel);
+                isWhite = evaluateVoxelMonochromeWhite(
+                    voxel.position.x,
+                    voxel.position.y,
+                    voxel.position.z,
+                    effCol.r,
+                    effCol.g,
+                    effCol.b,
+                    voxelBounds,
+                    monoSnapshot,
+                );
+            }
+            const blockInfo = isWhite ? whiteBlock : blackBlock;
+            this._blocks.set(voxel.position.hash(), {
+                voxel: voxel,
+                blockInfo: blockInfo,
+            });
+            this._blocksUsed.add(blockInfo.name);
+        }
+
+        ProgressManager.Get.end(taskHandle);
+    }
+
     private _assignDichromeBlocks(
         blockMeshParams: AssignParams.Input,
         orderedBlocks: BlockInfo[],
     ) {
         ASSERT(orderedBlocks.length >= 2, 'Dichrome requires at least two blocks');
-        const voxels = this._voxelMesh.getVoxels();
-
         if (
             blockMeshParams.dichromeMonochromeMode &&
             (blockMeshParams.dichromeMonochromeData || blockMeshParams.dichromeMonochromeSettings)
         ) {
-            const blackBlock = orderedBlocks[0];
-            const whiteBlock = orderedBlocks[orderedBlocks.length - 1];
-            const precomputedLookup = blockMeshParams.dichromeMonochromeData ?
-                buildMonochromeStateLookup(
-                    blockMeshParams.dichromeMonochromeData.coords,
-                    blockMeshParams.dichromeMonochromeData.states,
-                ) :
-                undefined;
-            const monoSnapshot: IMonochromeAssignSnapshot | undefined = blockMeshParams.dichromeMonochromeSettings;
-            const rawBounds = this._voxelMesh.getBounds();
-            const voxelBounds = {
-                minX: rawBounds.min.x,
-                minY: rawBounds.min.y,
-                minZ: rawBounds.min.z,
-                maxX: rawBounds.max.x,
-                maxY: rawBounds.max.y,
-                maxZ: rawBounds.max.z,
-            };
-
-            const taskHandle = ProgressManager.Get.start('Assigning');
-            this._blocks.clear();
-            this._blocksUsed.clear();
-
-            for (let voxelIndex = 0; voxelIndex < voxels.length; ++voxelIndex) {
-                ProgressManager.Get.progress(taskHandle, voxelIndex / Math.max(1, voxels.length));
-                const voxel = voxels[voxelIndex];
-                const key = encodeVoxelKey(
-                    Math.round(voxel.position.x),
-                    Math.round(voxel.position.y),
-                    Math.round(voxel.position.z),
-                );
-                const precomputedState = precomputedLookup?.get(key);
-                let isWhite: boolean;
-                if (precomputedState !== undefined) {
-                    isWhite = precomputedState === 1;
-                } else if (monoSnapshot) {
-                    const effCol = this._getEffectiveVoxelColour(voxel);
-                    isWhite = evaluateVoxelMonochromeWhite(
-                        voxel.position.x,
-                        voxel.position.y,
-                        voxel.position.z,
-                        effCol.r,
-                        effCol.g,
-                        effCol.b,
-                        voxelBounds,
-                        monoSnapshot,
-                    );
-                } else {
-                    isWhite = false;
-                }
-                const blockInfo = isWhite ? whiteBlock : blackBlock;
-                this._blocks.set(voxel.position.hash(), {
-                    voxel: voxel,
-                    blockInfo: blockInfo,
-                });
-                this._blocksUsed.add(blockInfo.name);
-            }
-
-            ProgressManager.Get.end(taskHandle);
+            this._assignMonochromePatternBlocks(blockMeshParams, orderedBlocks);
             return;
         }
+
+        const voxels = this._voxelMesh.getVoxels();
 
         const getTone = (voxel: Voxel): number => {
             const hasGrading = (blockMeshParams.brightnessOffset ?? 0) !== 0 ||
@@ -536,19 +557,36 @@ export class BlockMesh {
             return Math.max(0.0, Math.min(1.0, RGBAUtil.toLab(adj)[0] / 100.0));
         };
 
+        const tones = new Array<number>(voxels.length);
         let minTone = Infinity;
         let maxTone = -Infinity;
-        for (const voxel of voxels) {
-            const tone = getTone(voxel);
-            minTone = Math.min(minTone, tone);
-            maxTone = Math.max(maxTone, tone);
+        for (let i = 0; i < voxels.length; ++i) {
+            const tone = getTone(voxels[i]);
+            tones[i] = tone;
+            if (tone < minTone) minTone = tone;
+            if (tone > maxTone) maxTone = tone;
         }
-        const thresholds = BlockMesh._getDichromeThresholds(
+        const uniformThresholds = BlockMesh._getDichromeThresholds(
             minTone,
             maxTone,
             blockMeshParams.dichromeToneBias ?? 0,
             orderedBlocks.length,
         );
+        const thresholdMode = blockMeshParams.dichromeThresholdMode ?? 'uniform';
+        const hasCustomPercentages =
+            typeof blockMeshParams.dichromeToneBias === 'object' &&
+            blockMeshParams.dichromeToneBias !== null &&
+            'percentages' in blockMeshParams.dichromeToneBias;
+        const thresholds = hasCustomPercentages ?
+            uniformThresholds :
+            computeToneBandThresholds(
+                tones,
+                orderedBlocks.length,
+                minTone,
+                maxTone,
+                thresholdMode,
+                uniformThresholds,
+            );
         const taskHandle = ProgressManager.Get.start('Assigning');
 
         this._blocks.clear();
@@ -557,7 +595,7 @@ export class BlockMesh {
         for (let voxelIndex = 0; voxelIndex < voxels.length; ++voxelIndex) {
             ProgressManager.Get.progress(taskHandle, voxelIndex / Math.max(1, voxels.length));
             const voxel = voxels[voxelIndex];
-            const tone = getTone(voxel);
+            const tone = tones[voxelIndex];
 
             // In order of increasing tone, assign the first matching bucket
             let blockIndex = orderedBlocks.length - 1;
@@ -574,6 +612,120 @@ export class BlockMesh {
                 blockInfo: blockInfo,
             });
             this._blocksUsed.add(blockInfo.name);
+        }
+
+        ProgressManager.Get.end(taskHandle);
+    }
+
+    /**
+     * Dedicated 3D serpentine Oklab error-diffusion algorithm across 2..N chosen blocks.
+     * Produces smooth volumetric tone/colour transitions with zero 2D projection seams.
+     */
+    private _assignDichromeDitherBlocks(
+        blockMeshParams: AssignParams.Input,
+        selectedBlocks: BlockInfo[],
+    ) {
+        ASSERT(selectedBlocks.length >= 2, '3D Dither requires at least two blocks');
+        const voxels = this._voxelMesh.getVoxels();
+        const baseOklabs: OklabTriple[] = selectedBlocks.map((blk) => colourToOklabTriple(blk.colour));
+        const baseStds: number[] = selectedBlocks.map((blk) => (blk.faces?.up as { std?: number } | undefined)?.std ?? 0);
+        const sigma = computePolychromeSigma(baseOklabs);
+        const weights = extractPolychromeWeights(blockMeshParams.dichromeToneBias, selectedBlocks.length);
+        const logOffsets = computePolychromeLogOffsets(weights, sigma);
+
+        // Sort serpentine along Y -> Z -> X so error flows evenly across the 3D surface
+        const ordered = voxels.slice().sort((a, b) => {
+            if (a.position.y !== b.position.y) return a.position.y - b.position.y;
+            if (a.position.z !== b.position.z) return a.position.z - b.position.z;
+            const serp = ((a.position.y + a.position.z) & 1) === 0 ? 1 : -1;
+            return (a.position.x - b.position.x) * serp;
+        });
+
+        const diffStrength = Math.max(0.1, Math.min(1.0, (blockMeshParams.ditheringMagnitude ?? 48) / 64));
+        const errMap = new Map<number, [number, number, number]>();
+        const hasGrading =
+            (blockMeshParams.brightnessOffset ?? 0) !== 0 ||
+            (blockMeshParams.saturationOffset ?? 0) !== 0 ||
+            (blockMeshParams.contrastOffset ?? 0) !== 0 ||
+            (blockMeshParams.temperatureOffset ?? 0) !== 0 ||
+            (blockMeshParams.colourStyle !== undefined && blockMeshParams.colourStyle !== 'none');
+
+        const taskHandle = ProgressManager.Get.start('Assigning');
+        this._blocks.clear();
+        this._blocksUsed.clear();
+
+        for (let i = 0; i < ordered.length; ++i) {
+            ProgressManager.Get.progress(taskHandle, i / Math.max(1, ordered.length));
+            const voxel = ordered[i];
+            const baseCol = hasGrading ?
+                applyColourGrading(this._getEffectiveVoxelColour(voxel), {
+                    brightnessOffset: blockMeshParams.brightnessOffset,
+                    saturationOffset: blockMeshParams.saturationOffset,
+                    contrastOffset: blockMeshParams.contrastOffset,
+                    temperatureOffset: blockMeshParams.temperatureOffset,
+                    colourStyle: blockMeshParams.colourStyle,
+                    colourStyleStrength: blockMeshParams.colourStyleStrength,
+                }) :
+                this._getEffectiveVoxelColour(voxel);
+
+            const key = encodeVoxelKey(
+                Math.round(voxel.position.x),
+                Math.round(voxel.position.y),
+                Math.round(voxel.position.z),
+            );
+            const acc = errMap.get(key);
+            const target: RGBA = acc ?
+                {
+                    r: Math.max(0, Math.min(1, baseCol.r + acc[0])),
+                    g: Math.max(0, Math.min(1, baseCol.g + acc[1])),
+                    b: Math.max(0, Math.min(1, baseCol.b + acc[2])),
+                    a: baseCol.a,
+                } :
+                baseCol;
+            if (acc) errMap.delete(key);
+
+            const targetLab = colourToOklabTriple(target);
+            const bestIdx = selectPolychromeBlockIndex(targetLab, baseOklabs, logOffsets, baseStds);
+            const chosen = selectedBlocks[bestIdx];
+
+            this._blocks.set(voxel.position.hash(), {
+                voxel: voxel,
+                blockInfo: chosen,
+            });
+            this._blocksUsed.add(chosen.name);
+
+            // Distribute quantization error to 5 forward 3D neighbors (scaled by diffStrength)
+            const er = (target.r - chosen.colour.r) * diffStrength;
+            const eg = (target.g - chosen.colour.g) * diffStrength;
+            const eb = (target.b - chosen.colour.b) * diffStrength;
+            if (Math.abs(er) + Math.abs(eg) + Math.abs(eb) < 1e-4) {
+                continue;
+            }
+            const vx = Math.round(voxel.position.x);
+            const vy = Math.round(voxel.position.y);
+            const vz = Math.round(voxel.position.z);
+            const dirX = ((vy + vz) & 1) === 0 ? 1 : -1;
+
+            const spread = (dx: number, dy: number, dz: number, w: number) => {
+                const nk = encodeVoxelKey(vx + dx, vy + dy, vz + dz);
+                const prev = errMap.get(nk);
+                if (prev) {
+                    prev[0] = Math.max(-0.6, Math.min(0.6, prev[0] + er * w));
+                    prev[1] = Math.max(-0.6, Math.min(0.6, prev[1] + eg * w));
+                    prev[2] = Math.max(-0.6, Math.min(0.6, prev[2] + eb * w));
+                } else {
+                    errMap.set(nk, [
+                        Math.max(-0.6, Math.min(0.6, er * w)),
+                        Math.max(-0.6, Math.min(0.6, eg * w)),
+                        Math.max(-0.6, Math.min(0.6, eb * w)),
+                    ]);
+                }
+            };
+            spread(dirX, 0, 0, 5 / 16);
+            spread(0, 0, 1, 3 / 16);
+            spread(dirX, 0, 1, 2 / 16);
+            spread(-dirX, 0, 1, 2 / 16);
+            spread(0, 1, 0, 4 / 16);
         }
 
         ProgressManager.Get.end(taskHandle);
@@ -1046,6 +1198,8 @@ export class BlockMesh {
 
         const isMultiBlockWeighted =
             blockMeshParams.blockSelectionAlgorithm === 'dichrome' ||
+            blockMeshParams.blockSelectionAlgorithm === 'monochrome' ||
+            blockMeshParams.blockSelectionAlgorithm === 'dichrome-dither' ||
             blockMeshParams.blockSelectionAlgorithm === 'polychrome';
         const atlas = Atlas.load(
             isMultiBlockWeighted ?
@@ -1077,7 +1231,7 @@ export class BlockMesh {
             });
             this._assignMeta = {
                 algorithm: blockMeshParams.blockSelectionAlgorithm,
-                dithering: 'off',
+                dithering: blockMeshParams.blockSelectionAlgorithm === 'dichrome-dither' ? 'error-diffusion' : 'off',
                 errorWeight: 0,
                 contextualAveraging: blockMeshParams.contextualAveraging,
                 fallable: 'do-nothing',
@@ -1092,6 +1246,10 @@ export class BlockMesh {
             this._blockAssignMeta.clear();
             if (blockMeshParams.blockSelectionAlgorithm === 'polychrome') {
                 this._assignPolychromeBlocks(blockMeshParams, selectedBlocks);
+            } else if (blockMeshParams.blockSelectionAlgorithm === 'monochrome') {
+                this._assignMonochromePatternBlocks(blockMeshParams, selectedBlocks);
+            } else if (blockMeshParams.blockSelectionAlgorithm === 'dichrome-dither') {
+                this._assignDichromeDitherBlocks(blockMeshParams, selectedBlocks);
             } else {
                 this._assignDichromeBlocks(blockMeshParams, selectedBlocks);
             }
