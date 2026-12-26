@@ -4,9 +4,7 @@ import { PNG } from 'pngjs';
 import { AppConfig } from './config';
 import {
     delightTextureRgba,
-    IDelightGeometryInput,
     IDelightOptions,
-    TDelightAlgorithm,
 } from './intrinsic_delight';
 import { IMeshDelightState, MaterialType, Mesh, SolidMaterial, TexturedMaterial } from './mesh';
 import { delightRgb } from './scene_lights';
@@ -44,68 +42,8 @@ function encodeRgbaToPngWrap(rgba: Uint8ClampedArray, width: number, height: num
     };
 }
 
-function buildGeometryForMesh(mesh: Mesh, materialName: string): IDelightGeometryInput | undefined {
-    const totalTris = mesh.getTriangleCount();
-    if (totalTris === 0) return undefined;
-
-    const positions = new Float32Array(totalTris * 9);
-    const normals = new Float32Array(totalTris * 9);
-    const uvs = new Float32Array(totalTris * 6);
-    const matIndices: number[] = [];
-
-    for (let i = 0; i < totalTris; ++i) {
-        const tri = mesh._tris[i];
-        const verts = mesh.getWorldVertices(i);
-        const norms = mesh.getWorldNormals(i);
-        const tex = mesh.getUVs(i);
-        const pb = i * 9;
-        positions[pb] = verts.v0.x;
-        positions[pb + 1] = verts.v0.y;
-        positions[pb + 2] = verts.v0.z;
-        positions[pb + 3] = verts.v1.x;
-        positions[pb + 4] = verts.v1.y;
-        positions[pb + 5] = verts.v1.z;
-        positions[pb + 6] = verts.v2.x;
-        positions[pb + 7] = verts.v2.y;
-        positions[pb + 8] = verts.v2.z;
-
-        normals[pb] = norms.v0.x;
-        normals[pb + 1] = norms.v0.y;
-        normals[pb + 2] = norms.v0.z;
-        normals[pb + 3] = norms.v1.x;
-        normals[pb + 4] = norms.v1.y;
-        normals[pb + 5] = norms.v1.z;
-        normals[pb + 6] = norms.v2.x;
-        normals[pb + 7] = norms.v2.y;
-        normals[pb + 8] = norms.v2.z;
-
-        const ub = i * 6;
-        uvs[ub] = tex.uv0.u;
-        uvs[ub + 1] = tex.uv0.v;
-        uvs[ub + 2] = tex.uv1.u;
-        uvs[ub + 3] = tex.uv1.v;
-        uvs[ub + 4] = tex.uv2.u;
-        uvs[ub + 5] = tex.uv2.v;
-
-        if (tri.material === materialName) {
-            matIndices.push(i);
-        }
-    }
-
-    if (matIndices.length === 0) {
-        return undefined;
-    }
-
-    return {
-        positions,
-        normals,
-        uvs,
-        materialTriIndices: Int32Array.from(matIndices),
-    };
-}
-
 /**
- * Applies a real Delighting algorithm to all materials of `mesh` while ALWAYS
+ * Applies the fast tone-curve Delighting algorithm to all materials of `mesh` while ALWAYS
  * preserving the original unmodified texture in `material.originalDiffuse`
  * (and `material.originalColour` for solid materials).
  * Re-running Delight always reads from `originalDiffuse` so repeated runs never degrade.
@@ -119,18 +57,29 @@ export function applyDelightToMesh(
     let totalSpecFixed = 0;
     let gainSum = 0;
     let gainCount = 0;
-    let fittedLightDir: [number, number, number] | undefined;
-    let fittedAoStrength: number | undefined;
     let processedAny = false;
 
-    materials.forEach((mat, matName) => {
+    const strength = options.strength ?? 0.85;
+    const specularRemoval = options.specularRemoval ?? 0.75;
+    const shadowLift = options.shadowLift ?? 0.75;
+    const brightnessOffset = options.brightnessOffset ?? 0;
+
+    materials.forEach((mat) => {
         if (mat.type === MaterialType.solid) {
             const solid = mat as SolidMaterial;
             if (!solid.originalColour) {
                 solid.originalColour = { ...solid.colour };
             }
             const src = solid.originalColour;
-            const [r, g, b] = delightRgb(src.r, src.g, src.b, options.brightnessOffset ?? 0);
+            const [r, g, b] = delightRgb(
+                src.r,
+                src.g,
+                src.b,
+                brightnessOffset,
+                strength,
+                specularRemoval,
+                shadowLift,
+            );
             solid.delightedColour = { r, g, b, a: src.a };
             solid.colour = { ...solid.delightedColour };
             processedAny = true;
@@ -152,16 +101,17 @@ export function applyDelightToMesh(
         const decoded = decodeRawWrap(tex.originalDiffuse);
         if (!decoded) return;
 
-        const geo = options.algorithm === 'intrinsic' ?
-            buildGeometryForMesh(mesh, matName) :
-            undefined;
-
         const res = delightTextureRgba(
             decoded.data,
             decoded.width,
             decoded.height,
-            options,
-            geo,
+            {
+                algorithm: 'fast',
+                strength,
+                specularRemoval,
+                shadowLift,
+                brightnessOffset,
+            },
         );
 
         const delightedWrap = encodeRgbaToPngWrap(res.rgba, res.width, res.height);
@@ -170,12 +120,6 @@ export function applyDelightToMesh(
         totalSpecFixed += res.specularPixelsFixed;
         gainSum += res.meanIlluminationGain;
         ++gainCount;
-        if (res.fittedLightDir && !fittedLightDir) {
-            fittedLightDir = res.fittedLightDir;
-        }
-        if (res.fittedAoStrength !== undefined && fittedAoStrength === undefined) {
-            fittedAoStrength = res.fittedAoStrength;
-        }
         processedAny = true;
     });
 
@@ -184,13 +128,11 @@ export function applyDelightToMesh(
 
     const endMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const state: IMeshDelightState = {
-        algorithm: options.algorithm,
+        algorithm: 'fast',
         showingDelighted: processedAny,
         hasBackup: processedAny,
         specularPixelsFixed: totalSpecFixed,
         meanIlluminationGain: gainCount > 0 ? gainSum / gainCount : 1.0,
-        fittedLightDir,
-        fittedAoStrength,
         durationMs: Math.max(0, endMs - startMs),
     };
     mesh.delightState = state;
@@ -238,15 +180,12 @@ export function setMeshDelightActive(mesh: Mesh, useDelighted: boolean): IMeshDe
         return undefined;
     }
 
-    const prevAlgo: TDelightAlgorithm = mesh.delightState?.algorithm ?? 'retinex';
     const nextState: IMeshDelightState = {
-        algorithm: prevAlgo,
+        algorithm: 'fast',
         showingDelighted,
         hasBackup: true,
         specularPixelsFixed: mesh.delightState?.specularPixelsFixed ?? 0,
         meanIlluminationGain: mesh.delightState?.meanIlluminationGain ?? 1.0,
-        fittedLightDir: mesh.delightState?.fittedLightDir,
-        fittedAoStrength: mesh.delightState?.fittedAoStrength,
         durationMs: mesh.delightState?.durationMs ?? 0,
     };
     mesh.delightState = nextState;

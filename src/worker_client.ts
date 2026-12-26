@@ -156,21 +156,23 @@ export class WorkerClient {
         const taskHandle = ProgressManager.Get.start('Delighting');
         try {
             const delightState = applyDelightToMesh(this._loadedMesh, {
-                algorithm: params.algorithm,
+                algorithm: 'fast',
                 strength: params.strength,
                 specularRemoval: params.specularRemoval,
                 shadowLift: params.shadowLift,
-                aoRays: params.aoRays ?? 16,
                 brightnessOffset: params.brightnessOffset ?? 0,
                 onProgress: (ratio) => {
                     ProgressManager.Get.progress(taskHandle, ratio);
                 },
             });
             this._rawVoxelCache = undefined;
+            const materials: ApplyDelightParams.Output['materials'] = [];
+            this._loadedMesh.getMaterials().forEach((material, materialName) => {
+                materials.push({ materialName, material });
+            });
             return {
-                buffers: BufferGenerator.fromMesh(this._loadedMesh),
-                dimensions: this._loadedMesh.getBounds().getDimensions(),
                 delightState,
+                materials,
             };
         } finally {
             ProgressManager.Get.end(taskHandle);
@@ -182,8 +184,6 @@ export class WorkerClient {
         const delightState = setMeshDelightActive(this._loadedMesh, params.useDelighted);
         this._rawVoxelCache = undefined;
         return {
-            buffers: BufferGenerator.fromMesh(this._loadedMesh),
-            dimensions: this._loadedMesh.getBounds().getDimensions(),
             delightState,
         };
     }

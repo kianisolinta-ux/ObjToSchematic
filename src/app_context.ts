@@ -184,7 +184,6 @@ export class AppContext {
         strength: number;
         specularRemoval: number;
         shadowLift: number;
-        aoRays?: number;
         brightnessOffset?: number;
     }): Promise<IMeshDelightState | undefined> {
         if (!this._importedMeshDimensions) {
@@ -193,19 +192,19 @@ export class AppContext {
         AppConsole.info(LOC('lighting.delight_running'));
         const res = await this._workerController.execute({
             action: 'ApplyDelight',
-            params,
+            params: {
+                ...params,
+                algorithm: 'fast',
+            },
         });
         if (this._handleErrors(res) || res.action !== 'ApplyDelight') {
             return undefined;
         }
         this._addWorkerMessagesToConsole(res.messages);
         this._delightState = res.result.delightState;
-        Renderer.Get.useMesh({
-            buffers: res.result.buffers,
-            dimensions: res.result.dimensions,
-        });
+        Renderer.Get.cacheAndApplyDelightMaterials(res.result.materials, true);
         // Disable shader fake curve once real baked texture is active so we don't double-flatten
-        if (params.algorithm !== 'fast' && Renderer.Get.isUnlitFlatMode()) {
+        if (Renderer.Get.isUnlitFlatMode()) {
             Renderer.Get.setUnlitFlatMode(false);
         }
         AppConsole.success(LOC('lighting.delight_done', {
@@ -219,20 +218,24 @@ export class AppContext {
         if (!this._importedMeshDimensions || !this._delightState?.hasBackup) {
             return undefined;
         }
+        // Swap GPU-cached texture immediately for zero-lag switching
+        Renderer.Get.swapDelightMaterials(useDelighted);
+        this._delightState = {
+            ...this._delightState,
+            showingDelighted: useDelighted,
+        };
         const res = await this._workerController.execute({
             action: 'ToggleDelightTexture',
             params: { useDelighted },
         });
         if (this._handleErrors(res) || res.action !== 'ToggleDelightTexture') {
-            return undefined;
+            return this._delightState;
         }
         this._addWorkerMessagesToConsole(res.messages);
-        this._delightState = res.result.delightState;
-        Renderer.Get.useMesh({
-            buffers: res.result.buffers,
-            dimensions: res.result.dimensions,
-        });
-        return res.result.delightState;
+        if (res.result.delightState) {
+            this._delightState = res.result.delightState;
+        }
+        return this._delightState;
     }
 
     private _applyMeshConstraints(dimensions: Vector3, resetDefaults: boolean) {

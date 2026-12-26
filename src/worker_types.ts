@@ -8,7 +8,7 @@ import { TStructureExport } from './exporters/base_exporter';
 import { TExporters } from './exporters/exporters';
 import { LitematicExportOptions } from './exporters/litematic_exporter';
 import { TDelightAlgorithm } from './intrinsic_delight';
-import { IMeshDelightState, MaterialMap } from './mesh';
+import { IMeshDelightState, MaterialMap, SolidMaterial, TexturedMaterial } from './mesh';
 import { MeshRepairStats } from './mesh_repair';
 import { TMinecraftTargetVersion } from './minecraft_versions';
 import { IMonochromeAssignSnapshot } from './monochrome_patterns';
@@ -391,13 +391,11 @@ export namespace ApplyDelightParams {
         strength: number;
         specularRemoval: number;
         shadowLift: number;
-        aoRays?: number;
         brightnessOffset?: number;
     };
     export type Output = {
-        buffers: TMeshBufferDescription[];
-        dimensions: Vector3;
         delightState: IMeshDelightState;
+        materials: Array<{ materialName: string; material: SolidMaterial | TexturedMaterial }>;
     };
 }
 
@@ -406,8 +404,6 @@ export namespace ToggleDelightTextureParams {
         useDelighted: boolean;
     };
     export type Output = {
-        buffers: TMeshBufferDescription[];
-        dimensions: Vector3;
         delightState?: IMeshDelightState;
     };
 }

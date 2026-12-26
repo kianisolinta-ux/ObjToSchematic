@@ -30,7 +30,6 @@ import { EstimatedDimensions } from '../dimension_estimator';
 import { EAppEvent, EventManager } from '../event';
 import { TExporters } from '../exporters/exporters';
 import { InteractionManager, TInteractionTarget } from '../interaction';
-import { TDelightAlgorithm } from '../intrinsic_delight';
 import { LOC, Localiser, TLocalisedString } from '../localiser';
 import { MaterialMapManager } from '../material-map';
 import { MaterialType } from '../mesh';
@@ -1193,6 +1192,8 @@ export class UI {
     private _lastColorChartInspectKey: { gridPos: [number, number, number]; clientPos?: { x: number; y: number } } | null = null;
     private _editingLightId: string | null = null;
     private _lightModalPos: { x: number, y: number } | null = null;
+    private _isDelightModalOpen = false;
+    private _delightModalPos: { x: number, y: number } | null = null;
     private _lastLightingSyncKey = '';
     private _unscaledScrollTop = 0;
     private _isScalingSidebar = false;
@@ -1444,6 +1445,17 @@ export class UI {
                 panel.style.top = `${clampedY}px`;
             }
         }
+        if (this._isDelightModalOpen) {
+            const panel = document.getElementById('delight-settings-popover');
+            if (panel && !panel.classList.contains('hide') && this._delightModalPos) {
+                const panelWidth = panel.offsetWidth || 320;
+                const panelHeight = panel.offsetHeight || 420;
+                const clampedX = Math.max(10, Math.min(window.innerWidth - panelWidth - 10, this._delightModalPos.x));
+                const clampedY = Math.max(10, Math.min(window.innerHeight - panelHeight - 10, this._delightModalPos.y));
+                panel.style.left = `${clampedX}px`;
+                panel.style.top = `${clampedY}px`;
+            }
+        }
     }
 
     public setPreviewAvailable(isAvailable: boolean) {
@@ -1658,11 +1670,13 @@ export class UI {
                 document.getElementById('monochrome-pattern-popover')?.remove();
                 document.getElementById('color-chart-inspector-popover')?.remove();
                 document.getElementById('light-settings-popover')?.remove();
+                document.getElementById('delight-settings-popover')?.remove();
                 document.body.insertAdjacentHTML('beforeend', this._getCameraSettingsHTML());
                 document.body.insertAdjacentHTML('beforeend', this._getPreviewPanelHTML());
                 document.body.insertAdjacentHTML('beforeend', this._getMonochromePopoverHTML());
                 document.body.insertAdjacentHTML('beforeend', this._getColorChartInspectorHTML());
                 document.body.insertAdjacentHTML('beforeend', this._getLightSettingsModalHTML());
+                document.body.insertAdjacentHTML('beforeend', this._getDelightSettingsModalHTML());
                 this.setPreviewAvailable(this._isPreviewAvailable);
             }
         }
@@ -1979,7 +1993,7 @@ export class UI {
             cameraTitle.textContent = LOC('toolbar.camera_settings');
         }
         const closeText = LOC('misc.close');
-        ['camera-settings-close', 'preview-panel-close', 'monochrome-popover-close', 'color-chart-inspector-close', 'light-settings-close'].forEach((id) => {
+        ['camera-settings-close', 'preview-panel-close', 'monochrome-popover-close', 'color-chart-inspector-close', 'light-settings-close', 'delight-settings-close'].forEach((id) => {
             const btn = document.getElementById(id);
             if (btn) {
                 btn.setAttribute('title', closeText);
@@ -2052,6 +2066,8 @@ export class UI {
                 return LOC('sidebar_filter.import');
             case 'materials':
                 return LOC('sidebar_filter.materials');
+            case 'lighting':
+                return LOC('sidebar_filter.lighting');
             case 'voxelise':
                 return LOC('sidebar_filter.voxelise');
             case 'voxelPost':
@@ -2104,11 +2120,6 @@ export class UI {
                 sectionEl.classList.toggle('is-section-hidden', !visibleMap[sec]);
             }
         });
-
-        const lightingSectionEl = document.getElementById('sidebar_section_lighting');
-        if (lightingSectionEl) {
-            lightingSectionEl.classList.toggle('is-section-hidden', !visibleMap.materials);
-        }
 
         document.dispatchEvent(new CustomEvent('sidebar-resize'));
     }
@@ -4669,53 +4680,73 @@ export class UI {
                             <span class="lighting-btn-icon">${AppIcons.LIGHT_BULB}</span>
                             <span class="lighting-btn-count hide" id="lighting-count-badge">0</span>
                         </button>
-                    </div>
-                    <div class="lighting-delight-bake" id="lighting-delight-bake-panel">
-                        <div class="lighting-delight-head">
-                            <label class="light-field-label" for="lighting-delight-algo-select" id="lighting-delight-algo-label">${this._escapeMonoHTML(LOC('lighting.delight_algo_label'))}</label>
-                        </div>
-                        <select class="lighting-delight-select" id="lighting-delight-algo-select">
-                            <option value="intrinsic" selected>${this._escapeMonoHTML(LOC('lighting.delight_algo_intrinsic'))}</option>
-                            <option value="retinex">${this._escapeMonoHTML(LOC('lighting.delight_algo_retinex'))}</option>
-                            <option value="fast">${this._escapeMonoHTML(LOC('lighting.delight_algo_fast'))}</option>
-                        </select>
-                        <div class="lighting-delight-presets" id="lighting-delight-presets">
-                            <button type="button" class="light-seg-btn" data-delight-preset="soft" id="delight-preset-soft">${this._escapeMonoHTML(LOC('lighting.delight_preset_soft'))}</button>
-                            <button type="button" class="light-seg-btn active" data-delight-preset="tripo" id="delight-preset-tripo">${this._escapeMonoHTML(LOC('lighting.delight_preset_tripo'))}</button>
-                            <button type="button" class="light-seg-btn" data-delight-preset="strong" id="delight-preset-strong">${this._escapeMonoHTML(LOC('lighting.delight_preset_strong'))}</button>
-                        </div>
-                        <div class="lighting-delight-slider-row">
-                            <div class="lighting-delight-head">
-                                <label class="light-field-label" for="lighting-delight-strength-range" id="lighting-delight-strength-label">${this._escapeMonoHTML(LOC('lighting.delight_strength_label'))}</label>
-                                <span class="lighting-delight-val" id="lighting-delight-strength-val">75%</span>
-                            </div>
-                            <input type="range" id="lighting-delight-strength-range" min="0" max="1" step="0.05" value="0.75" />
-                        </div>
-                        <div class="lighting-delight-slider-row">
-                            <div class="lighting-delight-head">
-                                <label class="light-field-label" for="lighting-delight-specular-range" id="lighting-delight-specular-label">${this._escapeMonoHTML(LOC('lighting.delight_specular_label'))}</label>
-                                <span class="lighting-delight-val" id="lighting-delight-specular-val">70%</span>
-                            </div>
-                            <input type="range" id="lighting-delight-specular-range" min="0" max="1" step="0.05" value="0.7" />
-                        </div>
-                        <div class="lighting-delight-slider-row">
-                            <div class="lighting-delight-head">
-                                <label class="light-field-label" for="lighting-delight-shadow-range" id="lighting-delight-shadow-label">${this._escapeMonoHTML(LOC('lighting.delight_shadow_label'))}</label>
-                                <span class="lighting-delight-val" id="lighting-delight-shadow-val">70%</span>
-                            </div>
-                            <input type="range" id="lighting-delight-shadow-range" min="0" max="1" step="0.05" value="0.7" />
-                        </div>
-                        <div class="lighting-delight-hint" id="lighting-delight-hint">${this._escapeMonoHTML(LOC('lighting.delight_help_hint'))}</div>
-                        <button type="button" class="lighting-delight-apply-btn" id="lighting-delight-apply-btn">
-                            ${this._escapeMonoHTML(LOC('lighting.delight_apply_btn'))}
+                        <button
+                            type="button"
+                            class="lighting-action-btn"
+                            id="lighting-delight-modal-btn"
+                            title="${this._escapeMonoHTML(LOC('lighting.delight_open_btn_tooltip'))}"
+                            aria-label="${this._escapeMonoHTML(LOC('lighting.delight_open_btn_label'))}"
+                            aria-expanded="false"
+                        >
+                            <span class="lighting-btn-icon">${AppIcons.DELIGHT}</span>
                         </button>
-                        <div class="light-segmented-row lighting-delight-compare hide" id="lighting-delight-compare-row">
-                            <button type="button" class="light-seg-btn active" id="lighting-delight-view-delighted">${this._escapeMonoHTML(LOC('lighting.delight_view_delighted'))}</button>
-                            <button type="button" class="light-seg-btn" id="lighting-delight-view-original">${this._escapeMonoHTML(LOC('lighting.delight_view_original'))}</button>
-                        </div>
-                        <div class="lighting-delight-status hide" id="lighting-delight-status"></div>
                     </div>
                     <div class="lighting-mesh-only-note hide" id="lighting-mesh-only-note">${this._escapeMonoHTML(LOC('lighting.mesh_only_hint'))}</div>
+                </div>
+            </div>
+        `;
+    }
+
+    private _getDelightSettingsModalHTML(): string {
+        return `
+            <div id="delight-settings-popover" class="camera-settings-popover delight-settings-popover hide" role="dialog" aria-labelledby="delight-settings-title">
+                <div class="camera-settings-header" id="delight-settings-header">
+                    <span class="camera-settings-title" id="delight-settings-title">${this._escapeMonoHTML(LOC('lighting.delight_modal_title'))}</span>
+                    <button type="button" class="camera-settings-close-btn" id="delight-settings-close" title="${this._escapeMonoHTML(LOC('misc.close'))}" aria-label="${this._escapeMonoHTML(LOC('misc.close'))}">×</button>
+                </div>
+                <div class="camera-settings-body delight-settings-body">
+                    <div class="lighting-delight-algo-badge" id="lighting-delight-algo-badge">
+                        <span class="light-field-label" id="lighting-delight-algo-label">${this._escapeMonoHTML(LOC('lighting.delight_algo_label'))}</span>
+                        <span class="lighting-delight-algo-value" id="lighting-delight-algo-value">${this._escapeMonoHTML(LOC('lighting.delight_algo_fast'))}</span>
+                    </div>
+                    <div class="lighting-delight-presets" id="lighting-delight-presets">
+                        <button type="button" class="light-seg-btn" data-delight-preset="soft" id="delight-preset-soft">${this._escapeMonoHTML(LOC('lighting.delight_preset_soft'))}</button>
+                        <button type="button" class="light-seg-btn active" data-delight-preset="tripo" id="delight-preset-tripo">${this._escapeMonoHTML(LOC('lighting.delight_preset_tripo'))}</button>
+                        <button type="button" class="light-seg-btn" data-delight-preset="strong" id="delight-preset-strong">${this._escapeMonoHTML(LOC('lighting.delight_preset_strong'))}</button>
+                    </div>
+                    <div class="lighting-delight-slider-row">
+                        <div class="lighting-delight-head">
+                            <label class="light-field-label" for="lighting-delight-strength-range" id="lighting-delight-strength-label">${this._escapeMonoHTML(LOC('lighting.delight_strength_label'))}</label>
+                            <span class="lighting-delight-val" id="lighting-delight-strength-val">75%</span>
+                        </div>
+                        <input type="range" id="lighting-delight-strength-range" min="0" max="1" step="0.05" value="0.75" />
+                        <div class="lighting-delight-slider-desc" id="lighting-delight-strength-desc">${this._escapeMonoHTML(LOC('lighting.delight_strength_desc'))}</div>
+                    </div>
+                    <div class="lighting-delight-slider-row">
+                        <div class="lighting-delight-head">
+                            <label class="light-field-label" for="lighting-delight-specular-range" id="lighting-delight-specular-label">${this._escapeMonoHTML(LOC('lighting.delight_specular_label'))}</label>
+                            <span class="lighting-delight-val" id="lighting-delight-specular-val">70%</span>
+                        </div>
+                        <input type="range" id="lighting-delight-specular-range" min="0" max="1" step="0.05" value="0.7" />
+                        <div class="lighting-delight-slider-desc" id="lighting-delight-specular-desc">${this._escapeMonoHTML(LOC('lighting.delight_specular_desc'))}</div>
+                    </div>
+                    <div class="lighting-delight-slider-row">
+                        <div class="lighting-delight-head">
+                            <label class="light-field-label" for="lighting-delight-shadow-range" id="lighting-delight-shadow-label">${this._escapeMonoHTML(LOC('lighting.delight_shadow_label'))}</label>
+                            <span class="lighting-delight-val" id="lighting-delight-shadow-val">70%</span>
+                        </div>
+                        <input type="range" id="lighting-delight-shadow-range" min="0" max="1" step="0.05" value="0.7" />
+                        <div class="lighting-delight-slider-desc" id="lighting-delight-shadow-desc">${this._escapeMonoHTML(LOC('lighting.delight_shadow_desc'))}</div>
+                    </div>
+                    <div class="lighting-delight-hint" id="lighting-delight-hint">${this._escapeMonoHTML(LOC('lighting.delight_help_hint'))}</div>
+                    <button type="button" class="lighting-delight-apply-btn" id="lighting-delight-apply-btn">
+                        ${this._escapeMonoHTML(LOC('lighting.delight_apply_btn'))}
+                    </button>
+                    <div class="light-segmented-row lighting-delight-compare hide" id="lighting-delight-compare-row">
+                        <button type="button" class="light-seg-btn active" id="lighting-delight-view-delighted">${this._escapeMonoHTML(LOC('lighting.delight_view_delighted'))}</button>
+                        <button type="button" class="light-seg-btn" id="lighting-delight-view-original">${this._escapeMonoHTML(LOC('lighting.delight_view_original'))}</button>
+                    </div>
+                    <div class="lighting-delight-status hide" id="lighting-delight-status"></div>
                 </div>
             </div>
         `;
@@ -4852,6 +4883,52 @@ export class UI {
         this._editingLightId = null;
         if (typeof document === 'undefined') return;
         document.getElementById('light-settings-popover')?.classList.add('hide');
+    }
+
+    private _closeDelightSettingsModal(): void {
+        this._isDelightModalOpen = false;
+        if (typeof document === 'undefined') return;
+        document.getElementById('delight-settings-popover')?.classList.add('hide');
+        const btn = document.getElementById('lighting-delight-modal-btn');
+        if (btn) {
+            btn.classList.remove('active');
+            btn.setAttribute('aria-expanded', 'false');
+        }
+    }
+
+    private _toggleDelightSettingsModal(): void {
+        if (this._isDelightModalOpen) {
+            this._closeDelightSettingsModal();
+            return;
+        }
+        if (typeof document === 'undefined' || Renderer.Get.getActiveMeshType() !== MeshType.TriangleMesh) return;
+        const panel = document.getElementById('delight-settings-popover');
+        if (!panel) return;
+        this._isDelightModalOpen = true;
+        panel.classList.remove('hide');
+
+        const btn = document.getElementById('lighting-delight-modal-btn');
+        if (btn) {
+            btn.classList.add('active');
+            btn.setAttribute('aria-expanded', 'true');
+        }
+
+        const panelWidth = panel.offsetWidth || 320;
+        const panelHeight = panel.offsetHeight || 420;
+        let left = this._delightModalPos?.x;
+        let top = this._delightModalPos?.y;
+        if (left === undefined || top === undefined) {
+            const btnRect = btn?.getBoundingClientRect();
+            left = btnRect ? btnRect.right + 12 : Math.round(window.innerWidth * 0.45);
+            top = btnRect ? btnRect.top - 16 : 120;
+        }
+        left = Math.max(10, Math.min(window.innerWidth - panelWidth - 10, Math.round(left)));
+        top = Math.max(10, Math.min(window.innerHeight - panelHeight - 10, Math.round(top)));
+        panel.style.left = `${left}px`;
+        panel.style.top = `${top}px`;
+        panel.style.right = 'auto';
+        panel.style.bottom = 'auto';
+        this._delightModalPos = { x: left, y: top };
     }
 
     private _populateLightSettingsModal(light: ISceneLight): void {
@@ -5029,8 +5106,13 @@ export class UI {
         }
 
         const delightState = this._appContext?.getDelightState();
-        const algoSel = document.getElementById('lighting-delight-algo-select') as HTMLSelectElement | null;
-        if (algoSel) algoSel.disabled = !canConfigureLighting || this._isDelightBusy;
+        const delightModalBtn = document.getElementById('lighting-delight-modal-btn') as HTMLButtonElement | null;
+        if (delightModalBtn) {
+            delightModalBtn.disabled = !canConfigureLighting;
+            delightModalBtn.classList.toggle('has-delight', Boolean(delightState?.showingDelighted));
+            delightModalBtn.classList.toggle('active', this._isDelightModalOpen && canConfigureLighting);
+            delightModalBtn.setAttribute('aria-expanded', String(this._isDelightModalOpen && canConfigureLighting));
+        }
         for (const sid of ['lighting-delight-strength-range', 'lighting-delight-specular-range', 'lighting-delight-shadow-range']) {
             const el = document.getElementById(sid) as HTMLInputElement | null;
             if (el) el.disabled = !canConfigureLighting || this._isDelightBusy;
@@ -5074,6 +5156,9 @@ export class UI {
             if (this._editingLightId) {
                 this._closeLightSettingsModal();
             }
+            if (this._isDelightModalOpen) {
+                this._closeDelightSettingsModal();
+            }
         } else if (this._editingLightId) {
             const target = lights.find((l) => l.id === this._editingLightId);
             if (!target) {
@@ -5095,29 +5180,31 @@ export class UI {
             addBtn.setAttribute('title', LOC('lighting.add_bulb_tooltip'));
             addBtn.setAttribute('aria-label', LOC('lighting.add_bulb_label'));
         }
+        const delightBtn = document.getElementById('lighting-delight-modal-btn');
+        if (delightBtn) {
+            delightBtn.setAttribute('title', LOC('lighting.delight_open_btn_tooltip'));
+            delightBtn.setAttribute('aria-label', LOC('lighting.delight_open_btn_label'));
+        }
         const setText = (id: string, text: string) => {
             const el = document.getElementById(id);
             if (el) el.textContent = text;
         };
+        setText('delight-settings-title', LOC('lighting.delight_modal_title'));
         setText('lighting-delight-algo-label', LOC('lighting.delight_algo_label'));
+        setText('lighting-delight-algo-value', LOC('lighting.delight_algo_fast'));
         setText('delight-preset-soft', LOC('lighting.delight_preset_soft'));
         setText('delight-preset-tripo', LOC('lighting.delight_preset_tripo'));
         setText('delight-preset-strong', LOC('lighting.delight_preset_strong'));
         setText('lighting-delight-strength-label', LOC('lighting.delight_strength_label'));
+        setText('lighting-delight-strength-desc', LOC('lighting.delight_strength_desc'));
         setText('lighting-delight-specular-label', LOC('lighting.delight_specular_label'));
+        setText('lighting-delight-specular-desc', LOC('lighting.delight_specular_desc'));
         setText('lighting-delight-shadow-label', LOC('lighting.delight_shadow_label'));
+        setText('lighting-delight-shadow-desc', LOC('lighting.delight_shadow_desc'));
         setText('lighting-delight-hint', LOC('lighting.delight_help_hint'));
         setText('lighting-delight-apply-btn', this._isDelightBusy ? LOC('lighting.delight_running') : LOC('lighting.delight_apply_btn'));
         setText('lighting-delight-view-delighted', LOC('lighting.delight_view_delighted'));
         setText('lighting-delight-view-original', LOC('lighting.delight_view_original'));
-        const algoSelEl = document.getElementById('lighting-delight-algo-select') as HTMLSelectElement | null;
-        if (algoSelEl) {
-            for (const opt of Array.from(algoSelEl.options)) {
-                if (opt.value === 'intrinsic') opt.textContent = LOC('lighting.delight_algo_intrinsic');
-                else if (opt.value === 'retinex') opt.textContent = LOC('lighting.delight_algo_retinex');
-                else if (opt.value === 'fast') opt.textContent = LOC('lighting.delight_algo_fast');
-            }
-        }
         setText('lighting-mesh-only-note', LOC('lighting.mesh_only_hint'));
         setText('light-settings-title', LOC('lighting.modal_title'));
         setText('light-label-name', LOC('lighting.field_name'));
@@ -5161,6 +5248,18 @@ export class UI {
                 return;
             }
             AppConsole.info(LOC('lighting.added_light', { name: added.name }));
+        });
+
+        document.getElementById('lighting-delight-modal-btn')?.addEventListener('click', () => {
+            if (Renderer.Get.getActiveMeshType() !== MeshType.TriangleMesh) {
+                return;
+            }
+            this._toggleDelightSettingsModal();
+        });
+
+        document.getElementById('delight-settings-close')?.addEventListener('click', (e) => {
+            e.stopPropagation();
+            this._closeDelightSettingsModal();
         });
 
         const setSliderVal = (rangeId: string, valId: string, v: number) => {
@@ -5208,7 +5307,6 @@ export class UI {
             if (Renderer.Get.getActiveMeshType() !== MeshType.TriangleMesh || this._isDelightBusy || !this._appContext) {
                 return;
             }
-            const algo = (document.getElementById('lighting-delight-algo-select') as HTMLSelectElement | null)?.value as TDelightAlgorithm ?? 'intrinsic';
             const strength = parseFloat((document.getElementById('lighting-delight-strength-range') as HTMLInputElement | null)?.value ?? '0.75');
             const specularRemoval = parseFloat((document.getElementById('lighting-delight-specular-range') as HTMLInputElement | null)?.value ?? '0.7');
             const shadowLift = parseFloat((document.getElementById('lighting-delight-shadow-range') as HTMLInputElement | null)?.value ?? '0.7');
@@ -5216,7 +5314,7 @@ export class UI {
             this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
             try {
                 await this._appContext.applyDelight({
-                    algorithm: algo,
+                    algorithm: 'fast',
                     strength: Number.isFinite(strength) ? strength : 0.75,
                     specularRemoval: Number.isFinite(specularRemoval) ? specularRemoval : 0.7,
                     shadowLift: Number.isFinite(shadowLift) ? shadowLift : 0.7,
@@ -5228,28 +5326,20 @@ export class UI {
             }
         });
 
-        document.getElementById('lighting-delight-view-delighted')?.addEventListener('click', async () => {
+        document.getElementById('lighting-delight-view-delighted')?.addEventListener('click', () => {
             if (this._isDelightBusy || !this._appContext) return;
-            this._isDelightBusy = true;
-            this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
-            try {
-                await this._appContext.toggleDelightTexture(true);
-            } finally {
-                this._isDelightBusy = false;
+            void this._appContext.toggleDelightTexture(true).finally(() => {
                 this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
-            }
+            });
+            this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
         });
 
-        document.getElementById('lighting-delight-view-original')?.addEventListener('click', async () => {
+        document.getElementById('lighting-delight-view-original')?.addEventListener('click', () => {
             if (this._isDelightBusy || !this._appContext) return;
-            this._isDelightBusy = true;
-            this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
-            try {
-                await this._appContext.toggleDelightTexture(false);
-            } finally {
-                this._isDelightBusy = false;
+            void this._appContext.toggleDelightTexture(false).finally(() => {
                 this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
-            }
+            });
+            this._syncLightingUI(Renderer.Get.getSceneLights(), Renderer.Get.getSelectedLightId());
         });
 
         document.getElementById('light-settings-close')?.addEventListener('click', (e) => {
@@ -5394,6 +5484,43 @@ export class UI {
 
                 const onMouseUp = () => {
                     header.classList.remove('grabbing');
+                    document.body.style.userSelect = '';
+                    window.removeEventListener('mousemove', onMouseMove);
+                    window.removeEventListener('mouseup', onMouseUp);
+                };
+
+                window.addEventListener('mousemove', onMouseMove);
+                window.addEventListener('mouseup', onMouseUp);
+            });
+        }
+
+        const delightPanel = document.getElementById('delight-settings-popover');
+        const delightHeader = document.getElementById('delight-settings-header');
+        if (delightPanel && delightHeader) {
+            delightHeader.addEventListener('mousedown', (e: MouseEvent) => {
+                if ((e.target as HTMLElement).closest('.camera-settings-close-btn')) return;
+                if (e.button !== 0) return;
+                e.preventDefault();
+
+                const rect = delightPanel.getBoundingClientRect();
+                const offsetX = e.clientX - rect.left;
+                const offsetY = e.clientY - rect.top;
+                delightHeader.classList.add('grabbing');
+                document.body.style.userSelect = 'none';
+
+                const onMouseMove = (moveEvent: MouseEvent) => {
+                    const panelWidth = delightPanel.offsetWidth || 320;
+                    const panelHeight = delightPanel.offsetHeight || 420;
+                    const clampedX = Math.max(10, Math.min(window.innerWidth - panelWidth - 10, moveEvent.clientX - offsetX));
+                    const clampedY = Math.max(10, Math.min(window.innerHeight - panelHeight - 10, moveEvent.clientY - offsetY));
+                    delightPanel.style.left = `${clampedX}px`;
+                    delightPanel.style.top = `${clampedY}px`;
+                    delightPanel.style.right = 'auto';
+                    this._delightModalPos = { x: clampedX, y: clampedY };
+                };
+
+                const onMouseUp = () => {
+                    delightHeader.classList.remove('grabbing');
                     document.body.style.userSelect = '';
                     window.removeEventListener('mousemove', onMouseMove);
                     window.removeEventListener('mouseup', onMouseUp);

@@ -587,27 +587,33 @@ export function delightRgb(
     g: number,
     b: number,
     brightnessOffset = 0,
+    strength = 1.0,
+    specularRemoval = 1.0,
+    shadowLift = 1.0,
 ): [number, number, number] {
     const cr = clamp01(r);
     const cg = clamp01(g);
     const cb = clamp01(b);
+    const s = clamp01(strength);
+    const spec = clamp01(specularRemoval);
+    const shd = clamp01(shadowLift);
     const luma = 0.2126 * cr + 0.7152 * cg + 0.0722 * cb;
     const maxCh = Math.max(cr, cg, cb);
 
     const shadowZone = smoothstep(0.28, 0.02, luma) * smoothstep(0.0, 0.04, maxCh);
     const highZone = smoothstep(0.56, 0.98, luma);
 
-    let flatLuma = mix(luma, Math.max(luma, 0.26 + luma * 0.55), shadowZone * 0.65);
-    flatLuma = mix(flatLuma, 0.56 + (luma - 0.56) * 0.38, highZone * 0.82);
+    let flatLuma = mix(luma, Math.max(luma, 0.26 + luma * 0.55), shadowZone * 0.65 * shd);
+    flatLuma = mix(flatLuma, 0.56 + (luma - 0.56) * 0.38, highZone * 0.82 * spec);
 
-    const chromaBoost = 1.0 + 0.38 * highZone + 0.32 * shadowZone;
+    const chromaBoost = 1.0 + 0.38 * highZone * spec + 0.32 * shadowZone * shd;
     const dr = (cr - luma) * chromaBoost;
     const dg = (cg - luma) * chromaBoost;
     const db = (cb - luma) * chromaBoost;
 
-    let rr = clamp01(flatLuma + dr);
-    let rg = clamp01(flatLuma + dg);
-    let rb = clamp01(flatLuma + db);
+    let rr = mix(cr, clamp01(flatLuma + dr), s);
+    let rg = mix(cg, clamp01(flatLuma + dg), s);
+    let rb = mix(cb, clamp01(flatLuma + db), s);
 
     const k = clampDelightBrightness(brightnessOffset);
     if (k < -1e-4) {

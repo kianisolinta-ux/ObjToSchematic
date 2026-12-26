@@ -19,10 +19,11 @@ export const en_US: TLocaleDefinition = {
             "settings": "Settings",
             "import": "1. Import",
             "materials": "2. Materials",
-            "voxelise": "3. Voxelize",
-            "voxelPost": "3.5. Post-tune",
-            "assign": "4. Assign",
-            "export": "6. Export"
+            "lighting": "3. Lighting",
+            "voxelise": "4. Voxelize",
+            "voxelPost": "5. Post-tune",
+            "assign": "6. Assign",
+            "export": "7. Export"
         },
         "settings": {
             "heading": "SETTINGS",
@@ -97,20 +98,24 @@ export const en_US: TLocaleDefinition = {
             }
         },
         "lighting": {
-            "heading": "2.5. LIGHTING",
+            "heading": "3. LIGHTING",
             "add_bulb_label": "Add light source",
             "add_bulb_tooltip": "Place an interactive 3D light source in the viewport (double-click to configure)",
+            "delight_open_btn_label": "Remove baked lighting",
+            "delight_open_btn_tooltip": "Open baked lighting removal settings (Fast tone curve)",
+            "delight_modal_title": "Lighting Removal Settings",
             "monotone_unlit_label": "Delight & flatten lighting",
             "monotone_unlit_tooltip": "Equalize baked photogrammetry glare and dark shadows across the model while keeping custom 3D lights active",
             "delight_brightness_label": "Shadow / glow balance",
             "delight_brightness_reset": "0%",
             "delight_algo_label": "Delight algorithm",
-            "delight_algo_intrinsic": "Intrinsic (SH + AO, best for Tripo3D)",
-            "delight_algo_retinex": "Retinex (UV texture)",
             "delight_algo_fast": "Fast (tone curve)",
             "delight_strength_label": "Removal strength",
+            "delight_strength_desc": "Overall blend between the original texture and the tone-curve delighted result.",
             "delight_specular_label": "Glare / specular removal",
+            "delight_specular_desc": "Compresses overly bright highlights and baked glare spots back to natural midtones.",
             "delight_shadow_label": "Shadow / AO lift",
+            "delight_shadow_desc": "Brightens dark baked shadows while protecting pure black details.",
             "delight_apply_btn": "Apply Delight (keep original)",
             "delight_running": "Removing baked lighting...",
             "delight_done": "Delight applied in {{ms}} ms ({{spec}} glare pixels repaired; original preserved).",
@@ -120,8 +125,8 @@ export const en_US: TLocaleDefinition = {
             "delight_preset_soft": "Soft",
             "delight_preset_tripo": "Tripo3D",
             "delight_preset_strong": "Strong",
-            "delight_help_hint": "Removes baked glare and deep shadows using welded normals and seamless UV filtering. Original texture is always kept.",
-            "mesh_only_hint": "Lighting edits apply only in Mesh view and bake into Voxelize (Step 3).",
+            "delight_help_hint": "Uses the fast tone curve to soften glare and lift dark shadows. Both original and delighted textures are cached for instant switching.",
+            "mesh_only_hint": "Lighting edits apply only in Mesh view and bake into Voxelize (Step 4).",
             "max_lights_reached": "Maximum of 8 scene light sources reached",
             "added_light": "Placed {{name}} in viewport (double-click block to configure)",
             "deleted_light": "Deleted {{name}}",
@@ -148,7 +153,7 @@ export const en_US: TLocaleDefinition = {
             "delete_button": "Delete light source"
         },
         "voxelise": {
-            "heading": "3. VOXELIZE",
+            "heading": "4. VOXELIZE",
             "button": "Voxelize mesh",
             "save_button": "Save voxels",
             "load_button": "Load voxels",
@@ -245,7 +250,7 @@ export const en_US: TLocaleDefinition = {
             }
         },
         "voxel_post": {
-            "heading": "3.5. VOXEL POST-ADJUST",
+            "heading": "5. VOXEL POST-ADJUST",
             "button": "Apply rotation",
             "reset_button": "Reset",
             "reset_tooltip": "Reset voxel rotation to 0° on all axes",
@@ -373,7 +378,7 @@ export const en_US: TLocaleDefinition = {
             }
         },
         "assign": {
-            "heading": "4. ASSIGN",
+            "heading": "6. ASSIGN",
             "button": "Assign blocks",
             "floating_assign_button": "Assign",
             "auto_update_button": "Auto",
@@ -551,7 +556,7 @@ export const en_US: TLocaleDefinition = {
             }
         },
         "preview": {
-            "heading": "5. PREVIEW",
+            "heading": "PREVIEW",
             "button": "Preview blocks",
             "loading": "Counting blocks in model...",
             "ready": "Found {{unique, number}} unique block types ({{total, number}} total blocks)",
@@ -612,12 +617,12 @@ export const en_US: TLocaleDefinition = {
             }
         },
         "export": {
-            "heading": "6. EXPORT",
+            "heading": "7. EXPORT",
             "button": "Export structure",
             "exporting_structure": "Exporting structure...",
             "exported_structure": "Exported structure",
             "schematic_unsupported_blocks": "{{count, number}} blocks ({{unique, number}} unique) are not supported by the .schematic format, Stone blocks will used instead. Try using the schematic-friendly palette, or export using .litematica",
-            "unsupported_mc_version_blocks": "{{count, number}} blocks ({{unique, number}} unique) do not exist in Minecraft {{version}} and will be missing in-game. Select Minecraft 26.3 in step 5 (Assign) to exclude them.",
+            "unsupported_mc_version_blocks": "{{count, number}} blocks ({{unique, number}} unique) do not exist in Minecraft {{version}} and will be missing in-game. Select Minecraft 26.3 in step 6 (Assign) to exclude them.",
             "nbt_exporter_too_big": "Structure blocks only support structures of size 48x48x48, blocks outside this range will be removed",
             "components": {
                 "structure_name": "Structure name",

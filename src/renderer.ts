@@ -251,6 +251,12 @@ export class Renderer {
         numElements: number,
         materialName: string,
     }>;
+    private _delightMaterialCache: Map<string, {
+        originalTexture?: WebGLTexture;
+        delightedTexture?: WebGLTexture;
+        originalColour?: number[];
+        delightedColour?: number[];
+    }> = new Map();
     private _meshBuffersData: Array<{
         positions: Float32Array;
         indices: Uint32Array;
@@ -784,7 +790,29 @@ export class Renderer {
         this.disposeBufferInfo(bufferInfo);
     }
 
+    private _disposeDelightMaterialCacheEntry(materialName: string): void {
+        const cached = this._delightMaterialCache.get(materialName);
+        if (!cached) return;
+        const deleted = new Set<WebGLTexture>();
+        if (cached.originalTexture && !deleted.has(cached.originalTexture)) {
+            this._gl.deleteTexture(cached.originalTexture);
+            deleted.add(cached.originalTexture);
+        }
+        if (cached.delightedTexture && !deleted.has(cached.delightedTexture)) {
+            this._gl.deleteTexture(cached.delightedTexture);
+            deleted.add(cached.delightedTexture);
+        }
+        this._delightMaterialCache.delete(materialName);
+    }
+
+    private _clearDelightMaterialCache(): void {
+        Array.from(this._delightMaterialCache.keys()).forEach((name) => {
+            this._disposeDelightMaterialCacheEntry(name);
+        });
+    }
+
     private _disposeMaterialBuffers(): void {
+        this._clearDelightMaterialCache();
         this._materialBuffers.forEach((entry) => {
             this.disposeBufferInfo(entry.buffer);
         });
@@ -950,6 +978,7 @@ export class Renderer {
             return;
         }
 
+        this._disposeDelightMaterialCacheEntry(materialName);
         const internalMaterial = this._createInternalMaterial(material);
         this._materialBuffers.set(materialName, {
             buffer: oldBuffer.buffer,
@@ -958,6 +987,126 @@ export class Renderer {
             materialName: materialName,
         });
         this.forceRedraw();
+    }
+
+    /**
+     * Caches both original and delighted GPU textures (or solid colours) per material
+     * so switching between Original and Delighted is an instant pointer swap.
+     */
+    public cacheAndApplyDelightMaterials(
+        materials: Array<{ materialName: string; material: SolidMaterial | TexturedMaterial }>,
+        useDelighted: boolean,
+    ): boolean {
+        let updatedAny = false;
+        const onTexLoaded = () => {
+            this.forceRedraw();
+        };
+
+        for (const { materialName, material } of materials) {
+            const entry = this._materialBuffers.get(materialName);
+            if (!entry) continue;
+
+            if (material.type === MaterialType.solid && entry.material.type === MaterialType.solid) {
+                const origArr = RGBAUtil.toArray(material.originalColour ?? material.colour);
+                const delArr = RGBAUtil.toArray(material.delightedColour ?? material.colour);
+                this._delightMaterialCache.set(materialName, {
+                    originalColour: origArr,
+                    delightedColour: delArr,
+                });
+                entry.material.colourArray = useDelighted ? delArr : origArr;
+                updatedAny = true;
+                continue;
+            }
+
+            if (material.type === MaterialType.textured && entry.material.type === MaterialType.textured) {
+                const prev = this._delightMaterialCache.get(materialName);
+                const minMag = material.interpolation === 'linear' ? this._gl.LINEAR : this._gl.NEAREST;
+                const wrap = material.extension === 'clamp' ? this._gl.CLAMP_TO_EDGE : this._gl.REPEAT;
+
+                let originalTexture = prev?.originalTexture;
+                if (!originalTexture) {
+                    // Reuse currently bound original texture when available to avoid re-decoding it
+                    if (entry.material.diffuseTexture && entry.material.diffuseTexture !== prev?.delightedTexture) {
+                        originalTexture = entry.material.diffuseTexture;
+                    } else if (material.originalDiffuse && material.originalDiffuse.raw !== '') {
+                        originalTexture = twgl.createTexture(this._gl, {
+                            src: material.originalDiffuse.raw,
+                            min: minMag,
+                            mag: minMag,
+                            wrap,
+                        }, onTexLoaded);
+                    }
+                }
+
+                // Dispose only the previous delighted texture (keep original cached)
+                if (prev?.delightedTexture && prev.delightedTexture !== originalTexture) {
+                    this._gl.deleteTexture(prev.delightedTexture);
+                }
+
+                let delightedTexture: WebGLTexture | undefined;
+                if (material.delightedDiffuse && material.delightedDiffuse.raw !== '') {
+                    delightedTexture = twgl.createTexture(this._gl, {
+                        src: material.delightedDiffuse.raw,
+                        min: minMag,
+                        mag: minMag,
+                        wrap,
+                    }, onTexLoaded);
+                }
+
+                this._delightMaterialCache.set(materialName, {
+                    originalTexture,
+                    delightedTexture,
+                });
+
+                const targetTex = useDelighted ? (delightedTexture ?? originalTexture) : (originalTexture ?? delightedTexture);
+                if (targetTex) {
+                    entry.material.diffuseTexture = targetTex;
+                    if (material.transparency.type !== 'UseAlphaMap') {
+                        entry.material.alphaTexture = targetTex;
+                    }
+                }
+                updatedAny = true;
+            }
+        }
+
+        if (updatedAny) {
+            this.forceRedraw();
+        }
+        return updatedAny;
+    }
+
+    /**
+     * Instantly swaps all cached materials between their Original and Delighted GPU textures/colours.
+     */
+    public swapDelightMaterials(useDelighted: boolean): boolean {
+        let swappedAny = false;
+        this._delightMaterialCache.forEach((cached, materialName) => {
+            const entry = this._materialBuffers.get(materialName);
+            if (!entry) return;
+
+            if (entry.material.type === MaterialType.solid) {
+                const target = useDelighted ? cached.delightedColour : cached.originalColour;
+                if (target) {
+                    entry.material.colourArray = target;
+                    swappedAny = true;
+                }
+            } else if (entry.material.type === MaterialType.textured) {
+                const target = useDelighted ? cached.delightedTexture : cached.originalTexture;
+                if (target) {
+                    const followsDiffuse = entry.material.alphaTexture === entry.material.diffuseTexture;
+                    entry.material.diffuseTexture = target;
+                    if (followsDiffuse) {
+                        entry.material.alphaTexture = target;
+                    }
+                    swappedAny = true;
+                }
+            }
+        });
+
+        if (swappedAny) {
+            this.forceRedraw();
+        }
+        return swappedAny;
     }
 
     public useMesh(params: RenderMeshParams.Output) {
