@@ -13,6 +13,10 @@ import { VoxelRayBvh } from './voxel_ray_bvh';
  * Ideal for terrain, topographical maps, bas-relief plaques, crests, and wall medallions.
  */
 export class HeightmapReliefVoxeliser extends IVoxeliser {
+    protected override _shouldConnectThinVoxels(): boolean {
+        return false;
+    }
+
     protected override _voxelise(mesh: Mesh, voxeliseParams: VoxeliseParams.Input): VoxelMesh {
         const voxelMesh = new VoxelMesh(voxeliseParams);
         const multisample = voxeliseParams.useMultisampleColouring;

@@ -1,3 +1,4 @@
+import { RGBAUtil } from '../colour';
 import { Mesh } from '../mesh';
 import { ProgressManager } from '../progress';
 import { Vector3 } from '../vector';
@@ -98,7 +99,11 @@ export class SupersampleGridVoxeliser extends IVoxeliser {
                             cells.set(hash, entry);
                         }
                         entry.mask |= triMask;
-                        if (!isFirstRule || entry.hits.length < 4) {
+                        if (isFirstRule) {
+                            if (entry.hits.length < 4) {
+                                entry.hits.push({ triIndex, weight: countMaskBits8(triMask) });
+                            }
+                        } else {
                             entry.hits.push({ triIndex, weight: countMaskBits8(triMask) });
                         }
                     }
@@ -120,35 +125,79 @@ export class SupersampleGridVoxeliser extends IVoxeliser {
                 return;
             }
 
-            for (let i = 0; i < entry.hits.length; ++i) {
-                const h = entry.hits[i];
-                const uvTri = this._getCachedUVTriangle(mesh, h.triIndex);
-                const materialName = this._getCachedMaterial(mesh, h.triIndex);
-                const { v0, v1, v2 } = uvTri;
-                closestPointOnTriangleCoords(entry.gx, entry.gy, entry.gz, v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z, cp);
-                const colour = this._getVoxelColourAtCoords(
-                    mesh,
-                    uvTri,
-                    materialName,
-                    cp.x, cp.y, cp.z,
-                    multisample,
-                );
-
-                if (isFirstRule) {
-                    voxelMesh.addVoxelAtCoords(entry.gx, entry.gy, entry.gz, colour);
+            if (isFirstRule) {
+                for (let i = 0; i < entry.hits.length; ++i) {
+                    const h = entry.hits[i];
+                    const uvTri = this._getCachedUVTriangle(mesh, h.triIndex);
+                    const materialName = this._getCachedMaterial(mesh, h.triIndex);
+                    const { v0, v1, v2 } = uvTri;
+                    closestPointOnTriangleCoords(entry.gx, entry.gy, entry.gz, v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z, cp);
+                    const colour = this._getVoxelColourAtCoords(
+                        mesh,
+                        uvTri,
+                        materialName,
+                        cp.x, cp.y, cp.z,
+                        multisample,
+                    );
                     if (colour.a > 0) {
+                        voxelMesh.addVoxelAtCoords(entry.gx, entry.gy, entry.gz, colour);
                         break;
                     }
-                } else {
-                    const reps = Math.min(4, Math.max(1, Math.round(h.weight / 2)));
-                    for (let r = 0; r < reps; ++r) {
-                        voxelMesh.addVoxelAtCoords(entry.gx, entry.gy, entry.gz, {
-                            r: colour.r,
-                            g: colour.g,
-                            b: colour.b,
-                            a: colour.a,
-                        });
+                }
+            } else {
+                // True weighted linear average (dominant falls back cleanly on single sample)
+                let lr = 0;
+                let lg = 0;
+                let lb = 0;
+                let alphaWeighted = 0;
+                let wSum = 0;
+                let bestWeight = -1;
+                let bestColour = { r: 0, g: 0, b: 0, a: 0 };
+                const useDominant = voxelMesh.getOverlapRule() === 'dominant';
+
+                for (let i = 0; i < entry.hits.length; ++i) {
+                    const h = entry.hits[i];
+                    const uvTri = this._getCachedUVTriangle(mesh, h.triIndex);
+                    const materialName = this._getCachedMaterial(mesh, h.triIndex);
+                    const { v0, v1, v2 } = uvTri;
+                    closestPointOnTriangleCoords(entry.gx, entry.gy, entry.gz, v0.x, v0.y, v0.z, v1.x, v1.y, v1.z, v2.x, v2.y, v2.z, cp);
+                    const colour = this._getVoxelColourAtCoords(
+                        mesh,
+                        uvTri,
+                        materialName,
+                        cp.x, cp.y, cp.z,
+                        multisample,
+                    );
+                    if (colour.a <= 0) {
+                        continue;
                     }
+                    const w = h.weight > 0 ? h.weight : 1;
+                    if (useDominant) {
+                        if (w > bestWeight) {
+                            bestWeight = w;
+                            bestColour = colour;
+                        }
+                    } else {
+                        const effW = w * colour.a;
+                        lr += RGBAUtil.srgbToLinear(colour.r) * effW;
+                        lg += RGBAUtil.srgbToLinear(colour.g) * effW;
+                        lb += RGBAUtil.srgbToLinear(colour.b) * effW;
+                        alphaWeighted += effW;
+                        wSum += w;
+                    }
+                }
+
+                if (useDominant) {
+                    if (bestWeight >= 0) {
+                        voxelMesh.addVoxelAtCoords(entry.gx, entry.gy, entry.gz, bestColour);
+                    }
+                } else if (wSum > 0 && alphaWeighted > 1e-6) {
+                    voxelMesh.addVoxelAtCoords(entry.gx, entry.gy, entry.gz, {
+                        r: RGBAUtil.linearToSrgb(lr / alphaWeighted),
+                        g: RGBAUtil.linearToSrgb(lg / alphaWeighted),
+                        b: RGBAUtil.linearToSrgb(lb / alphaWeighted),
+                        a: alphaWeighted / wSum,
+                    });
                 }
             }
         });

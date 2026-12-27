@@ -4,11 +4,8 @@ import test from 'node:test';
 import {
     applyVoxelMorphology,
     applyVoxelMorphologyStack,
-    computeBasePlinthVoxels,
-    computeCylindricalPlinthVoxels,
     computeFloodSolidInterior,
     computeMirroredVoxels,
-    computeRecommendedPlinthRadius,
     VoxelColourRecord,
 } from './voxel_postprocess';
 import {
@@ -109,35 +106,6 @@ test('applyVoxelMorphologyStack runs enabled modifiers strictly in sequence and 
     assert.equal(res.voxels.length, 25);
 });
 
-test('computeRecommendedPlinthRadius and computeCylindricalPlinthVoxels build solid cylinder with embed', () => {
-    // Model with uneven feet: left foot at y=2, right foot at y=4
-    const voxels: VoxelColourRecord[] = [
-        { x: -2, y: 2, z: 0, colour: RED },
-        { x: -2, y: 3, z: 0, colour: RED },
-        { x: 2, y: 4, z: 0, colour: BLUE },
-        { x: 2, y: 5, z: 0, colour: BLUE },
-        { x: 0, y: 6, z: 0, colour: BLUE },
-    ];
-    const rec = computeRecommendedPlinthRadius(voxels, 2);
-    assert.equal(rec.autoMinRadius, 2);
-    assert.equal(rec.recommendedRadius, 4);
-
-    // embed=2 lifts cylinder top to minY + 2 - 1 = 3, catching the lower foot without overwriting it
-    const cyl = computeCylindricalPlinthVoxels(voxels, { radius: 0, extraPadding: 2, thickness: 3, embed: 2 });
-    assert.equal(cyl.radius, 4);
-    assert.equal(cyl.topY, 3);
-    assert.equal(cyl.bottomY, 1);
-
-    const byKey = new Map(cyl.voxels.map((v) => [`${v.x},${v.y},${v.z}`, v]));
-    // Existing left foot voxel must NOT be overwritten
-    assert.deepEqual(byKey.get('-2,2,0')?.colour, RED);
-    // Cylinder must fill empty area around center at topY=3 and beneath at y=1
-    assert.equal(byKey.has('0,3,0'), true);
-    assert.equal(byKey.has('0,1,0'), true);
-    // Far corners outside radius=4 circle must be excluded
-    assert.equal(byKey.has('4,1,4'), false);
-});
-
 test('computeMirroredVoxels mirrors asymmetric arm across X bounds without overwriting', () => {
     const voxels: VoxelColourRecord[] = [
         { x: 0, y: 0, z: 0, colour: RED },
@@ -148,21 +116,6 @@ test('computeMirroredVoxels mirrors asymmetric arm across X bounds without overw
     const keys = keySet(res.voxels);
     assert.equal(res.addedCount, 1);
     assert.equal(keys.has('3,2,0'), true);
-});
-
-test('computeBasePlinthVoxels extrudes N layers below minY footprint', () => {
-    const voxels: VoxelColourRecord[] = [
-        { x: 0, y: 2, z: 0, colour: RED },
-        { x: 1, y: 2, z: 0, colour: BLUE },
-        { x: 0, y: 3, z: 0, colour: RED },
-    ];
-    const res = computeBasePlinthVoxels(voxels, 2);
-    const keys = keySet(res.voxels);
-    assert.equal(res.addedCount, 4);
-    assert.equal(keys.has('0,1,0'), true);
-    assert.equal(keys.has('0,0,0'), true);
-    assert.equal(keys.has('1,1,0'), true);
-    assert.equal(keys.has('1,0,0'), true);
 });
 
 test('computeFloodSolidInterior fills enclosed 5x5x5 hollow box interior cleanly', () => {

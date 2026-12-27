@@ -24,7 +24,7 @@ test('voxelise simple modes resolve cleanly to concrete voxelisers and infer bac
     );
     assert.equal(
         resolveVoxeliserFromSimpleMode({ mode: 'solid', gapFreeThinParts: false, smoothSurfaceEdges: false }),
-        'solid-fill',
+        'flood-solid',
     );
     assert.equal(
         resolveVoxeliserFromSimpleMode({ mode: 'solid', gapFreeThinParts: true, smoothSurfaceEdges: false }),

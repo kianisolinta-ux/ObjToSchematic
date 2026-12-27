@@ -167,8 +167,6 @@ test('executeVoxeliseNode produces valid VoxelMesh for all 11 algorithms and pos
             voxeliser,
             size: 10,
             hollow: voxeliser === 'solid-fill',
-            addBasePlinth: voxeliser === 'bvh-ray',
-            plinthThickness: 1,
         });
         assert.ok(vm.getVoxelCount() > 0, `Expected non-empty voxel mesh for ${voxeliser}`);
     }

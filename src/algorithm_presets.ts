@@ -29,7 +29,7 @@ export function resolveVoxeliserFromSimpleMode(opts: IVoxeliseSimpleOptions): TV
         case 'relief':
             return 'heightmap-relief';
         case 'solid':
-            return opts.gapFreeThinParts ? 'hybrid-sat-ray' : 'solid-fill';
+            return opts.gapFreeThinParts ? 'hybrid-sat-ray' : 'flood-solid';
         case 'surface':
         default:
             if (opts.smoothSurfaceEdges) {

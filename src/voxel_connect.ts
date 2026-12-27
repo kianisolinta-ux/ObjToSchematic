@@ -31,16 +31,23 @@ interface IVoxelNode {
 }
 
 class UnionFind {
-    private _parent: Int32Array;
-    private _size: Int32Array;
+    private _parent: number[];
+    private _size: number[];
 
     constructor(n: number) {
-        this._parent = new Int32Array(n);
-        this._size = new Int32Array(n);
+        this._parent = new Array<number>(n);
+        this._size = new Array<number>(n);
         for (let i = 0; i < n; ++i) {
             this._parent[i] = i;
             this._size[i] = 1;
         }
+    }
+
+    public add(): number {
+        const idx = this._parent.length;
+        this._parent.push(idx);
+        this._size.push(1);
+        return idx;
     }
 
     public find(x: number): number {
@@ -340,9 +347,13 @@ export function connectThinDisconnectedVoxels(
                     voxelMesh.setSubVoxelMaskAtCoords(bx, by, bz, bridgeMask);
                 }
 
-                // Track newly inserted node so later passes can attach to it as well.
-                // UnionFind is fixed-size, so attach logically via prevIdx.
-                hashToIdx.set(h, prevIdx);
+                // Register the bridge voxel as its own node so later passes measure
+                // distance from the actual bridge cell rather than the old endpoint.
+                const newIdx = uf.add();
+                nodes.push({ x: bx, y: by, z: bz, hash: h, colour: col, mask: bridgeMask });
+                hashToIdx.set(h, newIdx);
+                uf.union(prevIdx, newIdx);
+                prevIdx = newIdx;
                 ++addedCount;
             }
 

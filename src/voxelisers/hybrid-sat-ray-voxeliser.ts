@@ -36,6 +36,10 @@ interface VoteEntry {
  * 2) 3-Axis BVH scanline parity + 2-of-3 majority voting fills enclosed interior volume fast.
  */
 export class HybridSatRayVoxeliser extends IVoxeliser {
+    protected override _shouldConnectThinVoxels(): boolean {
+        return false;
+    }
+
     protected override _voxelise(mesh: Mesh, voxeliseParams: VoxeliseParams.Input): VoxelMesh {
         const voxelMesh = new VoxelMesh(voxeliseParams);
         const multisample = voxeliseParams.useMultisampleColouring;

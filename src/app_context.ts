@@ -506,9 +506,6 @@ export class AppContext {
             })),
         } : undefined;
 
-        const morphStack = UI.Get.getMorphStack();
-        const manualPlinthRadius = components.plinthRadius.getValue();
-
         AppConsole.info(LOC('voxelise.loading_voxel_mesh'));
         {
             // Instruct the worker to perform the job and await the result
@@ -523,13 +520,9 @@ export class AppContext {
                     voxelOverlapRule: components.voxelOverlapRule.getValue(),
                     surfaceRadius: components.surfaceRadius.getValue(),
                     coverageThreshold: components.coverageThreshold.getValue(),
-                    morphStack,
+                    morphMode: components.morphMode.getValue(),
+                    morphPasses: components.morphPasses.getValue(),
                     voxelMirror: components.voxelMirror.getValue(),
-                    addBasePlinth: components.addBasePlinth.getValue(),
-                    plinthThickness: components.plinthThickness.getValue(),
-                    plinthRadius: manualPlinthRadius > 0 ? manualPlinthRadius : undefined,
-                    plinthPadding: 2,
-                    plinthEmbed: components.plinthEmbed.getValue(),
                     hollow: components.hollow.getValue(),
                     wallThickness: components.wallThickness.getValue(),
                     removeFloatingIslands: components.removeFloatingIslands.getValue(),

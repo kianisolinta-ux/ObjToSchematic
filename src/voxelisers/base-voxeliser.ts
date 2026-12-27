@@ -58,7 +58,9 @@ export abstract class IVoxeliser {
 
         try {
             const voxelMesh = this._voxelise(mesh, voxeliseParams);
-            connectThinDisconnectedVoxels(voxelMesh);
+            if (this._shouldConnectThinVoxels()) {
+                connectThinDisconnectedVoxels(voxelMesh);
+            }
 
             StatusHandler.info(LOC('voxelise.voxel_count', { count: voxelMesh.getVoxelCount() }));
 
@@ -72,6 +74,10 @@ export abstract class IVoxeliser {
             this._uvTriCache = [];
             this._triMaterialCache = [];
         }
+    }
+
+    protected _shouldConnectThinVoxels(): boolean {
+        return true;
     }
 
     protected abstract _voxelise(mesh: Mesh, voxeliseParams: VoxeliseParams.Input): VoxelMesh;

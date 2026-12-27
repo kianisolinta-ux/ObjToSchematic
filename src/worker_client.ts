@@ -252,6 +252,18 @@ export class WorkerClient {
 
         let modified = false;
 
+        if (params.removeFloatingIslands) {
+            const { removedCount, keptCount, removedComponents } = this._loadedVoxelMesh.removeFloatingIslands(params.minIslandSize ?? 4);
+            if (removedCount > 0) {
+                modified = true;
+            }
+            StatusHandler.info(LOC('voxelise.islands_removed', {
+                removed: removedCount,
+                islands: removedComponents,
+                kept: keptCount,
+            }));
+        }
+
         if (params.morphStack && params.morphStack.length > 0) {
             const enabledSteps = params.morphStack.filter((s) => s.enabled);
             if (enabledSteps.length > 0) {
@@ -291,18 +303,6 @@ export class WorkerClient {
             }));
         }
 
-        if (params.removeFloatingIslands) {
-            const { removedCount, keptCount, removedComponents } = this._loadedVoxelMesh.removeFloatingIslands(params.minIslandSize ?? 4);
-            if (removedCount > 0) {
-                modified = true;
-            }
-            StatusHandler.info(LOC('voxelise.islands_removed', {
-                removed: removedCount,
-                islands: removedComponents,
-                kept: keptCount,
-            }));
-        }
-
         if (params.hollow) {
             const { removedCount, keptCount } = this._loadedVoxelMesh.hollow(params.wallThickness ?? 1);
             if (removedCount > 0) {
@@ -311,22 +311,6 @@ export class WorkerClient {
             StatusHandler.info(LOC('voxelise.hollow_removed', {
                 removed: removedCount,
                 kept: keptCount,
-            }));
-        }
-
-        if (params.addBasePlinth) {
-            const { addedCount, totalCount } = this._loadedVoxelMesh.addBasePlinth({
-                radius: params.plinthRadius,
-                extraPadding: params.plinthPadding ?? 2,
-                thickness: params.plinthThickness ?? 2,
-                embed: params.plinthEmbed ?? 0,
-            });
-            if (addedCount > 0) {
-                modified = true;
-            }
-            StatusHandler.info(LOC('voxelise.plinth_added', {
-                added: addedCount,
-                total: totalCount,
             }));
         }
 

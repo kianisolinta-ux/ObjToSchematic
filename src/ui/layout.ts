@@ -2,6 +2,7 @@ import Split from 'split.js';
 
 import { locales } from '../../loc/base';
 import { PALETTE_ALL_RELEASE } from '../../res/palettes/all';
+import { resolveVoxeliserFromSimpleMode, TVoxeliseSimpleMode } from '../algorithm_presets';
 import { AppContext } from '../app_context';
 import { Atlas } from '../atlas';
 import {
@@ -70,7 +71,7 @@ import { UIUtil } from '../util/ui_util';
 import { Vector3 } from '../vector';
 import { TVoxelOverlapRule } from '../voxel_mesh';
 import { computeVoxelPostControlState } from '../voxel_post_helpers';
-import { IMorphModifierStep, TMorphStepMode, TVoxelMirrorAxis } from '../voxel_postprocess';
+import { TMorphMode, TVoxelMirrorAxis } from '../voxel_postprocess';
 import { TVoxelisers } from '../voxelisers/voxelisers';
 import { PreviewParams, TReplaceMode, TReplaceScope } from '../worker_types';
 import { bindCameraScaleHud, buildCameraScaleHudHTML, ICameraScaleHudBinding } from './camera_scale_hud';
@@ -269,6 +270,37 @@ export class UI {
                     }),
                 'dimensionsReadout': new DimensionsReadoutComponent()
                     .setLabel('voxelise.components.dimensions'),
+                'voxeliseMode': new ComboboxComponent<TVoxeliseSimpleMode>()
+                    .addItem({ payload: 'surface', displayLocKey: 'voxelise.components.mode_surface' })
+                    .addItem({ payload: 'solid', displayLocKey: 'voxelise.components.mode_solid' })
+                    .addItem({ payload: 'relief', displayLocKey: 'voxelise.components.mode_relief' })
+                    .addItem({ payload: 'slab-stair', displayLocKey: 'voxelise.components.slab_stair' })
+                    .setDefaultValue('surface')
+                    .setLabel('voxelise.components.algorithm')
+                    .addValueChangedListener(() => {
+                        this._syncVoxeliserFromSimpleControls();
+                    })
+                    .addEnabledChangedListener((isEnabled) => {
+                        this._updateVoxeliseControls(isEnabled);
+                    }),
+                'gapFreeThinParts': new CheckboxComponent()
+                    .setCheckedText('misc.on')
+                    .setUncheckedText('misc.off')
+                    .setDefaultValue(false)
+                    .setLabel('voxelise.components.gap_free_thin_parts')
+                    .setShouldObeyGroupEnables(false)
+                    .addValueChangedListener(() => {
+                        this._syncVoxeliserFromSimpleControls();
+                    }),
+                'smoothSurfaceEdges': new CheckboxComponent()
+                    .setCheckedText('misc.on')
+                    .setUncheckedText('misc.off')
+                    .setDefaultValue(false)
+                    .setLabel('voxelise.components.smooth_surface_edges')
+                    .setShouldObeyGroupEnables(false)
+                    .addValueChangedListener(() => {
+                        this._syncVoxeliserFromSimpleControls();
+                    }),
                 'voxeliser': new ComboboxComponent<TVoxelisers>()
                     .addItem({ payload: 'bvh-ray', displayLocKey: 'voxelise.components.bvh_ray' })
                     .addItem({ payload: 'ray-based', displayLocKey: 'voxelise.components.ray_based' })
@@ -284,12 +316,10 @@ export class UI {
                     .addItem({ payload: 'slab-stair', displayLocKey: 'voxelise.components.slab_stair' })
                     .setDefaultValue('bvh-ray')
                     .setLabel('voxelise.components.algorithm')
+                    .setShouldObeyGroupEnables(false)
                     .addValueChangedListener(() => {
                         this._appContext?.updateEstimatedVoxelDimensions(false);
-                        this._updateVoxeliseControls(this._ui.voxelise.components.voxeliser.getEnabled());
-                    })
-                    .addEnabledChangedListener((isEnabled) => {
-                        this._updateVoxeliseControls(isEnabled);
+                        this._updateVoxeliseControls(this._ui.voxelise.components.voxeliseMode.getEnabled());
                     }),
                 'surfaceRadius': new SliderComponent()
                     .setMin(0.5)
@@ -337,41 +367,6 @@ export class UI {
                     .addItem({ payload: 'z', displayLocKey: 'voxelise.components.mirror_z' })
                     .addItem({ payload: 'xz', displayLocKey: 'voxelise.components.mirror_xz' })
                     .setLabel('voxelise.components.voxel_mirror'),
-                'addBasePlinth': new CheckboxComponent()
-                    .setCheckedText('voxelise.components.plinth_on')
-                    .setUncheckedText('voxelise.components.plinth_off')
-                    .setDefaultValue(false)
-                    .setLabel('voxelise.components.add_base_plinth')
-                    .addValueChangedListener(() => {
-                        this._updateVoxeliseControls(this._ui.voxelise.components.addBasePlinth.getEnabled());
-                    })
-                    .addEnabledChangedListener((isEnabled) => {
-                        this._updateVoxeliseControls(isEnabled);
-                    }),
-                'plinthRadius': new SliderComponent()
-                    .setMin(0)
-                    .setMax(64)
-                    .setDefaultValue(0)
-                    .setDecimals(0)
-                    .setStep(1)
-                    .setLabel('voxelise.components.plinth_radius')
-                    .setShouldObeyGroupEnables(false),
-                'plinthThickness': new SliderComponent()
-                    .setMin(1)
-                    .setMax(12)
-                    .setDefaultValue(2)
-                    .setDecimals(0)
-                    .setStep(1)
-                    .setLabel('voxelise.components.plinth_thickness')
-                    .setShouldObeyGroupEnables(false),
-                'plinthEmbed': new SliderComponent()
-                    .setMin(0)
-                    .setMax(24)
-                    .setDefaultValue(0)
-                    .setDecimals(0)
-                    .setStep(1)
-                    .setLabel('voxelise.components.plinth_embed')
-                    .setShouldObeyGroupEnables(false),
                 'hollow': new CheckboxComponent()
                     .setCheckedText('voxelise.components.hollow_on')
                     .setUncheckedText('voxelise.components.hollow_off')
@@ -410,25 +405,50 @@ export class UI {
                     .setStep(1)
                     .setLabel('voxelise.components.min_island_size')
                     .setShouldObeyGroupEnables(false),
+                'morphMode': new ComboboxComponent<TMorphMode>()
+                    .addItem({ payload: 'none', displayLocKey: 'voxelise.components.morph_none' })
+                    .addItem({ payload: 'close', displayLocKey: 'voxelise.components.morph_close' })
+                    .addItem({ payload: 'smooth', displayLocKey: 'voxelise.components.morph_smooth' })
+                    .addItem({ payload: 'bevel', displayLocKey: 'voxelise.components.morph_bevel' })
+                    .addItem({ payload: 'fill-cavities', displayLocKey: 'voxelise.components.morph_fill_cavities' })
+                    .addItem({ payload: 'dilate', displayLocKey: 'voxelise.components.morph_dilate' })
+                    .addItem({ payload: 'erode', displayLocKey: 'voxelise.components.morph_erode' })
+                    .setDefaultValue('none')
+                    .setLabel('voxelise.components.morph_mode')
+                    .addValueChangedListener(() => {
+                        this._updateVoxeliseControls(this._ui.voxelise.components.morphMode.getEnabled());
+                    })
+                    .addEnabledChangedListener((isEnabled) => {
+                        this._updateVoxeliseControls(isEnabled);
+                    }),
+                'morphPasses': new SliderComponent()
+                    .setMin(1)
+                    .setMax(3)
+                    .setDefaultValue(1)
+                    .setDecimals(0)
+                    .setStep(1)
+                    .setLabel('voxelise.components.morph_passes')
+                    .setShouldObeyGroupEnables(false),
                 'placeholder': new PlaceholderComponent()
                     .setPlaceholderText('misc.advanced_settings'),
             },
             componentOrder: [
+                'voxeliseMode',
+                'gapFreeThinParts',
+                'smoothSurfaceEdges',
+                'coverageThreshold',
                 'voxeliser',
+                'surfaceRadius',
                 'constraintAxis',
                 'size',
                 'dimensionsReadout',
-                'surfaceRadius',
-                'coverageThreshold',
-                'hollow',
-                'wallThickness',
                 'removeFloatingIslands',
                 'minIslandSize',
+                'morphMode',
+                'morphPasses',
                 'voxelMirror',
-                'addBasePlinth',
-                'plinthRadius',
-                'plinthThickness',
-                'plinthEmbed',
+                'hollow',
+                'wallThickness',
                 'placeholder',
                 'ambientOcclusion',
                 'multisampleColouring',
@@ -1202,8 +1222,6 @@ export class UI {
     private _isUpdatingBlockSelectionControls = false;
     private _savedNonSlabStairAlgorithm?: TBlockSelectionAlgorithm;
     private _isDelightBusy = false;
-    private _morphStack: IMorphModifierStep[] = [];
-    private _morphSeqCounter = 1;
     private _autoAssignScheduler!: IAutoAssignScheduler;
     private _activeSidebarSections = new Set<TSidebarSectionId>();
     private _heldMoveKeys = new Set<string>();
@@ -1980,7 +1998,6 @@ export class UI {
             sculptingTitle.textContent = LOC('voxel_post.sculpting.title');
         }
         SculptingPanel.Get.refreshTranslations();
-        this._refreshMorphStackUI();
         const paintingTitle = document.querySelector('#voxel-subblock-painting-toggle .voxel-subblock-title');
         if (paintingTitle) {
             paintingTitle.textContent = LOC('voxel_post.painting.title');
@@ -2161,14 +2178,7 @@ export class UI {
                 >${LOC('assign.auto_update_button')}</button>
             </div>`;
         } else if (group.id === 'voxelise') {
-            execHTML = `<div class="morph-stack-panel" id="voxel-morph-stack-panel">
-                <div class="morph-stack-header">
-                    <span class="morph-stack-title" id="morph-stack-title">${LOC('voxelise.components.morph_stack_title')}</span>
-                    <button type="button" class="morph-stack-add-btn" id="morph-stack-add-btn">+ ${LOC('voxelise.components.morph_stack_add')}</button>
-                </div>
-                <div class="morph-stack-list" id="voxel-morph-stack-list"></div>
-            </div>
-            ${group.execButton?.generateHTML() ?? ''}
+            execHTML = `${group.execButton?.generateHTML() ?? ''}
             <div class="voxel-io-action-row">
                 <button
                     type="button"
@@ -2427,7 +2437,6 @@ export class UI {
             bindSubblockToggle('voxel-subblock-painting-toggle', 'voxel-subblock-painting-body', 'voxel-subblock-painting');
             SculptingPanel.Get.registerEvents();
             PaintingPanel.Get.registerEvents();
-            this._registerMorphStackEvents();
             this._registerAssignToneToolsEvents();
 
             this._syncSidebarSectionFilterUI();
@@ -2739,97 +2748,19 @@ export class UI {
         });
     }
 
-    public getMorphStack(): IMorphModifierStep[] {
-        return this._morphStack.map((s) => ({ ...s }));
-    }
-
-    private _registerMorphStackEvents(): void {
-        if (typeof document === 'undefined') return;
-        document.getElementById('morph-stack-add-btn')?.addEventListener('click', () => {
-            this._morphStack.push({
-                id: `morph_${this._morphSeqCounter++}`,
-                mode: 'close',
-                passes: 1,
-                enabled: true,
-            });
-            this._refreshMorphStackUI();
+    private _syncVoxeliserFromSimpleControls(): void {
+        const components = this._ui.voxelise.components;
+        const resolved = resolveVoxeliserFromSimpleMode({
+            mode: components.voxeliseMode.getValue(),
+            gapFreeThinParts: components.gapFreeThinParts.getValue(),
+            smoothSurfaceEdges: components.smoothSurfaceEdges.getValue(),
         });
-        this._refreshMorphStackUI();
-    }
-
-    private _refreshMorphStackUI(): void {
-        if (typeof document === 'undefined') return;
-        const titleEl = document.getElementById('morph-stack-title');
-        if (titleEl) titleEl.textContent = LOC('voxelise.components.morph_stack_title');
-        const addBtn = document.getElementById('morph-stack-add-btn');
-        if (addBtn) addBtn.textContent = `+ ${LOC('voxelise.components.morph_stack_add')}`;
-        const listEl = document.getElementById('voxel-morph-stack-list');
-        if (!listEl) return;
-
-        if (this._morphStack.length === 0) {
-            listEl.innerHTML = `<div class="morph-stack-empty">${this._escapeMonoHTML(LOC('voxelise.components.morph_stack_empty'))}</div>`;
-            return;
+        if (components.voxeliser.getValue() !== resolved) {
+            components.voxeliser.setValue(resolved);
+        } else {
+            this._appContext?.updateEstimatedVoxelDimensions(false);
+            this._updateVoxeliseControls(components.voxeliseMode.getEnabled());
         }
-
-        const modes: Array<{ value: TMorphStepMode; label: string }> = [
-            { value: 'close', label: LOC('voxelise.components.morph_close') },
-            { value: 'smooth', label: LOC('voxelise.components.morph_smooth') },
-            { value: 'bevel', label: LOC('voxelise.components.morph_bevel') },
-            { value: 'fill-cavities', label: LOC('voxelise.components.morph_fill_cavities') },
-            { value: 'dilate', label: LOC('voxelise.components.morph_dilate') },
-            { value: 'erode', label: LOC('voxelise.components.morph_erode') },
-        ];
-
-        listEl.innerHTML = this._morphStack.map((step, idx) => {
-            const opts = modes.map((m) =>
-                `<option value="${m.value}" ${step.mode === m.value ? 'selected' : ''}>${this._escapeMonoHTML(m.label)}</option>`,
-            ).join('');
-            return `
-                <div class="morph-stack-item ${step.enabled ? '' : 'is-disabled'}" data-morph-id="${step.id}">
-                    <input type="checkbox" class="morph-step-enabled" ${step.enabled ? 'checked' : ''} aria-label="${step.id}" />
-                    <select class="morph-step-mode">${opts}</select>
-                    <input type="number" class="morph-step-passes" min="1" max="3" step="1" value="${step.passes}" title="${this._escapeMonoHTML(LOC('voxelise.components.morph_passes'))}" />
-                    <button type="button" class="morph-step-btn" data-morph-act="up" ${idx === 0 ? 'disabled' : ''}>↑</button>
-                    <button type="button" class="morph-step-btn" data-morph-act="down" ${idx === this._morphStack.length - 1 ? 'disabled' : ''}>↓</button>
-                    <button type="button" class="morph-step-btn danger" data-morph-act="del">×</button>
-                </div>
-            `;
-        }).join('');
-
-        listEl.querySelectorAll<HTMLElement>('.morph-stack-item').forEach((row) => {
-            const id = row.getAttribute('data-morph-id');
-            const idx = this._morphStack.findIndex((s) => s.id === id);
-            if (idx < 0) return;
-            row.querySelector('.morph-step-enabled')?.addEventListener('change', (e) => {
-                this._morphStack[idx].enabled = (e.target as HTMLInputElement).checked;
-                this._refreshMorphStackUI();
-            });
-            row.querySelector('.morph-step-mode')?.addEventListener('change', (e) => {
-                this._morphStack[idx].mode = (e.target as HTMLSelectElement).value as TMorphStepMode;
-            });
-            row.querySelector('.morph-step-passes')?.addEventListener('change', (e) => {
-                const v = parseInt((e.target as HTMLInputElement).value, 10);
-                this._morphStack[idx].passes = Number.isFinite(v) ? Math.max(1, Math.min(3, v)) : 1;
-            });
-            row.querySelector('[data-morph-act="up"]')?.addEventListener('click', () => {
-                if (idx <= 0) return;
-                const tmp = this._morphStack[idx - 1];
-                this._morphStack[idx - 1] = this._morphStack[idx];
-                this._morphStack[idx] = tmp;
-                this._refreshMorphStackUI();
-            });
-            row.querySelector('[data-morph-act="down"]')?.addEventListener('click', () => {
-                if (idx >= this._morphStack.length - 1) return;
-                const tmp = this._morphStack[idx + 1];
-                this._morphStack[idx + 1] = this._morphStack[idx];
-                this._morphStack[idx] = tmp;
-                this._refreshMorphStackUI();
-            });
-            row.querySelector('[data-morph-act="del"]')?.addEventListener('click', () => {
-                this._morphStack.splice(idx, 1);
-                this._refreshMorphStackUI();
-            });
-        });
     }
 
     private _registerAssignToneToolsEvents(): void {
@@ -2878,15 +2809,32 @@ export class UI {
 
     private _updateVoxeliseControls(groupEnabled: boolean) {
         const components = this._ui.voxelise.components;
+        const mode = components.voxeliseMode.getValue();
         const algo = components.voxeliser.getValue();
 
-        const isSdf = algo === 'sdf-shell';
-        components.surfaceRadius.setEnabled(groupEnabled && isSdf, false);
-        components.surfaceRadius.setVisible(isSdf);
+        // Underlying resolved voxeliser & unused SDF slider stay hidden in the simplified group
+        components.voxeliser.setVisible(false);
+        components.surfaceRadius.setEnabled(false, false);
+        components.surfaceRadius.setVisible(false);
 
-        const isSupersample = algo === 'supersample-grid';
-        components.coverageThreshold.setEnabled(groupEnabled && isSupersample, false);
-        components.coverageThreshold.setVisible(isSupersample);
+        const isSurface = mode === 'surface';
+        const isSolid = mode === 'solid';
+        const smoothOn = components.smoothSurfaceEdges.getValue();
+
+        components.smoothSurfaceEdges.setVisible(isSurface);
+        components.smoothSurfaceEdges.setEnabled(groupEnabled && isSurface, false);
+
+        const showGapFree = isSurface || isSolid;
+        components.gapFreeThinParts.setVisible(showGapFree);
+        components.gapFreeThinParts.setEnabled(groupEnabled && showGapFree && !(isSurface && smoothOn), false);
+
+        const showCoverage = isSurface && smoothOn;
+        components.coverageThreshold.setEnabled(groupEnabled && showCoverage, false);
+        components.coverageThreshold.setVisible(showCoverage);
+
+        const morphOn = components.morphMode.getValue() !== 'none';
+        components.morphPasses.setEnabled(groupEnabled && morphOn, false);
+        components.morphPasses.setVisible(morphOn);
 
         const hollowOn = components.hollow.getValue();
         components.wallThickness.setEnabled(groupEnabled && hollowOn, false);
@@ -2895,14 +2843,6 @@ export class UI {
         const islandsOn = components.removeFloatingIslands.getValue();
         components.minIslandSize.setEnabled(groupEnabled && islandsOn, false);
         components.minIslandSize.setVisible(islandsOn);
-
-        const plinthOn = components.addBasePlinth.getValue();
-        components.plinthRadius.setEnabled(groupEnabled && plinthOn, false);
-        components.plinthRadius.setVisible(plinthOn);
-        components.plinthThickness.setEnabled(groupEnabled && plinthOn, false);
-        components.plinthThickness.setVisible(plinthOn);
-        components.plinthEmbed.setEnabled(groupEnabled && plinthOn, false);
-        components.plinthEmbed.setVisible(plinthOn);
 
         // Strict compatibility for slab-stair mesh format without switching non-slab choices
         const isSlabStair = algo === 'slab-stair';

@@ -1,5 +1,6 @@
 import { Mesh } from '../mesh';
 import { ProgressManager } from '../progress';
+import { StatusHandler } from '../status';
 import { Vector3 } from '../vector';
 import { VoxelMesh } from '../voxel_mesh';
 import { computeFloodSolidInterior } from '../voxel_postprocess';
@@ -19,6 +20,10 @@ import {
  * with smoothly propagated boundary colours, ideal for twisted or non-axis-aligned shapes.
  */
 export class FloodSolidVoxeliser extends IVoxeliser {
+    protected override _shouldConnectThinVoxels(): boolean {
+        return false;
+    }
+
     protected override _voxelise(mesh: Mesh, voxeliseParams: VoxeliseParams.Input): VoxelMesh {
         const voxelMesh = new VoxelMesh(voxeliseParams);
         const multisample = voxeliseParams.useMultisampleColouring;
@@ -101,6 +106,16 @@ export class FloodSolidVoxeliser extends IVoxeliser {
                 z: v.position.z,
                 colour: v.colour,
             };
+        }
+        const shellBounds = voxelMesh.getBounds();
+        const paddedCells =
+            (shellBounds.max.x - shellBounds.min.x + 3) *
+            (shellBounds.max.y - shellBounds.min.y + 3) *
+            (shellBounds.max.z - shellBounds.min.z + 3);
+        if (shellVoxels.length > 0 && paddedCells > 36_000_000) {
+            StatusHandler.warning(
+                `Flood-fill interior skipped: padded grid (${Math.round(paddedCells / 1_000_000)}M cells) exceeds the 36M cell limit. Lower the size or use surface mode.`,
+            );
         }
         const interiorVoxels = computeFloodSolidInterior(shellVoxels);
         ProgressManager.Get.progress(taskHandle, 0.9);

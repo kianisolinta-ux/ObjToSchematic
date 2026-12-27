@@ -28,6 +28,10 @@ interface VoteEntry {
  * and 2-of-3 majority voting so enclosed interiors become completely solid without ray leaks.
  */
 export class SolidFillVoxeliser extends IVoxeliser {
+    protected override _shouldConnectThinVoxels(): boolean {
+        return false;
+    }
+
     protected override _voxelise(mesh: Mesh, voxeliseParams: VoxeliseParams.Input): VoxelMesh {
         const voxelMesh = new VoxelMesh(voxeliseParams);
         const multisample = voxeliseParams.useMultisampleColouring;

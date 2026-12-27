@@ -1603,18 +1603,6 @@ export class ExperimentalModeManager {
                                     ${mirrorOpts}
                                 </select>
                             </label>
-                            <div class="exp-param-split">
-                                <label class="exp-param-check">
-                                    <input type="checkbox" ${s.addBasePlinth ? 'checked' : ''} data-exp-param="addBasePlinth" data-exp-ptype="bool" data-node-id="${node.id}" data-panel-id="${panelId}" />
-                                    <span>${this._escapeHTML(LOC('experimental.param_plinth'))}</span>
-                                </label>
-                                ${s.addBasePlinth ? `
-                                    <label class="exp-param-mini">
-                                        <span>${this._escapeHTML(LOC('experimental.param_plinth_thickness'))}</span>
-                                        <input type="number" class="exp-node-num" min="1" max="4" step="1" value="${s.plinthThickness}" data-exp-param="plinthThickness" data-exp-ptype="int" data-node-id="${node.id}" data-panel-id="${panelId}" />
-                                    </label>
-                                ` : ''}
-                            </div>
                         </div>
                     ` : ''}
                 </div>

@@ -91,10 +91,6 @@ export interface IVoxeliseNodeSettings {
     morphMode: TMorphMode;
     morphPasses: number;
     voxelMirror: TVoxelMirrorAxis;
-    addBasePlinth: boolean;
-    plinthThickness: number;
-    plinthRadius?: number;
-    plinthEmbed?: number;
     advancedOpen?: boolean;
 }
 
@@ -420,8 +416,6 @@ export function createDefaultVoxeliseSettings(): IVoxeliseNodeSettings {
         morphMode: 'none',
         morphPasses: 1,
         voxelMirror: 'none',
-        addBasePlinth: false,
-        plinthThickness: 1,
         advancedOpen: false,
     };
 }
@@ -561,8 +555,6 @@ export function sanitizeNodeSettings(
                 morphMode: pickEnum(r.morphMode, ALL_MORPH_MODES, d.morphMode),
                 morphPasses: clampNum(r.morphPasses, 1, 3, d.morphPasses, true),
                 voxelMirror: pickEnum(r.voxelMirror, ALL_MIRROR_AXES, d.voxelMirror),
-                addBasePlinth: typeof r.addBasePlinth === 'boolean' ? r.addBasePlinth : d.addBasePlinth,
-                plinthThickness: clampNum(r.plinthThickness, 1, 4, d.plinthThickness, true),
                 advancedOpen: typeof r.advancedOpen === 'boolean' ? r.advancedOpen : false,
             };
         }

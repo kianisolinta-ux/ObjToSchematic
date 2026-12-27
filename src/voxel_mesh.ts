@@ -13,10 +13,7 @@ import { DominantColourCluster, mergeDominantColourSample } from './voxel_overla
 import {
     applyVoxelMorphology,
     applyVoxelMorphologyStack,
-    computeCylindricalPlinthVoxels,
     computeMirroredVoxels,
-    computeRecommendedPlinthRadius,
-    ICylindricalPlinthOptions,
     IMorphModifierStep,
     TMorphMode,
     TVoxelMirrorAxis,
@@ -401,7 +398,7 @@ export class VoxelMesh {
         return out;
     }
 
-    private _replaceFromRecords(records: readonly VoxelColourRecord[]) {
+    private _replaceFromRecords(records: readonly VoxelColourRecord[], nextMasks?: Map<number, number>) {
         const nextVoxels = new Map<number, VoxelRecord>();
         const nextBounds = Bounds.getInfiniteBounds();
         const bMin = nextBounds.min;
@@ -421,7 +418,11 @@ export class VoxelMesh {
             if (gz > bMax.z) bMax.z = gz;
         }
         this._voxels = nextVoxels;
-        this._subVoxelMasks.clear();
+        if (nextMasks) {
+            this._subVoxelMasks = nextMasks;
+        } else {
+            this._subVoxelMasks.clear();
+        }
         this._linearAccumulators.clear();
         this._dominantClusters.clear();
         this._bounds = nextBounds;
@@ -489,13 +490,40 @@ export class VoxelMesh {
     /**
      * Applies morphological filtering (close gaps, despeckle/smooth, bevel, fill-cavities, dilate, erode) to the voxel grid.
      */
+    private _buildPreservedMasksForRecords(records: readonly VoxelColourRecord[]): Map<number, number> | undefined {
+        if (this._subVoxelMasks.size === 0) {
+            return undefined;
+        }
+        const nextMasks = new Map<number, number>();
+        for (let i = 0; i < records.length; ++i) {
+            const rec = records[i];
+            const h = VoxelMesh.hashCoords(Math.round(rec.x), Math.round(rec.y), Math.round(rec.z));
+            nextMasks.set(h, this._subVoxelMasks.get(h) ?? 0xff);
+        }
+        return nextMasks;
+    }
+
+    private static _flipSubVoxelMask(mask: number, flipX: boolean, flipZ: boolean): number {
+        let out = 0;
+        for (let bit = 0; bit < 8; ++bit) {
+            if ((mask & (1 << bit)) === 0) {
+                continue;
+            }
+            const ox = flipX ? ((bit & 1) ^ 1) : (bit & 1);
+            const oy = (bit >> 1) & 1;
+            const oz = flipZ ? (((bit >> 2) & 1) ^ 1) : ((bit >> 2) & 1);
+            out |= 1 << (ox + (oy << 1) + (oz << 2));
+        }
+        return out;
+    }
+
     public applyMorphology(mode: TMorphMode, passes = 1): { addedCount: number; removedCount: number; totalCount: number } {
         if (mode === 'none' || this._voxels.size === 0) {
             return { addedCount: 0, removedCount: 0, totalCount: this._voxels.size };
         }
         const res = applyVoxelMorphology(this._exportRecords(), mode, passes);
         if (res.addedCount > 0 || res.removedCount > 0) {
-            this._replaceFromRecords(res.voxels);
+            this._replaceFromRecords(res.voxels, this._buildPreservedMasksForRecords(res.voxels));
         }
         return {
             addedCount: res.addedCount,
@@ -513,7 +541,7 @@ export class VoxelMesh {
         }
         const res = applyVoxelMorphologyStack(this._exportRecords(), steps);
         if (res.addedCount > 0 || res.removedCount > 0) {
-            this._replaceFromRecords(res.voxels);
+            this._replaceFromRecords(res.voxels, this._buildPreservedMasksForRecords(res.voxels));
         }
         return {
             addedCount: res.addedCount,
@@ -529,42 +557,44 @@ export class VoxelMesh {
         if (axis === 'none' || this._voxels.size === 0) {
             return { addedCount: 0, totalCount: this._voxels.size };
         }
-        const res = computeMirroredVoxels(this._exportRecords(), axis);
+        const records = this._exportRecords();
+        const res = computeMirroredVoxels(records, axis);
         if (res.addedCount > 0) {
-            this._replaceFromRecords(res.voxels);
+            let nextMasks: Map<number, number> | undefined;
+            if (this._subVoxelMasks.size > 0) {
+                nextMasks = new Map<number, number>();
+                const sumX = this._bounds.min.x + this._bounds.max.x;
+                const sumZ = this._bounds.min.z + this._bounds.max.z;
+                for (let i = 0; i < records.length; ++i) {
+                    const r = records[i];
+                    const h = VoxelMesh.hashCoords(r.x, r.y, r.z);
+                    const mask = this._subVoxelMasks.get(h) ?? 0xff;
+                    nextMasks.set(h, mask);
+                    if (axis === 'x' || axis === 'xz') {
+                        const mh = VoxelMesh.hashCoords(sumX - r.x, r.y, r.z);
+                        if (!nextMasks.has(mh)) {
+                            nextMasks.set(mh, VoxelMesh._flipSubVoxelMask(mask, true, false));
+                        }
+                    }
+                    if (axis === 'z' || axis === 'xz') {
+                        const mh = VoxelMesh.hashCoords(r.x, r.y, sumZ - r.z);
+                        if (!nextMasks.has(mh)) {
+                            nextMasks.set(mh, VoxelMesh._flipSubVoxelMask(mask, false, true));
+                        }
+                    }
+                    if (axis === 'xz') {
+                        const mh = VoxelMesh.hashCoords(sumX - r.x, r.y, sumZ - r.z);
+                        if (!nextMasks.has(mh)) {
+                            nextMasks.set(mh, VoxelMesh._flipSubVoxelMask(mask, true, true));
+                        }
+                    }
+                }
+            }
+            this._replaceFromRecords(res.voxels, nextMasks);
         }
         return {
             addedCount: res.addedCount,
             totalCount: this._voxels.size,
-        };
-    }
-
-    /**
-     * Returns the recommended cylindrical plinth radius computed from the lower stance footprint.
-     */
-    public getRecommendedPlinthRadius(extraPadding: number = 2) {
-        return computeRecommendedPlinthRadius(this._exportRecords(), extraPadding);
-    }
-
-    /**
-     * Generates a solid cylindrical pedestal beneath/into the bottom of the voxel model.
-     */
-    public addBasePlinth(optionsOrThickness: number | ICylindricalPlinthOptions = 2): { addedCount: number; totalCount: number; radius: number; autoMinRadius: number } {
-        if (this._voxels.size === 0) {
-            return { addedCount: 0, totalCount: 0, radius: 0, autoMinRadius: 0 };
-        }
-        const opts: ICylindricalPlinthOptions = typeof optionsOrThickness === 'number' ?
-            { thickness: optionsOrThickness } :
-            optionsOrThickness;
-        const res = computeCylindricalPlinthVoxels(this._exportRecords(), opts);
-        if (res.addedCount > 0) {
-            this._replaceFromRecords(res.voxels);
-        }
-        return {
-            addedCount: res.addedCount,
-            totalCount: this._voxels.size,
-            radius: res.radius,
-            autoMinRadius: res.autoMinRadius,
         };
     }
 
