@@ -9,6 +9,7 @@ export type TTaskID =
     | 'VoxelMeshBuffer'
     | 'Assigning'
     | 'BlockMeshBuffer'
+    | 'Delighting'
     | 'Exporting';
 
 export type TTaskHandle = {

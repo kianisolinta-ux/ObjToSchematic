@@ -1,3 +1,4 @@
+import { TLocalisedString } from '../localiser';
 import { Mesh } from '../mesh';
 import { ProgressManager } from '../progress';
 import { StatusHandler } from '../status';
@@ -114,7 +115,7 @@ export class FloodSolidVoxeliser extends IVoxeliser {
             (shellBounds.max.z - shellBounds.min.z + 3);
         if (shellVoxels.length > 0 && paddedCells > 36_000_000) {
             StatusHandler.warning(
-                `Flood-fill interior skipped: padded grid (${Math.round(paddedCells / 1_000_000)}M cells) exceeds the 36M cell limit. Lower the size or use surface mode.`,
+                `Flood-fill interior skipped: padded grid (${Math.round(paddedCells / 1_000_000)}M cells) exceeds the 36M cell limit. Lower the size or use surface mode.` as TLocalisedString,
             );
         }
         const interiorVoxels = computeFloodSolidInterior(shellVoxels);

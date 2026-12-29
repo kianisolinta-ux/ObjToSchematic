@@ -249,47 +249,58 @@ export class BlockMesh {
             return undefined;
         };
 
+        const blockInfoCache = new Map<string, BlockInfo>();
         const resolveBlockInfo = (rawName: string): BlockInfo => {
+            const cached = blockInfoCache.get(rawName);
+            if (cached !== undefined) {
+                return cached;
+            }
             const trimmed = rawName.trim();
             const nsFull = AppUtil.Text.namespaceBlock(trimmed);
             const exact = atlasBlocks.get(nsFull) ?? atlasBlocks.get(trimmed);
+            let resolved: BlockInfo;
             if (exact) {
-                return {
+                resolved = {
                     name: nsFull,
                     colour: exact.colour,
                     faces: exact.faces,
                 };
+            } else {
+                const bracketIdx = nsFull.indexOf('[');
+                const baseName = bracketIdx !== -1 ? nsFull.substring(0, bracketIdx) : nsFull;
+                const baseInfo = atlasBlocks.get(baseName);
+                if (baseInfo) {
+                    resolved = {
+                        name: nsFull,
+                        colour: baseInfo.colour,
+                        faces: baseInfo.faces,
+                    };
+                } else {
+                    const proxyInfo = tryResolveProxy(baseName);
+                    if (proxyInfo) {
+                        resolved = {
+                            name: nsFull,
+                            colour: proxyInfo.colour,
+                            faces: proxyInfo.faces,
+                        };
+                    } else {
+                        resolved = {
+                            name: nsFull,
+                            colour: fallbackInfo.colour,
+                            faces: fallbackInfo.faces,
+                        };
+                    }
+                }
             }
-            const bracketIdx = nsFull.indexOf('[');
-            const baseName = bracketIdx !== -1 ? nsFull.substring(0, bracketIdx) : nsFull;
-            const baseInfo = atlasBlocks.get(baseName);
-            if (baseInfo) {
-                return {
-                    name: nsFull,
-                    colour: baseInfo.colour,
-                    faces: baseInfo.faces,
-                };
-            }
-            const proxyInfo = tryResolveProxy(baseName);
-            if (proxyInfo) {
-                return {
-                    name: nsFull,
-                    colour: proxyInfo.colour,
-                    faces: proxyInfo.faces,
-                };
-            }
-            return {
-                name: nsFull,
-                colour: fallbackInfo.colour,
-                faces: fallbackInfo.faces,
-            };
+            blockInfoCache.set(rawName, resolved);
+            return resolved;
         };
 
         const voxelMesh = new VoxelMesh({
             voxelOverlapRule: 'first',
             enableAmbientOcclusion: false,
         });
-        const resolvedEntries: Array<{ x: number; y: number; z: number; blockInfo: BlockInfo }> = [];
+        const resolvedEntries = new Array<{ x: number; y: number; z: number; blockInfo: BlockInfo }>(records.length);
         const voxelRecords = new Array<{ x: number; y: number; z: number; colour: RGBA }>(records.length);
 
         for (let i = 0; i < records.length; ++i) {
@@ -299,7 +310,7 @@ export class BlockMesh {
             const gz = Math.round(rec.z);
             const blockInfo = resolveBlockInfo(rec.blockName);
             voxelRecords[i] = { x: gx, y: gy, z: gz, colour: blockInfo.colour };
-            resolvedEntries.push({ x: gx, y: gy, z: gz, blockInfo });
+            resolvedEntries[i] = { x: gx, y: gy, z: gz, blockInfo };
         }
 
         voxelMesh.loadSavedVoxels(voxelRecords);
@@ -308,9 +319,9 @@ export class BlockMesh {
 
         for (let i = 0; i < resolvedEntries.length; ++i) {
             const entry = resolvedEntries[i];
-            const voxel = voxelMesh.getVoxelAt(new Vector3(entry.x, entry.y, entry.z));
+            const voxel = voxelMesh.getVoxelAtCoords(entry.x, entry.y, entry.z);
             if (!voxel) continue;
-            blockMesh._blocks.set(voxel.position.hash(), {
+            blockMesh._blocks.set(VoxelMesh.hashCoords(entry.x, entry.y, entry.z), {
                 voxel,
                 blockInfo: entry.blockInfo,
             });
@@ -470,7 +481,7 @@ export class BlockMesh {
             undefined;
         const monoSnapshot: IMonochromeAssignSnapshot = blockMeshParams.dichromeMonochromeSettings ?? {
             ...DEFAULT_MONOCHROME_SETTINGS,
-            patternBytes: generateMonochromePatternData(DEFAULT_MONOCHROME_SETTINGS.patternId),
+            patternBytes: Array.from(generateMonochromePatternData(DEFAULT_MONOCHROME_SETTINGS.patternId)),
             patternSize: 64,
             patternNearest: false,
             patternDefaultTilePx: 6,

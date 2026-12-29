@@ -1,4 +1,6 @@
 import MC_MODELS_RAW from '../res/minecraft/atlases/mc_models.atlas';
+import { isOpaqueFullCubeShortName } from './mc_map_mesher';
+import { encodeVoxelKey } from './voxel_edit_engine';
 
 type TCompiledFace = [
     dirIdx: number,
@@ -60,6 +62,16 @@ export interface IBlockRecordInput {
     y: number;
     z: number;
     blockName: string;
+}
+
+export interface IMcExtraBuildOptions {
+    /** Packed voxel keys (`encodeVoxelKey`) of all full opaque cubes across the scene for hidden-face culling. */
+    opaqueNeighborKeys?: ReadonlySet<number>;
+}
+
+export interface IMcExtraSplitMeshBuffer {
+    opaque: IMcExtraMeshBuffer | null;
+    translucent: IMcExtraMeshBuffer | null;
 }
 
 let cachedPack: ICompiledModelPack | null = null;
@@ -686,30 +698,78 @@ function getBannerTint(shortName: string): [number, number, number, number] {
     return [rgb[0], rgb[1], rgb[2], 1.0];
 }
 
-/**
- * Builds an indexed, alpha-cutout, tinted WebGL buffer containing the exact
- * Minecraft 26.4.1 3D geometry for all supplied extra/special block records.
- */
-export function buildMcExtraBlocksMesh(records: ReadonlyArray<IBlockRecordInput>): IMcExtraMeshBuffer | null {
-    if (records.length === 0) {
+interface IMeshWriter {
+    pos: Float32Array;
+    norm: Float32Array;
+    uv: Float32Array;
+    tint: Float32Array;
+    bpos: Float32Array;
+    idx: Uint32Array;
+    quadCount: number;
+    quadCap: number;
+    blockCount: number;
+}
+
+function createMeshWriter(initialQuads: number): IMeshWriter {
+    const cap = Math.max(64, initialQuads);
+    return {
+        pos: new Float32Array(cap * 12),
+        norm: new Float32Array(cap * 12),
+        uv: new Float32Array(cap * 8),
+        tint: new Float32Array(cap * 16),
+        bpos: new Float32Array(cap * 12),
+        idx: new Uint32Array(cap * 6),
+        quadCount: 0,
+        quadCap: cap,
+        blockCount: 0,
+    };
+}
+
+function ensureWriterCapacity(w: IMeshWriter): void {
+    if (w.quadCount < w.quadCap) {
+        return;
+    }
+    const nextCap = w.quadCap * 2;
+    const growF32 = (old: Float32Array, stride: number) => {
+        const next = new Float32Array(nextCap * stride);
+        next.set(old);
+        return next;
+    };
+    const nextIdx = new Uint32Array(nextCap * 6);
+    nextIdx.set(w.idx);
+    w.pos = growF32(w.pos, 12);
+    w.norm = growF32(w.norm, 12);
+    w.uv = growF32(w.uv, 8);
+    w.tint = growF32(w.tint, 16);
+    w.bpos = growF32(w.bpos, 12);
+    w.idx = nextIdx;
+    w.quadCap = nextCap;
+}
+
+function finalizeWriter(w: IMeshWriter): IMcExtraMeshBuffer | null {
+    if (w.quadCount === 0) {
         return null;
     }
+    const q = w.quadCount;
+    return {
+        position: { numComponents: 3, data: w.pos.subarray(0, q * 12) },
+        normal: { numComponents: 3, data: w.norm.subarray(0, q * 12) },
+        texcoord: { numComponents: 2, data: w.uv.subarray(0, q * 8) },
+        tint: { numComponents: 4, data: w.tint.subarray(0, q * 16) },
+        blockPosition: { numComponents: 3, data: w.bpos.subarray(0, q * 12) },
+        indices: { numComponents: 3, data: w.idx.subarray(0, q * 6) },
+        numElements: q * 6,
+        blockCount: w.blockCount,
+    };
+}
 
-    const pack = getPack();
-    const invAtlasSize = 1 / (pack.grid * pack.cell);
+function isWaterShortName(s: string): boolean {
+    return s === 'water' || s === 'bubble_column';
+}
 
-    const positions: number[] = [];
-    const normals: number[] = [];
-    const texcoords: number[] = [];
-    const tints: number[] = [];
-    const blockPositions: number[] = [];
-    const indices: number[] = [];
-
-    const posKey = (x: number, y: number, z: number) => `${x},${y},${z}`;
-    const liquidByPos = new Map<string, 'water' | 'lava'>();
-    const isWaterName = (s: string) => s === 'water' || s === 'bubble_column';
-    const isTranslucentExtra = (s: string) =>
-        isWaterName(s) ||
+function isTranslucentExtraShortName(s: string): boolean {
+    return (
+        isWaterShortName(s) ||
         s === 'lava' ||
         s === 'ice' ||
         s === 'tinted_glass' ||
@@ -717,217 +777,387 @@ export function buildMcExtraBlocksMesh(records: ReadonlyArray<IBlockRecordInput>
         s.endsWith('_stained_glass_pane') ||
         s === 'slime_block' ||
         s === 'honey_block' ||
-        s === 'nether_portal';
+        s === 'nether_portal'
+    );
+}
 
-    // Pre-index liquid positions so internal faces between adjacent water/lava blocks are culled cleanly
+function isGlassLikeCullShortName(s: string): boolean {
+    return s === 'glass' || s === 'tinted_glass' || s === 'ice' || s.endsWith('_stained_glass');
+}
+
+const DUMMY_NORMAL: [number, number, number] = [0, 1, 0];
+
+const DIR_OFFSETS: ReadonlyArray<[number, number, number]> = [
+    [0, -1, 0], // down
+    [0, 1, 0],  // up
+    [0, 0, -1], // north
+    [0, 0, 1],  // south
+    [-1, 0, 0], // west
+    [1, 0, 0],  // east
+];
+
+function buildExtraInternal(
+    records: ReadonlyArray<IBlockRecordInput>,
+    splitOutput: boolean,
+    options?: IMcExtraBuildOptions,
+): { opaque: IMcExtraMeshBuffer | null; translucent: IMcExtraMeshBuffer | null } {
+    if (records.length === 0) {
+        return { opaque: null, translucent: null };
+    }
+
+    const pack = getPack();
+    const invAtlasSize = 1 / (pack.grid * pack.cell);
+    const opaqueNeighbors = options?.opaqueNeighborKeys;
+
+    const metaCache = new Map<string, { shortName: string; props: Record<string, string> }>();
+    const getCachedMeta = (raw: string) => {
+        let m = metaCache.get(raw);
+        if (!m) {
+            m = parseBlockStateString(raw);
+            metaCache.set(raw, m);
+        }
+        return m;
+    };
+
+    const modelRefCache = new Map<string, TModelRef[]>();
+    const getCachedModelRefs = (raw: string, shortName: string, props: Record<string, string>) => {
+        let refs = modelRefCache.get(raw);
+        if (!refs) {
+            refs = resolveBlockstateModels(shortName, props);
+            modelRefCache.set(raw, refs);
+        }
+        return refs;
+    };
+
+    const liquidByPos = new Map<number, 'water' | 'lava'>();
+    const glassByPos = new Map<number, string>();
     const solidOrder: number[] = [];
     const translucentOrder: number[] = [];
     const parsedMeta: Array<{ shortName: string; props: Record<string, string> }> = new Array(records.length);
+
     for (let r = 0; r < records.length; ++r) {
         const rec = records[r];
-        const meta = parseBlockStateString(rec.blockName);
+        const meta = getCachedMeta(rec.blockName);
         parsedMeta[r] = meta;
-        if (INVISIBLE_BLOCKS.has(meta.shortName)) {
+        const sn = meta.shortName;
+        if (INVISIBLE_BLOCKS.has(sn)) {
             continue;
         }
-        if (isWaterName(meta.shortName)) {
-            liquidByPos.set(posKey(rec.x, rec.y, rec.z), 'water');
-        } else if (meta.shortName === 'lava') {
-            liquidByPos.set(posKey(rec.x, rec.y, rec.z), 'lava');
+        if (isWaterShortName(sn)) {
+            liquidByPos.set(encodeVoxelKey(rec.x, rec.y, rec.z), 'water');
+        } else if (sn === 'lava') {
+            liquidByPos.set(encodeVoxelKey(rec.x, rec.y, rec.z), 'lava');
+        } else if (isGlassLikeCullShortName(sn)) {
+            glassByPos.set(encodeVoxelKey(rec.x, rec.y, rec.z), sn);
         }
-        if (isTranslucentExtra(meta.shortName)) {
+        if (isTranslucentExtraShortName(sn)) {
             translucentOrder.push(r);
         } else {
             solidOrder.push(r);
         }
     }
 
-    const DIR_OFFSETS: ReadonlyArray<[number, number, number]> = [
-        [0, -1, 0], // down
-        [0, 1, 0],  // up
-        [0, 0, -1], // north
-        [0, 0, 1],  // south
-        [-1, 0, 0], // west
-        [1, 0, 0],  // east
-    ];
+    const opaqueWriter = createMeshWriter(Math.max(64, solidOrder.length * 2));
+    const translucentWriter = splitOutput ?
+        createMeshWriter(Math.max(64, translucentOrder.length * 2)) :
+        opaqueWriter;
 
-    const renderOrder = solidOrder.concat(translucentOrder);
-    let emittedBlocks = 0;
+    const emitGroup = (order: number[], writer: IMeshWriter) => {
+        for (let oi = 0; oi < order.length; ++oi) {
+            const r = order[oi];
+            const rec = records[r];
+            const bx = rec.x;
+            const by = rec.y;
+            const bz = rec.z;
+            const { shortName, props } = parsedMeta[r];
+            const liquidKind: 'water' | 'lava' | null = isWaterShortName(shortName) ?
+                'water' :
+                (shortName === 'lava' ? 'lava' : null);
+            const glassLike = !liquidKind && isGlassLikeCullShortName(shortName);
+            const canCullAgainstOpaque = opaqueNeighbors !== undefined && (
+                liquidKind !== null ||
+                glassLike ||
+                shortName.endsWith('_leaves') ||
+                isOpaqueFullCubeShortName(shortName)
+            );
 
-    for (let oi = 0; oi < renderOrder.length; ++oi) {
-        const r = renderOrder[oi];
-        const rec = records[r];
-        const { shortName, props } = parsedMeta[r];
-        const liquidKind: 'water' | 'lava' | null = isWaterName(shortName) ? 'water' : (shortName === 'lava' ? 'lava' : null);
+            // Fast skip when a full-cube block is completely surrounded by opaque neighbors.
+            if (canCullAgainstOpaque && opaqueNeighbors && !liquidKind && !glassLike) {
+                if (
+                    opaqueNeighbors.has(encodeVoxelKey(bx + 1, by, bz)) &&
+                    opaqueNeighbors.has(encodeVoxelKey(bx - 1, by, bz)) &&
+                    opaqueNeighbors.has(encodeVoxelKey(bx, by + 1, bz)) &&
+                    opaqueNeighbors.has(encodeVoxelKey(bx, by - 1, bz)) &&
+                    opaqueNeighbors.has(encodeVoxelKey(bx, by, bz + 1)) &&
+                    opaqueNeighbors.has(encodeVoxelKey(bx, by, bz - 1))
+                ) {
+                    continue;
+                }
+            }
 
-        const specialEls = getSpecialBlockElements(shortName, props);
-        const modelInstances: Array<{ els: TCompiledElement[]; rx: number; ry: number }> = [];
+            const specialEls = getSpecialBlockElements(shortName, props);
+            let modelInstances: Array<{ els: TCompiledElement[]; rx: number; ry: number }>;
 
-        if (specialEls) {
-            if (liquidKind) {
-                const hasAbove = liquidByPos.get(posKey(rec.x, rec.y + 1, rec.z)) === liquidKind;
-                if (hasAbove) {
-                    // Extend vertical column cleanly to full block height so no seam appears
-                    for (let e = 0; e < specialEls.length; ++e) {
-                        specialEls[e] = [
-                            specialEls[e][0], specialEls[e][1], specialEls[e][2],
-                            specialEls[e][3], 16, specialEls[e][5],
-                            specialEls[e][6],
-                        ];
+            if (specialEls) {
+                if (liquidKind) {
+                    const hasAbove = liquidByPos.get(encodeVoxelKey(bx, by + 1, bz)) === liquidKind;
+                    if (hasAbove) {
+                        for (let e = 0; e < specialEls.length; ++e) {
+                            specialEls[e] = [
+                                specialEls[e][0], specialEls[e][1], specialEls[e][2],
+                                specialEls[e][3], 16, specialEls[e][5],
+                                specialEls[e][6],
+                            ];
+                        }
+                    }
+                }
+                modelInstances = [{
+                    els: specialEls,
+                    rx: 0,
+                    ry: getSpecialFacingYRot(shortName, props),
+                }];
+            } else {
+                const refs = getCachedModelRefs(rec.blockName, shortName, props);
+                if (refs.length === 0) {
+                    continue;
+                }
+                modelInstances = [];
+                for (let m = 0; m < refs.length; ++m) {
+                    const ref = refs[m];
+                    const els = pack.models[ref[0]];
+                    if (els && els.length > 0) {
+                        modelInstances.push({ els, rx: ref[1], ry: ref[2] });
                     }
                 }
             }
-            modelInstances.push({
-                els: specialEls,
-                rx: 0,
-                ry: getSpecialFacingYRot(shortName, props),
-            });
-        } else {
-            const refs = resolveBlockstateModels(shortName, props);
-            for (let m = 0; m < refs.length; ++m) {
-                const ref = refs[m];
-                const els = pack.models[ref[0]];
-                if (els && els.length > 0) {
-                    modelInstances.push({ els, rx: ref[1], ry: ref[2] });
-                }
+
+            if (modelInstances.length === 0) {
+                continue;
             }
-        }
 
-        if (modelInstances.length === 0) {
-            continue;
-        }
+            let blockEmittedAny = false;
 
-        let blockEmittedAny = false;
-        const bx = rec.x;
-        const by = rec.y;
-        const bz = rec.z;
+            for (let m = 0; m < modelInstances.length; ++m) {
+                const inst = modelInstances[m];
+                const els = inst.els;
+                const bRx = inst.rx;
+                const bRy = inst.ry;
 
-        for (let m = 0; m < modelInstances.length; ++m) {
-            const inst = modelInstances[m];
-            const els = inst.els;
-            const bRx = inst.rx;
-            const bRy = inst.ry;
+                for (let e = 0; e < els.length; ++e) {
+                    const el = els[e];
+                    const fx = el[0];
+                    const fy = el[1];
+                    const fz = el[2];
+                    const tx = el[3];
+                    const ty = el[4];
+                    const tz = el[5];
+                    const faces = el[6];
+                    const rot = el.length > 7 ? el[7] : undefined;
+                    const isFullUnitEl = !rot && fx <= 0 && fy <= 0 && fz <= 0 && tx >= 16 && ty >= 16 && tz >= 16;
 
-            for (let e = 0; e < els.length; ++e) {
-                const el = els[e];
-                const fx = el[0];
-                const fy = el[1];
-                const fz = el[2];
-                const tx = el[3];
-                const ty = el[4];
-                const tz = el[5];
-                const faces = el[6];
-                const rot = el.length > 7 ? el[7] : undefined;
-
-                for (let f = 0; f < faces.length; ++f) {
-                    const face = faces[f];
-                    const dirIdx = face[0];
-                    if (liquidKind) {
-                        const off = DIR_OFFSETS[dirIdx];
-                        if (liquidByPos.get(posKey(bx + off[0], by + off[1], bz + off[2])) === liquidKind) {
-                            continue;
-                        }
-                    }
-                    const texIdx = face[1];
-                    const texEntry = pack.textures[texIdx];
-                    if (!texEntry) continue;
-
-                    const corners = getFaceCorners(dirIdx, fx, fy, fz, tx, ty, tz);
-                    const nBase = FACE_NORMALS[dirIdx];
-                    const normal: [number, number, number] = [nBase[0], nBase[1], nBase[2]];
-
-                    if (rot) {
-                        if (rot[0] === 0) {
-                            const axisIdx = rot[1];
-                            const angle = rot[2];
-                            const rescale = rot[3] === 1;
-                            const ox = rot[4];
-                            const oy = rot[5];
-                            const oz = rot[6];
-                            for (let c = 0; c < 4; ++c) {
-                                rotatePointAxis(corners[c], axisIdx, angle, ox, oy, oz, rescale);
+                    for (let f = 0; f < faces.length; ++f) {
+                        const face = faces[f];
+                        const dirIdx = face[0];
+                        if (liquidKind) {
+                            const off = DIR_OFFSETS[dirIdx];
+                            const nk = encodeVoxelKey(bx + off[0], by + off[1], bz + off[2]);
+                            if (liquidByPos.get(nk) === liquidKind) {
+                                continue;
                             }
-                            rotateVecAxis(normal, axisIdx, angle);
-                        } else {
-                            const ox = rot[4];
-                            const oy = rot[5];
-                            const oz = rot[6];
-                            for (let c = 0; c < 4; ++c) {
-                                if (rot[1] !== 0) rotatePointAxis(corners[c], 0, rot[1], ox, oy, oz, false);
-                                if (rot[2] !== 0) rotatePointAxis(corners[c], 1, rot[2], ox, oy, oz, false);
-                                if (rot[3] !== 0) rotatePointAxis(corners[c], 2, rot[3], ox, oy, oz, false);
+                            if (opaqueNeighbors && opaqueNeighbors.has(nk)) {
+                                continue;
                             }
-                            if (rot[1] !== 0) rotateVecAxis(normal, 0, rot[1]);
-                            if (rot[2] !== 0) rotateVecAxis(normal, 1, rot[2]);
-                            if (rot[3] !== 0) rotateVecAxis(normal, 2, rot[3]);
+                        } else if (glassLike && isFullUnitEl && bRx === 0 && bRy === 0) {
+                            const off = DIR_OFFSETS[dirIdx];
+                            const nk = encodeVoxelKey(bx + off[0], by + off[1], bz + off[2]);
+                            if (glassByPos.get(nk) === shortName) {
+                                continue;
+                            }
+                            if (opaqueNeighbors && opaqueNeighbors.has(nk)) {
+                                continue;
+                            }
                         }
-                    }
 
-                    if (bRx !== 0 || bRy !== 0) {
+                        const texIdx = face[1];
+                        const texEntry = pack.textures[texIdx];
+                        if (!texEntry) continue;
+
+                        const nBase = FACE_NORMALS[dirIdx];
+                        const normal: [number, number, number] = [nBase[0], nBase[1], nBase[2]];
+
+                        // Early neighbor cull for full-cube extra blocks (e.g. grass_block, leaves, mud, new MC blocks)
+                        if (!liquidKind && !glassLike && canCullAgainstOpaque && opaqueNeighbors && isFullUnitEl) {
+                            let rnx = normal[0];
+                            let rny = normal[1];
+                            let rnz = normal[2];
+                            if (bRx !== 0) {
+                                const rad = (bRx * Math.PI) / 180;
+                                const c = Math.cos(rad);
+                                const s = Math.sin(rad);
+                                const ny = rny * c - rnz * s;
+                                const nz = rny * s + rnz * c;
+                                rny = ny;
+                                rnz = nz;
+                            }
+                            if (bRy !== 0) {
+                                const rad = (bRy * Math.PI) / 180;
+                                const c = Math.cos(rad);
+                                const s = Math.sin(rad);
+                                const nx = rnx * c - rnz * s;
+                                const nz = rnx * s + rnz * c;
+                                rnx = nx;
+                                rnz = nz;
+                            }
+                            const ix = Math.round(rnx);
+                            const iy = Math.round(rny);
+                            const iz = Math.round(rnz);
+                            if (
+                                (Math.abs(ix) + Math.abs(iy) + Math.abs(iz)) === 1 &&
+                                opaqueNeighbors.has(encodeVoxelKey(bx + ix, by + iy, bz + iz))
+                            ) {
+                                continue;
+                            }
+                        }
+
+                        const corners = getFaceCorners(dirIdx, fx, fy, fz, tx, ty, tz);
+
+                        if (rot) {
+                            if (rot[0] === 0) {
+                                const axisIdx = rot[1];
+                                const angle = rot[2];
+                                const rescale = rot[3] === 1;
+                                const ox = rot[4];
+                                const oy = rot[5];
+                                const oz = rot[6];
+                                for (let c = 0; c < 4; ++c) {
+                                    rotatePointAxis(corners[c], axisIdx, angle, ox, oy, oz, rescale);
+                                }
+                                rotateVecAxis(normal, axisIdx, angle);
+                            } else {
+                                const ox = rot[4];
+                                const oy = rot[5];
+                                const oz = rot[6];
+                                for (let c = 0; c < 4; ++c) {
+                                    if (rot[1] !== 0) rotatePointAxis(corners[c], 0, rot[1], ox, oy, oz, false);
+                                    if (rot[2] !== 0) rotatePointAxis(corners[c], 1, rot[2], ox, oy, oz, false);
+                                    if (rot[3] !== 0) rotatePointAxis(corners[c], 2, rot[3], ox, oy, oz, false);
+                                }
+                                if (rot[1] !== 0) rotateVecAxis(normal, 0, rot[1]);
+                                if (rot[2] !== 0) rotateVecAxis(normal, 1, rot[2]);
+                                if (rot[3] !== 0) rotateVecAxis(normal, 2, rot[3]);
+                            }
+                        }
+
+                        if (bRx !== 0 || bRy !== 0) {
+                            for (let c = 0; c < 4; ++c) {
+                                applyBlockstateRotation(corners[c], c === 0 ? normal : DUMMY_NORMAL, bRx, bRy);
+                            }
+                        }
+
+                        const nLen = Math.hypot(normal[0], normal[1], normal[2]);
+                        if (nLen > 1e-6) {
+                            normal[0] /= nLen;
+                            normal[1] /= nLen;
+                            normal[2] /= nLen;
+                        }
+
+                        const col = texEntry[1];
+                        const row = texEntry[2];
+                        const tilePxX = col * pack.cell + pack.pad;
+                        const tilePxY = row * pack.cell + pack.pad;
+                        const uvs = computeRotatedUvs(face[2], face[3], face[4], face[5], face[6]);
+
+                        const tintIdx = face[7];
+                        const tint = shortName.endsWith('_banner') && tintIdx >= 0 ?
+                            getBannerTint(shortName) :
+                            getBlockTint(shortName, props, tintIdx);
+
+                        ensureWriterCapacity(writer);
+                        const q = writer.quadCount;
+                        const baseVert = q * 4;
+                        const pOff = q * 12;
+                        const tOff = q * 8;
+                        const cOff = q * 16;
+                        const iOff = q * 6;
+                        const nx = normal[0];
+                        const ny = normal[1];
+                        const nz = normal[2];
+                        const tr = tint[0];
+                        const tg = tint[1];
+                        const tb = tint[2];
+                        const ta = tint[3];
+
                         for (let c = 0; c < 4; ++c) {
-                            applyBlockstateRotation(corners[c], c === 0 ? normal : [0, 1, 0], bRx, bRy);
+                            const p3 = pOff + c * 3;
+                            const pt = corners[c];
+                            writer.pos[p3 + 0] = bx + pt[0] / 16 - 0.5;
+                            writer.pos[p3 + 1] = by + pt[1] / 16 - 0.5;
+                            writer.pos[p3 + 2] = bz + pt[2] / 16 - 0.5;
+
+                            writer.norm[p3 + 0] = nx;
+                            writer.norm[p3 + 1] = ny;
+                            writer.norm[p3 + 2] = nz;
+
+                            writer.bpos[p3 + 0] = bx;
+                            writer.bpos[p3 + 1] = by;
+                            writer.bpos[p3 + 2] = bz;
+
+                            const t2 = tOff + c * 2;
+                            writer.uv[t2 + 0] = (tilePxX + uvs[c][0]) * invAtlasSize;
+                            writer.uv[t2 + 1] = (tilePxY + uvs[c][1]) * invAtlasSize;
+
+                            const c4 = cOff + c * 4;
+                            writer.tint[c4 + 0] = tr;
+                            writer.tint[c4 + 1] = tg;
+                            writer.tint[c4 + 2] = tb;
+                            writer.tint[c4 + 3] = ta;
                         }
+
+                        writer.idx[iOff + 0] = baseVert;
+                        writer.idx[iOff + 1] = baseVert + 1;
+                        writer.idx[iOff + 2] = baseVert + 2;
+                        writer.idx[iOff + 3] = baseVert;
+                        writer.idx[iOff + 4] = baseVert + 2;
+                        writer.idx[iOff + 5] = baseVert + 3;
+                        writer.quadCount = q + 1;
+                        blockEmittedAny = true;
                     }
-
-                    const nLen = Math.hypot(normal[0], normal[1], normal[2]);
-                    if (nLen > 1e-6) {
-                        normal[0] /= nLen;
-                        normal[1] /= nLen;
-                        normal[2] /= nLen;
-                    }
-
-                    const col = texEntry[1];
-                    const row = texEntry[2];
-                    const tilePxX = col * pack.cell + pack.pad;
-                    const tilePxY = row * pack.cell + pack.pad;
-                    const uvs = computeRotatedUvs(face[2], face[3], face[4], face[5], face[6]);
-
-                    const tintIdx = face[7];
-                    const tint = shortName.endsWith('_banner') && tintIdx >= 0 ?
-                        getBannerTint(shortName) :
-                        getBlockTint(shortName, props, tintIdx);
-
-                    const baseVert = positions.length / 3;
-                    for (let c = 0; c < 4; ++c) {
-                        positions.push(
-                            bx + corners[c][0] / 16 - 0.5,
-                            by + corners[c][1] / 16 - 0.5,
-                            bz + corners[c][2] / 16 - 0.5,
-                        );
-                        normals.push(normal[0], normal[1], normal[2]);
-                        texcoords.push(
-                            (tilePxX + uvs[c][0]) * invAtlasSize,
-                            (tilePxY + uvs[c][1]) * invAtlasSize,
-                        );
-                        tints.push(tint[0], tint[1], tint[2], tint[3]);
-                        blockPositions.push(bx, by, bz);
-                    }
-                    indices.push(
-                        baseVert, baseVert + 1, baseVert + 2,
-                        baseVert, baseVert + 2, baseVert + 3,
-                    );
-                    blockEmittedAny = true;
                 }
             }
-        }
 
-        if (blockEmittedAny) {
-            emittedBlocks++;
+            if (blockEmittedAny) {
+                writer.blockCount++;
+            }
         }
-    }
+    };
 
-    if (indices.length === 0) {
-        return null;
-    }
+    emitGroup(solidOrder, opaqueWriter);
+    emitGroup(translucentOrder, translucentWriter);
 
     return {
-        position: { numComponents: 3, data: new Float32Array(positions) },
-        normal: { numComponents: 3, data: new Float32Array(normals) },
-        texcoord: { numComponents: 2, data: new Float32Array(texcoords) },
-        tint: { numComponents: 4, data: new Float32Array(tints) },
-        blockPosition: { numComponents: 3, data: new Float32Array(blockPositions) },
-        indices: { numComponents: 3, data: new Uint32Array(indices) },
-        numElements: indices.length,
-        blockCount: emittedBlocks,
+        opaque: finalizeWriter(opaqueWriter),
+        translucent: splitOutput ? finalizeWriter(translucentWriter) : null,
     };
+}
+
+/**
+ * Builds separate opaque-cutout and translucent indexed WebGL buffers for extra
+ * MC 26.4.1 blocks so opaque geometry can render without alpha blending.
+ */
+export function buildMcExtraBlocksSplitMesh(
+    records: ReadonlyArray<IBlockRecordInput>,
+    options?: IMcExtraBuildOptions,
+): IMcExtraSplitMeshBuffer {
+    return buildExtraInternal(records, true, options);
+}
+
+/**
+ * Builds an indexed, alpha-cutout, tinted WebGL buffer containing the exact
+ * Minecraft 26.4.1 3D geometry for all supplied extra/special block records.
+ */
+export function buildMcExtraBlocksMesh(
+    records: ReadonlyArray<IBlockRecordInput>,
+    options?: IMcExtraBuildOptions,
+): IMcExtraMeshBuffer | null {
+    return buildExtraInternal(records, false, options).opaque;
 }

@@ -26,7 +26,14 @@ import { ICameraUniformProvider } from './experimental_viewport';
 import { DebugGeometryTemplates } from './geometry';
 import { InteractionManager } from './interaction';
 import { buildMcEntitiesMesh } from './mc_entities_render';
-import { buildMcExtraBlocksMesh, isInvisibleMcBlock, shouldRenderAsMcExtraBlock } from './mc_extra_blocks';
+import { buildMcExtraBlocksSplitMesh, isInvisibleMcBlock, shouldRenderAsMcExtraBlock } from './mc_extra_blocks';
+import {
+    buildCulledOpaqueBlockChunks,
+    IChunkAabb,
+    IMapOpaqueBlockRecord,
+    isOpaqueFullCubeShortName,
+    isWorldAabbVisibleInWvp,
+} from './mc_map_mesher';
 import { IExperimentalMeshMonochromeModifier, MaterialType, Mesh, SolidMaterial, TexturedMaterial } from './mesh';
 import {
     buildMonochromeSnapshotSignature,
@@ -208,8 +215,14 @@ export type IExperimentalGpuScene =
             numElements: number;
             blockCoords: Int32Array;
             blockStageData: Float32Array;
+            bounds?: IChunkAabb;
+            vertsPerEntry?: number;
         }>;
         extraBlocksBuffer?: {
+            buffer: twgl.BufferInfo;
+            numElements: number;
+        };
+        extraBlocksTranslucentBuffer?: {
             buffer: twgl.BufferInfo;
             numElements: number;
         };
@@ -292,6 +305,8 @@ export class Renderer {
         stageData: Float32Array;
     }> = [];
     private _buildStageMap: Map<string, number> = new Map();
+    private _expEmptyBlockIds: Float32Array = new Float32Array(64);
+    private _expStageSelectBlockIds: Float32Array = new Float32Array(64);
     private _blockSelectionData: Array<{ position: [number, number, number], id: number }> = [];
     private _blockColliderKeys: Set<number> = new Set();
     private _blockInspectData: Map<number, IBlockInspectData> = new Map();
@@ -2054,6 +2069,7 @@ export class Renderer {
             bufferInfo: c.buffer,
             blockCoords: c.blockCoords,
             stageData: c.blockStageData,
+            vertsPerEntry: c.vertsPerEntry,
         }));
         this._syncBlockChunksStageAttribute(entries, stageMap);
     }
@@ -2063,6 +2079,7 @@ export class Renderer {
             bufferInfo: twgl.BufferInfo;
             blockCoords: Int32Array;
             stageData: Float32Array;
+            vertsPerEntry?: number;
         }>,
         stageMap: ReadonlyMap<string, number> | null,
     ): void {
@@ -2076,17 +2093,18 @@ export class Renderer {
             if (!attrib || !attrib.buffer) {
                 continue;
             }
-            const numBlocks = Math.floor(entry.blockCoords.length / 3);
+            const numEntries = Math.floor(entry.blockCoords.length / 3);
+            const vertsPerEntry = entry.vertsPerEntry ?? 24;
             const data = entry.stageData;
             if (!stageMap || stageMap.size === 0) {
                 data.fill(0);
             } else {
-                for (let b = 0; b < numBlocks; ++b) {
+                for (let b = 0; b < numEntries; ++b) {
                     const x = entry.blockCoords[b * 3 + 0];
                     const y = entry.blockCoords[b * 3 + 1];
                     const z = entry.blockCoords[b * 3 + 2];
                     const stageVal = stageMap.get(`${x},${y},${z}`) ?? 0;
-                    data.fill(stageVal, b * 24, (b + 1) * 24);
+                    data.fill(stageVal, b * vertsPerEntry, (b + 1) * vertsPerEntry);
                 }
             }
             this._gl.bindBuffer(this._gl.ARRAY_BUFFER, attrib.buffer);
@@ -4621,85 +4639,157 @@ export class Renderer {
         ];
 
         const blockColliderKeys = new Set<number>();
+        const opaqueNeighborKeys = new Set<number>();
         const atlasBlocks = atlas.getBlocks();
         const useMcExtra = Boolean(blockMesh.experimentalUseMcExtraModels);
         const extraRecords: Array<{ x: number; y: number; z: number; blockName: string }> = [];
+        const legacyOpaqueRecords: IMapOpaqueBlockRecord[] = [];
+        const useFastCulledMapMesher = useMcExtra && !blockMesh.experimentalShowHeatmap;
+
+        const blockMetaCache = new Map<string, {
+            isInvisible: boolean;
+            isExtra: boolean;
+            isOpaqueCuller: boolean;
+            blockTypeId: number;
+        }>();
+        const getBlockMeta = (bName: string) => {
+            let meta = blockMetaCache.get(bName);
+            if (meta === undefined) {
+                const bracketIdx = bName.indexOf('[');
+                const baseName = bracketIdx === -1 ? bName : bName.slice(0, bracketIdx);
+                const shortId = baseName.startsWith('minecraft:') ? baseName.slice(10) : baseName;
+                const legacyHasBase = atlasBlocks.has(baseName);
+                const isInvisible = useMcExtra && isInvisibleMcBlock(bName);
+                const isExtra = useMcExtra && shouldRenderAsMcExtraBlock(bName, legacyHasBase);
+                const isOpaqueCuller = !isInvisible && isOpaqueFullCubeShortName(shortId);
+                meta = {
+                    isInvisible,
+                    isExtra,
+                    isOpaqueCuller,
+                    blockTypeId: BufferGenerator.getBlockTypeId(bName),
+                };
+                blockMetaCache.set(bName, meta);
+            }
+            return meta;
+        };
 
         for (let i = 0; i < blocks.length; ++i) {
             const b = blocks[i];
             const vp = b.voxel.position;
             const bName = b.blockInfo.name;
-            if (!useMcExtra || !isInvisibleMcBlock(bName)) {
-                blockColliderKeys.add(encodeVoxelKey(vp.x, vp.y, vp.z));
+            const meta = getBlockMeta(bName);
+            if (!meta.isInvisible) {
+                const key = encodeVoxelKey(vp.x, vp.y, vp.z);
+                blockColliderKeys.add(key);
+                if (useMcExtra && meta.isOpaqueCuller) {
+                    opaqueNeighborKeys.add(key);
+                }
             }
             if (useMcExtra) {
-                const bracketIdx = bName.indexOf('[');
-                const baseName = bracketIdx === -1 ? bName : bName.slice(0, bracketIdx);
-                const legacyHasBase = atlasBlocks.has(baseName);
-                if (shouldRenderAsMcExtraBlock(bName, legacyHasBase)) {
+                if (meta.isExtra) {
                     extraRecords.push({
                         x: vp.x,
                         y: vp.y,
                         z: vp.z,
                         blockName: bName,
                     });
+                } else if (useFastCulledMapMesher) {
+                    legacyOpaqueRecords.push({
+                        x: vp.x,
+                        y: vp.y,
+                        z: vp.z,
+                        blockInfo: b.blockInfo,
+                        blockTypeId: meta.blockTypeId,
+                    });
                 }
             }
         }
-
-        const opaqueMeshSource = (useMcExtra && extraRecords.length > 0) ?
-            blockMesh.createFilteredBlockView((bName) => {
-                const bracketIdx = bName.indexOf('[');
-                const baseName = bracketIdx === -1 ? bName : bName.slice(0, bracketIdx);
-                return !shouldRenderAsMcExtraBlock(bName, atlasBlocks.has(baseName));
-            }) :
-            blockMesh;
 
         const chunks: Array<{
             buffer: twgl.BufferInfo;
             numElements: number;
             blockCoords: Int32Array;
             blockStageData: Float32Array;
+            bounds?: IChunkAabb;
+            vertsPerEntry?: number;
         }> = [];
-        if (opaqueMeshSource.getBlocks().length > 0) {
-            let chunkIndex = 0;
-            let moreBlocksToBuffer = true;
-            while (moreBlocksToBuffer) {
-                const chunk = opaqueMeshSource.getChunkedBuffer(chunkIndex);
-                const blockPosData = chunk.buffer.blockPosition.data as Float32Array;
-                const numChunkBlocks = Math.floor(blockPosData.length / 72);
-                const blockCoords = new Int32Array(numChunkBlocks * 3);
-                for (let b = 0; b < numChunkBlocks; ++b) {
-                    blockCoords[b * 3 + 0] = Math.round(blockPosData[b * 72 + 0]);
-                    blockCoords[b * 3 + 1] = Math.round(blockPosData[b * 72 + 1]);
-                    blockCoords[b * 3 + 2] = Math.round(blockPosData[b * 72 + 2]);
+
+        if (useFastCulledMapMesher) {
+            if (legacyOpaqueRecords.length > 0) {
+                const culledChunks = buildCulledOpaqueBlockChunks(legacyOpaqueRecords, opaqueNeighborKeys);
+                for (let ci = 0; ci < culledChunks.length; ++ci) {
+                    const c = culledChunks[ci];
+                    chunks.push({
+                        buffer: twgl.createBufferInfoFromArrays(this._gl, c.arrays),
+                        numElements: c.numElements,
+                        blockCoords: c.blockCoords,
+                        blockStageData: c.blockStageData,
+                        bounds: c.bounds,
+                        vertsPerEntry: 4,
+                    });
                 }
-                chunks.push({
-                    buffer: twgl.createBufferInfoFromArrays(this._gl, chunk.buffer),
-                    numElements: chunk.numElements,
-                    blockCoords,
-                    blockStageData: new Float32Array(numChunkBlocks * 24),
-                });
-                moreBlocksToBuffer = chunk.moreBlocksToBuffer;
-                chunkIndex++;
+            }
+        } else {
+            const opaqueMeshSource = (useMcExtra && extraRecords.length > 0) ?
+                blockMesh.createFilteredBlockView((bName) => !getBlockMeta(bName).isExtra) :
+                blockMesh;
+
+            if (opaqueMeshSource.getBlocks().length > 0) {
+                let chunkIndex = 0;
+                let moreBlocksToBuffer = true;
+                while (moreBlocksToBuffer) {
+                    const chunk = opaqueMeshSource.getChunkedBuffer(chunkIndex);
+                    const blockPosData = chunk.buffer.blockPosition.data as Float32Array;
+                    const numChunkBlocks = Math.floor(blockPosData.length / 72);
+                    const blockCoords = new Int32Array(numChunkBlocks * 3);
+                    for (let b = 0; b < numChunkBlocks; ++b) {
+                        blockCoords[b * 3 + 0] = Math.round(blockPosData[b * 72 + 0]);
+                        blockCoords[b * 3 + 1] = Math.round(blockPosData[b * 72 + 1]);
+                        blockCoords[b * 3 + 2] = Math.round(blockPosData[b * 72 + 2]);
+                    }
+                    chunks.push({
+                        buffer: twgl.createBufferInfoFromArrays(this._gl, chunk.buffer),
+                        numElements: chunk.numElements,
+                        blockCoords,
+                        blockStageData: new Float32Array(numChunkBlocks * 24),
+                    });
+                    moreBlocksToBuffer = chunk.moreBlocksToBuffer;
+                    chunkIndex++;
+                }
             }
         }
 
         let extraBlocksBuffer: { buffer: twgl.BufferInfo; numElements: number } | undefined;
+        let extraBlocksTranslucentBuffer: { buffer: twgl.BufferInfo; numElements: number } | undefined;
         if (extraRecords.length > 0) {
             this._ensureFullBlocksTexture();
-            const builtExtra = buildMcExtraBlocksMesh(extraRecords);
-            if (builtExtra && builtExtra.numElements > 0) {
+            const splitExtra = buildMcExtraBlocksSplitMesh(extraRecords, { opaqueNeighborKeys });
+            if (splitExtra.opaque && splitExtra.opaque.numElements > 0) {
+                const built = splitExtra.opaque;
                 extraBlocksBuffer = {
                     buffer: twgl.createBufferInfoFromArrays(this._gl, {
-                        position: builtExtra.position,
-                        normal: builtExtra.normal,
-                        texcoord: builtExtra.texcoord,
-                        tint: builtExtra.tint,
-                        blockPosition: builtExtra.blockPosition,
-                        indices: builtExtra.indices,
+                        position: built.position,
+                        normal: built.normal,
+                        texcoord: built.texcoord,
+                        tint: built.tint,
+                        blockPosition: built.blockPosition,
+                        indices: built.indices,
                     }),
-                    numElements: builtExtra.numElements,
+                    numElements: built.numElements,
+                };
+            }
+            if (splitExtra.translucent && splitExtra.translucent.numElements > 0) {
+                const built = splitExtra.translucent;
+                extraBlocksTranslucentBuffer = {
+                    buffer: twgl.createBufferInfoFromArrays(this._gl, {
+                        position: built.position,
+                        normal: built.normal,
+                        texcoord: built.texcoord,
+                        tint: built.tint,
+                        blockPosition: built.blockPosition,
+                        indices: built.indices,
+                    }),
+                    numElements: built.numElements,
                 };
             }
         }
@@ -4736,6 +4826,7 @@ export class Renderer {
             },
             chunks,
             extraBlocksBuffer,
+            extraBlocksTranslucentBuffer,
             entitiesBuffer,
         };
     }
@@ -4767,6 +4858,9 @@ export class Renderer {
             if (scene.kind === 'blocks') {
                 if (scene.extraBlocksBuffer) {
                     this.disposeBufferInfo(scene.extraBlocksBuffer.buffer);
+                }
+                if (scene.extraBlocksTranslucentBuffer) {
+                    this.disposeBufferInfo(scene.extraBlocksTranslucentBuffer.buffer);
                 }
                 if (scene.entitiesBuffer) {
                     this.disposeBufferInfo(scene.entitiesBuffer.buffer);
@@ -5010,17 +5104,24 @@ export class Renderer {
                 const stageSelectedIds = (activeStage > 0 && stage?.selectedBlockNames && stage.selectedBlockNames.length > 0) ?
                     stage.selectedBlockNames.map((name) => this._getBlockTypeId(name)).slice(0, 64) :
                     [];
-                const stageSelectBlockIds = new Float32Array(64);
-                stageSelectedIds.forEach((id, idx) => {
-                    stageSelectBlockIds[idx] = id;
-                });
+                const stageSelectBlockIds = this._expStageSelectBlockIds;
+                if (stageSelectedIds.length > 0) {
+                    stageSelectBlockIds.fill(0);
+                    for (let idx = 0; idx < stageSelectedIds.length; ++idx) {
+                        stageSelectBlockIds[idx] = stageSelectedIds[idx];
+                    }
+                }
                 const stageSelectEnabled = stageSelectedIds.length > 0;
+                const voxelSize = scene.voxelSize;
+                const gox = scene.gridOffset[0];
+                const goy = scene.gridOffset[1];
+                const goz = scene.gridOffset[2];
                 const baseUniforms = {
                     u_worldViewProjection: wvp,
                     u_colorChart: scene.colorChart,
                     u_texture: this._atlasTexture,
                     u_torchTexture: this._torchTexture ?? this._atlasTexture,
-                    u_voxelSize: scene.voxelSize,
+                    u_voxelSize: voxelSize,
                     u_atlasSize: scene.atlasSize,
                     u_gridOffset: scene.gridOffset,
                     u_nightVision: !scene.useBlockLighting,
@@ -5030,7 +5131,7 @@ export class Renderer {
                     u_stageHighlightMaxY: stage ? stage.highlightMaxY : 0.0,
                     u_activeBuildStage: activeStage,
                     u_focusEnabled: false,
-                    u_selectedBlockIds: new Float32Array(64),
+                    u_selectedBlockIds: this._expEmptyBlockIds,
                     u_selectedCount: 0,
                     u_stageSelectEnabled: stageSelectEnabled,
                     u_stageSelectIteration: stageSelectEnabled ? activeStage : 0.0,
@@ -5038,13 +5139,26 @@ export class Renderer {
                     u_stageSelectCount: stageSelectedIds.length,
                 };
                 const drawChunks = (passNumber: number) => {
-                    const uniforms = { ...baseUniforms, u_renderPass: passNumber };
                     gl.useProgram(shader.program);
+                    twgl.setUniforms(shader, { ...baseUniforms, u_renderPass: passNumber });
                     for (let i = 0; i < scene.chunks.length; ++i) {
                         const chunk = scene.chunks[i];
+                        if (chunk.bounds) {
+                            const b = chunk.bounds;
+                            if (!isWorldAabbVisibleInWvp(
+                                wvp,
+                                (b.minX + gox) * voxelSize,
+                                (b.minY + goy) * voxelSize,
+                                (b.minZ + goz) * voxelSize,
+                                (b.maxX + gox) * voxelSize,
+                                (b.maxY + goy) * voxelSize,
+                                (b.maxZ + goz) * voxelSize,
+                            )) {
+                                continue;
+                            }
+                        }
                         disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
                         twgl.setBuffersAndAttributes(gl, shader, chunk.buffer);
-                        twgl.setUniforms(shader, uniforms);
                         gl.drawElements(gl.TRIANGLES, chunk.numElements, gl.UNSIGNED_INT, 0);
                     }
                 };
@@ -5053,56 +5167,73 @@ export class Renderer {
                     gl.enable(gl.BLEND);
                     gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
                     drawChunks(2);
+                    gl.disable(gl.BLEND);
                     gl.depthFunc(gl.LESS);
                     gl.depthMask(true);
                     drawChunks(1);
                 } else {
+                    gl.disable(gl.BLEND);
                     gl.depthMask(true);
                     gl.depthFunc(gl.LESS);
                     drawChunks(0);
                 }
                 gl.disable(gl.CULL_FACE);
 
-                // Render real MC 26.4.1 extra/non-cube blocks (sugar cane, bamboo, buttons, levers, redstone, flowers, doors, fences, chests, beds, signs, water, leaves, etc.)
-                if (scene.extraBlocksBuffer && scene.extraBlocksBuffer.numElements > 0) {
+                const sliceHeight = stage ? (activeStage > 0 ? 1e9 : stage.maxVisibleY) : 1e9;
+                const hasOpaqueExtra = Boolean(scene.extraBlocksBuffer && scene.extraBlocksBuffer.numElements > 0);
+                const hasTransExtra = Boolean(scene.extraBlocksTranslucentBuffer && scene.extraBlocksTranslucentBuffer.numElements > 0);
+                const hasEntities = Boolean(scene.entitiesBuffer && scene.entitiesBuffer.numElements > 0);
+
+                // Render opaque cutout MC 26.4.1 extra blocks (grass_block, leaves, flowers, doors, fences, slabs, stairs, etc.) without blending
+                if (hasOpaqueExtra || hasTransExtra) {
                     this._ensureFullBlocksTexture();
                     const extraShader = ShaderManager.Get.mcExtraProgram;
                     gl.useProgram(extraShader.program);
                     gl.depthMask(true);
                     gl.depthFunc(gl.LESS);
-                    gl.enable(gl.BLEND);
-                    gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
-                    disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
-                    twgl.setBuffersAndAttributes(gl, extraShader, scene.extraBlocksBuffer.buffer);
                     twgl.setUniforms(extraShader, {
                         u_worldViewProjection: wvp,
-                        u_voxelSize: scene.voxelSize,
+                        u_voxelSize: voxelSize,
                         u_gridOffset: scene.gridOffset,
-                        u_sliceHeight: stage ? (activeStage > 0 ? 1e9 : stage.maxVisibleY) : 1e9,
+                        u_sliceHeight: sliceHeight,
                         u_texture: this._fullBlocksTexture ?? this._atlasTexture,
                     });
-                    gl.drawElements(gl.TRIANGLES, scene.extraBlocksBuffer.numElements, gl.UNSIGNED_INT, 0);
-                    gl.disable(gl.BLEND);
+                    if (hasOpaqueExtra && scene.extraBlocksBuffer) {
+                        gl.disable(gl.BLEND);
+                        disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
+                        twgl.setBuffersAndAttributes(gl, extraShader, scene.extraBlocksBuffer.buffer);
+                        gl.drawElements(gl.TRIANGLES, scene.extraBlocksBuffer.numElements, gl.UNSIGNED_INT, 0);
+                    }
+                    if (hasTransExtra && scene.extraBlocksTranslucentBuffer) {
+                        gl.enable(gl.BLEND);
+                        gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+                        disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
+                        twgl.setBuffersAndAttributes(gl, extraShader, scene.extraBlocksTranslucentBuffer.buffer);
+                        gl.drawElements(gl.TRIANGLES, scene.extraBlocksTranslucentBuffer.numElements, gl.UNSIGNED_INT, 0);
+                        gl.disable(gl.BLEND);
+                    }
                 }
 
                 // Render captured entities/mobs using real MC 26.4.1 entity textures
-                if (scene.entitiesBuffer && scene.entitiesBuffer.numElements > 0) {
+                if (hasEntities && scene.entitiesBuffer) {
                     this._ensureEntitiesTexture();
                     const extraShader = ShaderManager.Get.mcExtraProgram;
                     gl.useProgram(extraShader.program);
+                    gl.disable(gl.BLEND);
                     gl.depthMask(true);
                     gl.depthFunc(gl.LESS);
                     disableAllVertexAttribArrays(gl, this._maxVertexAttribs);
                     twgl.setBuffersAndAttributes(gl, extraShader, scene.entitiesBuffer.buffer);
                     twgl.setUniforms(extraShader, {
                         u_worldViewProjection: wvp,
-                        u_voxelSize: scene.voxelSize,
+                        u_voxelSize: voxelSize,
                         u_gridOffset: scene.gridOffset,
-                        u_sliceHeight: stage ? (activeStage > 0 ? 1e9 : stage.maxVisibleY) : 1e9,
+                        u_sliceHeight: sliceHeight,
                         u_texture: this._entitiesTexture ?? this._atlasTexture,
                     });
                     gl.drawElements(gl.TRIANGLES, scene.entitiesBuffer.numElements, gl.UNSIGNED_INT, 0);
                 }
+                gl.enable(gl.BLEND);
             }
         }
 

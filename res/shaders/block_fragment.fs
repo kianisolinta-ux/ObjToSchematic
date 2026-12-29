@@ -117,10 +117,15 @@ void main() {
   vec2 tex = v_blockTexcoord + (v_texcoord / (u_atlasSize * 3.0));
   vec4 diffuse = isTorch ? texture2D(u_torchTexture, v_texcoord).rgba : texture2D(u_texture, tex).rgba;
 
-  float alpha = dither8x8(gl_FragCoord.xy, diffuse.a);
-  if (alpha < 0.5)
-  {
+  if (diffuse.a <= 0.001) {
     discard;
+  }
+  if (diffuse.a < 0.999) {
+    float alpha = dither8x8(gl_FragCoord.xy, diffuse.a);
+    if (alpha < 0.5)
+    {
+      discard;
+    }
   }
 
   if(v_sliced > 0.5) {

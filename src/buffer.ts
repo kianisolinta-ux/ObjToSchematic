@@ -616,7 +616,7 @@ export class ChunkedBufferGenerator {
                             },
                         );
                     } else {
-                        aoManager.getOcclusions(voxelOcclusionTmp, voxelMesh.getNeighbours(blockPos));
+                        aoManager.getOcclusions(voxelOcclusionTmp, blockPos, voxelMesh);
                     }
                     newBuffer.occlusion.data.set(voxelOcclusionTmp, outBox * AppConstants.VoxelMeshBufferComponentOffsets.OCCLUSION);
                 }

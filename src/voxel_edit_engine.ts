@@ -540,6 +540,10 @@ export class VoxelEditGrid {
         return this._voxels.values();
     }
 
+    public getRawMap(): ReadonlyMap<number, IVoxelCell> {
+        return this._voxels;
+    }
+
     public toPositionArray(): Array<{ position: [number, number, number] }> {
         const result: Array<{ position: [number, number, number] }> = new Array(this._voxels.size);
         let idx = 0;

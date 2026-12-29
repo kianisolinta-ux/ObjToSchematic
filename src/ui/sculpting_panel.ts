@@ -138,7 +138,7 @@ export class SculptingPanel {
         if (!hit) return;
 
         const edits = collectSculptBrushEdits({
-            grid,
+            grid: grid.getRawMap(),
             centerPos: hit.gridPos,
             faceNormal: hit.faceNormal,
             tool: this._tool,

@@ -1,5 +1,7 @@
 import zlib from 'zlib';
 
+import { encodeChunkKey2D, isOpaqueFullCubeShortName } from '../mc_map_mesher';
+
 export const OTSCHUNKS_MAGIC = 'OTSCHK01';
 export const OTSCHUNKS_FORMAT_VERSION = 2;
 export const OTSCHUNKS_PREVIEW_BYTES = 16 * 16 * 3; // 768 bytes RGB (z*16 + x)*3
@@ -115,140 +117,14 @@ function isOpaqueCullerBlockName(name: string): boolean {
     if (isAirBlockName(name)) {
         return false;
     }
-    const shortId = name.split('[')[0].replace(/^minecraft:/, '');
-    if (
-        shortId.endsWith('_slab') ||
-        shortId.endsWith('_stairs') ||
-        shortId.endsWith('_glass') ||
-        shortId === 'glass' ||
-        shortId === 'tinted_glass' ||
-        shortId.endsWith('_pane') ||
-        shortId.endsWith('_leaves') ||
-        shortId.endsWith('_fence') ||
-        shortId.endsWith('_fence_gate') ||
-        shortId.endsWith('_wall') ||
-        shortId.endsWith('_door') ||
-        shortId.endsWith('_trapdoor') ||
-        shortId.endsWith('_carpet') ||
-        shortId.endsWith('_torch') ||
-        shortId.endsWith('_button') ||
-        shortId.endsWith('_pressure_plate') ||
-        shortId.endsWith('_sign') ||
-        shortId.endsWith('_banner') ||
-        shortId.endsWith('_bed') ||
-        shortId.endsWith('_rail') ||
-        shortId.endsWith('_candle') ||
-        shortId.endsWith('_head') ||
-        shortId.endsWith('_skull') ||
-        shortId.endsWith('_lantern') ||
-        shortId.endsWith('_chain') ||
-        shortId.endsWith('_chest') ||
-        shortId.endsWith('_shulker_box') ||
-        shortId.endsWith('_sapling') ||
-        shortId.endsWith('_tulip') ||
-        shortId.endsWith('_coral') ||
-        shortId.endsWith('_coral_fan') ||
-        shortId.endsWith('_flower') ||
-        shortId.endsWith('_bush') ||
-        shortId.endsWith('_roots') ||
-        shortId.endsWith('_fungus') ||
-        shortId.endsWith('_sprouts') ||
-        shortId.endsWith('_vine') ||
-        shortId.endsWith('_vines') ||
-        shortId.endsWith('_stem') ||
-        shortId.endsWith('_cluster') ||
-        shortId.endsWith('_bud') ||
-        shortId.endsWith('_bars') ||
-        shortId.endsWith('_anvil') ||
-        shortId === 'anvil' ||
-        shortId === 'torch' ||
-        shortId === 'lantern' ||
-        shortId === 'soul_lantern' ||
-        shortId === 'chain' ||
-        shortId === 'iron_bars' ||
-        shortId === 'water' ||
-        shortId === 'bubble_column' ||
-        shortId === 'lava' ||
-        shortId === 'ice' ||
-        shortId === 'sugar_cane' ||
-        shortId === 'bamboo' ||
-        shortId === 'bamboo_sapling' ||
-        shortId === 'cactus' ||
-        shortId === 'lever' ||
-        shortId === 'redstone_wire' ||
-        shortId === 'repeater' ||
-        shortId === 'comparator' ||
-        shortId === 'tripwire' ||
-        shortId === 'tripwire_hook' ||
-        shortId === 'rail' ||
-        shortId === 'short_grass' ||
-        shortId === 'tall_grass' ||
-        shortId === 'fern' ||
-        shortId === 'large_fern' ||
-        shortId === 'dead_bush' ||
-        shortId === 'dandelion' ||
-        shortId === 'poppy' ||
-        shortId === 'blue_orchid' ||
-        shortId === 'allium' ||
-        shortId === 'azure_bluet' ||
-        shortId === 'oxeye_daisy' ||
-        shortId === 'cornflower' ||
-        shortId === 'lily_of_the_valley' ||
-        shortId === 'wither_rose' ||
-        shortId === 'sunflower' ||
-        shortId === 'lilac' ||
-        shortId === 'rose_bush' ||
-        shortId === 'peony' ||
-        shortId === 'wheat' ||
-        shortId === 'carrots' ||
-        shortId === 'potatoes' ||
-        shortId === 'beetroots' ||
-        shortId === 'nether_wart' ||
-        shortId === 'snow' ||
-        shortId === 'vine' ||
-        shortId === 'glow_lichen' ||
-        shortId === 'sculk_vein' ||
-        shortId === 'lily_pad' ||
-        shortId === 'ladder' ||
-        shortId === 'chest' ||
-        shortId === 'trapped_chest' ||
-        shortId === 'ender_chest' ||
-        shortId === 'hopper' ||
-        shortId === 'cauldron' ||
-        shortId === 'water_cauldron' ||
-        shortId === 'lava_cauldron' ||
-        shortId === 'bell' ||
-        shortId === 'lectern' ||
-        shortId === 'brewing_stand' ||
-        shortId === 'enchanting_table' ||
-        shortId === 'end_rod' ||
-        shortId === 'lightning_rod' ||
-        shortId === 'decorated_pot' ||
-        shortId === 'conduit' ||
-        shortId === 'heavy_core' ||
-        shortId === 'flower_pot' ||
-        shortId.startsWith('potted_') ||
-        shortId === 'cake' ||
-        shortId === 'farmland' ||
-        shortId === 'dirt_path' ||
-        shortId === 'kelp' ||
-        shortId === 'kelp_plant' ||
-        shortId === 'seagrass' ||
-        shortId === 'tall_seagrass' ||
-        shortId === 'scaffolding' ||
-        shortId === 'cobweb' ||
-        shortId === 'barrier' ||
-        shortId === 'light' ||
-        shortId === 'structure_void' ||
-        shortId === 'moving_piston'
-    ) {
-        return false;
-    }
-    return true;
+    const bracketIdx = name.indexOf('[');
+    const base = bracketIdx === -1 ? name : name.slice(0, bracketIdx);
+    const shortId = base.startsWith('minecraft:') ? base.slice(10) : base;
+    return isOpaqueFullCubeShortName(shortId);
 }
 
-function chunkKey(cx: number, cz: number): string {
-    return `${cx},${cz}`;
+function chunkKey(cx: number, cz: number): number {
+    return encodeChunkKey2D(cx, cz);
 }
 
 function ensureGzipDecompressed(raw: Uint8Array): Uint8Array {
@@ -587,7 +463,7 @@ export function parseOtsChunksToBlockRecords(
         topHeight: Int32Array | null;
     }
 
-    const chunkMap = new Map<string, IIndexedChunk>();
+    const chunkMap = new Map<number, IIndexedChunk>();
     let minChunkX = Infinity;
     let maxChunkX = -Infinity;
     let minChunkZ = Infinity;

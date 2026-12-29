@@ -151,6 +151,10 @@ export class VoxelMesh {
         return this._voxels.get(VoxelMesh.hashCoords(pos.x, pos.y, pos.z));
     }
 
+    public getVoxelAtCoords(x: number, y: number, z: number): TOptional<Voxel> {
+        return this._voxels.get(VoxelMesh.hashCoords(x, y, z));
+    }
+
     public static getFullFaceVisibility(): EFaceVisibility {
         return EFaceVisibility.Up | EFaceVisibility.Down | EFaceVisibility.North | EFaceVisibility.West | EFaceVisibility.East | EFaceVisibility.South;
     }
