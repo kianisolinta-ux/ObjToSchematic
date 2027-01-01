@@ -59,7 +59,7 @@ export class NBTExporter extends IExporter {
                 }
             }
         }
-        ASSERT(!constrainToChunkSize || blocks.length < 48 * 48 * 48);
+        ASSERT(!constrainToChunkSize || blocks.length <= 48 * 48 * 48);
 
         const nbt: NBT = {
             type: TagType.Compound,

@@ -52,12 +52,13 @@ export class Litematic extends IExporter {
     private _createBlockMapping(blockMesh: BlockMesh, rotationY: TLitematicRotationY): BlockMapping {
         const blockMapping: BlockMapping = new Map();
         blockMapping.set('minecraft:air', 0);
+        let nextPaletteId = 1;
 
         for (const block of blockMesh.getBlocks()) {
             const rawNamespaced = AppUtil.Text.namespaceBlock(block.blockInfo.name);
             const namespaced = rotateBlockNameFacingY(rawNamespaced, rotationY);
             if (!blockMapping.has(namespaced)) {
-                blockMapping.set(namespaced, blockMapping.size);
+                blockMapping.set(namespaced, nextPaletteId++);
             }
             if (rotationY === 0 && !blockMapping.has(block.blockInfo.name)) {
                 blockMapping.set(block.blockInfo.name, blockMapping.get(namespaced)!);
@@ -133,7 +134,13 @@ export class Litematic extends IExporter {
     private _encodeBlockBuffer(blockMesh: BlockMesh, blockMapping: BlockMapping, rotationY: TLitematicRotationY) {
         const blockBuffer = this._createBlockBuffer(blockMesh, blockMapping, rotationY);
 
-        const paletteSize = blockMapping.size;
+        let maxPaletteId = 0;
+        blockMapping.forEach((id) => {
+            if (id > maxPaletteId) {
+                maxPaletteId = id;
+            }
+        });
+        const paletteSize = maxPaletteId + 1;
         const stride = Math.max(2, Math.ceil(Math.log2(paletteSize)));
         ASSERT(stride >= 1, `Stride too small: ${stride}`);
 

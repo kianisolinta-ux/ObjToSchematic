@@ -376,6 +376,9 @@ export function isWorldAabbVisibleInWvp(
  * Mirrors the exact Minecraft block shape rules used in `.otschunks` parsing.
  */
 export function isOpaqueFullCubeShortName(shortId: string): boolean {
+    if (shortId === 'muddy_mangrove_roots') {
+        return true;
+    }
     if (
         shortId === 'air' ||
         shortId === 'cave_air' ||
@@ -526,7 +529,27 @@ export function isOpaqueFullCubeShortName(shortId: string): boolean {
         shortId === 'pale_moss_carpet' ||
         shortId === 'pink_petals' ||
         shortId === 'wildflowers' ||
-        shortId === 'leaf_litter'
+        shortId === 'leaf_litter' ||
+        shortId === 'frosted_ice' ||
+        shortId === 'powder_snow' ||
+        shortId === 'piston_head' ||
+        shortId === 'campfire' ||
+        shortId === 'soul_campfire' ||
+        shortId === 'end_portal_frame' ||
+        shortId === 'beacon' ||
+        shortId === 'pointed_dripstone' ||
+        shortId === 'big_dripleaf' ||
+        shortId === 'small_dripleaf' ||
+        shortId === 'dragon_egg' ||
+        shortId === 'turtle_egg' ||
+        shortId === 'sniffer_egg' ||
+        shortId === 'sea_pickle' ||
+        shortId === 'frogspawn' ||
+        shortId === 'cocoa' ||
+        shortId === 'chorus_plant' ||
+        shortId === 'chorus_flower' ||
+        shortId === 'hanging_roots' ||
+        shortId === 'spore_blossom'
     ) {
         return false;
     }

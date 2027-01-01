@@ -1,5 +1,5 @@
 name: Build
-on: push
+on: [push, pull_request]
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -8,8 +8,7 @@ jobs:
     - uses: actions/setup-node@v4
       with:
         node-version: 22
-        cache: npm
     - name: Install modules
-      run: npm ci
+      run: npm install --no-audit --no-fund
     - name: Run build
       run: npm run build

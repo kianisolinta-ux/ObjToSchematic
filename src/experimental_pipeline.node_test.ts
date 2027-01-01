@@ -191,8 +191,14 @@ test('executeVoxelRotateNode runs all 7 rotation algorithms without mutating inp
 
 test('executeAssignBlocksNode executes all 11 block algorithms including dichrome, polychrome, and lighting', () => {
     const vm = createSampleVoxelBox(4);
+    const slabStairVm = executeVoxeliseNode(createCubeMesh(), {
+        ...createDefaultVoxeliseSettings(),
+        voxeliser: 'slab-stair',
+        size: 8,
+    });
     for (const algorithm of ALL_BLOCK_SELECTION_ALGORITHMS) {
-        const bm = executeAssignBlocksNode(vm, {
+        const inputVm = algorithm === 'slab-stair' ? slabStairVm : vm;
+        const bm = executeAssignBlocksNode(inputVm, {
             ...createDefaultAssignBlocksSettings(),
             blockSelectionAlgorithm: algorithm,
             palettePreset: algorithm === 'dichrome' ? 'all' : 'survival-33',
@@ -206,6 +212,20 @@ test('executeAssignBlocksNode executes all 11 block algorithms including dichrom
             assert.equal(bm.experimentalHasLighting, true);
         }
     }
+    assert.throws(
+        () => executeAssignBlocksNode(vm, {
+            ...createDefaultAssignBlocksSettings(),
+            blockSelectionAlgorithm: 'slab-stair',
+        }),
+        /requires the slab-stair voxeliser/,
+    );
+    assert.throws(
+        () => executeAssignBlocksNode(slabStairVm, {
+            ...createDefaultAssignBlocksSettings(),
+            blockSelectionAlgorithm: 'ciede2000',
+        }),
+        /only support the slab-stair block selection algorithm/,
+    );
 });
 
 test('executeDelightNode and executeSceneLightsNode work immutably on both Mesh and VoxelMesh', () => {

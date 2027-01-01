@@ -98,8 +98,28 @@ export interface IOtsChunksParseResult {
     truncated: boolean;
 }
 
-const textEncoder = new TextEncoder();
-const textDecoder = new TextDecoder('utf-8');
+let cachedTextEncoder: TextEncoder | null = null;
+let cachedTextDecoder: TextDecoder | null = null;
+
+function encodeUtf8(value: string): Uint8Array {
+    if (typeof TextEncoder !== 'undefined') {
+        if (!cachedTextEncoder) {
+            cachedTextEncoder = new TextEncoder();
+        }
+        return cachedTextEncoder.encode(value);
+    }
+    return new Uint8Array(Buffer.from(value, 'utf8'));
+}
+
+function decodeUtf8(bytes: Uint8Array): string {
+    if (typeof TextDecoder !== 'undefined') {
+        if (!cachedTextDecoder) {
+            cachedTextDecoder = new TextDecoder('utf-8');
+        }
+        return cachedTextDecoder.decode(bytes);
+    }
+    return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('utf8');
+}
 
 function isAirBlockName(name: string): boolean {
     const base = name.split('[')[0].trim();
@@ -187,13 +207,13 @@ export function parseOtsChunksBuffer(input: Uint8Array): IOtsChunksArchive {
     const readString = () => {
         const len = readU16();
         requireBytes(len);
-        const str = textDecoder.decode(bytes.subarray(offset, offset + len));
+        const str = decodeUtf8(bytes.subarray(offset, offset + len));
         offset += len;
         return str;
     };
 
     requireBytes(OTSCHUNKS_MAGIC.length);
-    const magic = textDecoder.decode(bytes.subarray(offset, offset + OTSCHUNKS_MAGIC.length));
+    const magic = decodeUtf8(bytes.subarray(offset, offset + OTSCHUNKS_MAGIC.length));
     offset += OTSCHUNKS_MAGIC.length;
     if (magic !== OTSCHUNKS_MAGIC) {
         throw new Error(`Invalid .otschunks magic header: "${magic}"`);
@@ -210,7 +230,7 @@ export function parseOtsChunksBuffer(input: Uint8Array): IOtsChunksArchive {
     const maxY = readI32();
     const chunkCount = readU32();
 
-    const chunks: IOtsChunkData[] = new Array(chunkCount);
+    const chunks: IOtsChunkData[] = [];
     for (let c = 0; c < chunkCount; ++c) {
         const chunkX = readI32();
         const chunkZ = readI32();
@@ -253,45 +273,39 @@ export function parseOtsChunksBuffer(input: Uint8Array): IOtsChunksArchive {
             sections[s] = { sectionY, indices };
         }
 
-        let blockEntities: IOtsSavedBlockEntity[] = [];
-        let entities: IOtsSavedEntity[] = [];
+        const blockEntities: IOtsSavedBlockEntity[] = [];
+        const entities: IOtsSavedEntity[] = [];
         if (version >= 2) {
             const beCount = readU32();
-            if (beCount > 0) {
-                blockEntities = new Array(beCount);
-                for (let i = 0; i < beCount; ++i) {
-                    const x = readI32();
-                    const y = readI32();
-                    const z = readI32();
-                    const id = readString();
-                    const nbtLen = readU32();
-                    requireBytes(nbtLen);
-                    const nbt = nbtLen > 0 ? bytes.slice(offset, offset + nbtLen) : new Uint8Array(0);
-                    offset += nbtLen;
-                    blockEntities[i] = { x, y, z, id, nbt };
-                }
+            for (let i = 0; i < beCount; ++i) {
+                const x = readI32();
+                const y = readI32();
+                const z = readI32();
+                const id = readString();
+                const nbtLen = readU32();
+                requireBytes(nbtLen);
+                const nbt = nbtLen > 0 ? bytes.slice(offset, offset + nbtLen) : new Uint8Array(0);
+                offset += nbtLen;
+                blockEntities.push({ x, y, z, id, nbt });
             }
 
             const entCount = readU32();
-            if (entCount > 0) {
-                entities = new Array(entCount);
-                for (let i = 0; i < entCount; ++i) {
-                    const id = readString();
-                    const x = readF64();
-                    const y = readF64();
-                    const z = readF64();
-                    const yRot = readF32();
-                    const xRot = readF32();
-                    const nbtLen = readU32();
-                    requireBytes(nbtLen);
-                    const nbt = nbtLen > 0 ? bytes.slice(offset, offset + nbtLen) : new Uint8Array(0);
-                    offset += nbtLen;
-                    entities[i] = { id, x, y, z, yRot, xRot, nbt };
-                }
+            for (let i = 0; i < entCount; ++i) {
+                const id = readString();
+                const x = readF64();
+                const y = readF64();
+                const z = readF64();
+                const yRot = readF32();
+                const xRot = readF32();
+                const nbtLen = readU32();
+                requireBytes(nbtLen);
+                const nbt = nbtLen > 0 ? bytes.slice(offset, offset + nbtLen) : new Uint8Array(0);
+                offset += nbtLen;
+                entities.push({ id, x, y, z, yRot, xRot, nbt });
             }
         }
 
-        chunks[c] = { chunkX, chunkZ, previewRgb, palette, sections, blockEntities, entities };
+        chunks.push({ chunkX, chunkZ, previewRgb, palette, sections, blockEntities, entities });
     }
 
     return { version, dimension, mcVersion, minY, maxY, chunks };
@@ -329,12 +343,12 @@ export function encodeOtsChunksBuffer(archive: IOtsChunksArchive, compress: bool
         parts.push(b);
     };
     const pushString = (s: string) => {
-        const enc = textEncoder.encode(s);
+        const enc = encodeUtf8(s);
         pushU16(enc.byteLength);
         parts.push(enc);
     };
 
-    parts.push(textEncoder.encode(OTSCHUNKS_MAGIC));
+    parts.push(encodeUtf8(OTSCHUNKS_MAGIC));
     pushU32(OTSCHUNKS_FORMAT_VERSION);
     pushString(archive.dimension);
     pushString(archive.mcVersion);

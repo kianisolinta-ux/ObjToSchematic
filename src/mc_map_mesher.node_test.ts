@@ -42,6 +42,25 @@ test('encodeChunkKey2D is collision-free across negative and wide chunk coords',
     }
 });
 
+test('isOpaqueFullCubeShortName distinguishes solid cubes from non-full or translucent blocks', () => {
+    const opaque = ['stone', 'deepslate', 'dirt', 'grass_block', 'obsidian', 'oak_planks', 'muddy_mangrove_roots'];
+    for (const id of opaque) {
+        assert.equal(isOpaqueFullCubeShortName(id), true, `Expected ${id} to be opaque full cube`);
+    }
+
+    const nonOpaque = [
+        'air', 'water', 'lava', 'glass', 'oak_leaves', 'oak_slab', 'oak_stairs',
+        'frosted_ice', 'powder_snow', 'piston_head', 'campfire', 'soul_campfire',
+        'end_portal_frame', 'beacon', 'pointed_dripstone', 'big_dripleaf',
+        'small_dripleaf', 'dragon_egg', 'turtle_egg', 'sniffer_egg',
+        'sea_pickle', 'frogspawn', 'cocoa', 'chorus_plant', 'chorus_flower',
+        'hanging_roots', 'spore_blossom',
+    ];
+    for (const id of nonOpaque) {
+        assert.equal(isOpaqueFullCubeShortName(id), false, `Expected ${id} to be excluded from opaque culling`);
+    }
+});
+
 test('buildCulledOpaqueBlockChunks culls all interior faces of a 10x10x10 solid cube (10x fewer faces)', () => {
     const stone = makeBlockInfo('minecraft:stone');
     const blocks: IMapOpaqueBlockRecord[] = [];

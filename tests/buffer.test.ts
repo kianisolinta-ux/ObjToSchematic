@@ -112,6 +112,7 @@ test('chunked block buffers place appended torches at world coordinates with a n
     const voxelMesh: any = {
         getVoxelCount: () => 1,
         getChunkedBuffer: () => ({ buffer: sourceVoxelBuffer }),
+        isAmbientOcclusionEnabled: () => false,
     };
     const blockMesh: any = {
         getBlocks: () => blocks,

@@ -276,3 +276,43 @@ test('parseOtsChunksBuffer rejects invalid magic headers and truncated buffers',
     assert.throws(() => parseOtsChunksBuffer(new TextEncoder().encode('BADMAGIC12345')), /Invalid \.otschunks magic header/);
     assert.throws(() => parseOtsChunksBuffer(new Uint8Array([1, 2, 3])), /Unexpected end of \.otschunks file/);
 });
+
+test('otschunks encode/parse works without global TextEncoder/TextDecoder (jsdom fallback)', () => {
+    const g = globalThis as { TextEncoder?: typeof TextEncoder; TextDecoder?: typeof TextDecoder };
+    const origEncoder = g.TextEncoder;
+    const origDecoder = g.TextDecoder;
+    try {
+        g.TextEncoder = undefined;
+        g.TextDecoder = undefined;
+        const encoded = encodeOtsChunksBuffer({
+            version: 2,
+            dimension: 'minecraft:overworld',
+            mcVersion: '26.4.1',
+            minY: 0,
+            maxY: 16,
+            chunks: [],
+        }, false);
+        const parsed = parseOtsChunksBuffer(encoded);
+        assert.equal(parsed.dimension, 'minecraft:overworld');
+        assert.equal(parsed.mcVersion, '26.4.1');
+        assert.equal(parsed.chunks.length, 0);
+    } finally {
+        g.TextEncoder = origEncoder;
+        g.TextDecoder = origDecoder;
+    }
+});
+
+test('parseOtsChunksBuffer handles corrupt huge chunkCount without RangeError', () => {
+    const header = encodeOtsChunksBuffer({
+        version: 2,
+        dimension: 'minecraft:overworld',
+        mcVersion: '26.4.1',
+        minY: 0,
+        maxY: 16,
+        chunks: [],
+    }, false);
+    // chunkCount is the final uint32 in an empty-archive buffer
+    const view = new DataView(header.buffer, header.byteOffset, header.byteLength);
+    view.setUint32(header.byteLength - 4, 0xffffffff, true);
+    assert.throws(() => parseOtsChunksBuffer(header), /Unexpected end of \.otschunks file/);
+});

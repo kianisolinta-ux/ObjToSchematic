@@ -1,17 +1,20 @@
 name: Tests
-on: push
+on: [push, pull_request]
 jobs:
-  build:
+  test:
     runs-on: ubuntu-latest
     steps:
     - uses: actions/checkout@v4
     - uses: actions/setup-node@v4
       with:
         node-version: 22
-        cache: npm
     - name: Install modules
-      run: npm ci
+      run: npm install --no-audit --no-fund
+    - name: Lint
+      run: npm run lint
     - name: TypeScript type check
       run: npm run typecheck
-    - name: Run tests
+    - name: Run Jest tests
       run: npm test
+    - name: Run Node tests
+      run: npm run test:node
